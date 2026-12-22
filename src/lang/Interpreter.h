@@ -24,6 +24,12 @@ public:
     // Populate the environment from variable assignments.
     void loadAssignments(const ParseResult& result);
 
+    // Runs all of one scope's assignments, given in source order, in the
+    // current environment. A name assigned more than once is evaluated once:
+    // at its first position, with its last value. Shared by file scope
+    // (loadAssignments) and blocks (CsgEvaluator::enterBlock).
+    void runAssignments(const std::vector<const AssignStmt*>& stmts);
+
     // Register user-defined functions (non-owning pointers into result).
     // result must outlive this interpreter instance.
     void loadFunctions(const ParseResult& result);

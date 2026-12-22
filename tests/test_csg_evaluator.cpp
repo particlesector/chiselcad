@@ -3044,3 +3044,157 @@ TEST_CASE("CsgEval:resize() auto takes only true as a scalar, but anything truth
     CHECK(autoY("[0,\"a\"]"));
     CHECK_FALSE(autoY("[1,0,1]"));
 }
+
+// ---------------------------------------------------------------------------
+// Block assignments run before the block's other statements (issue #121).
+// Every expected value below was checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+using Echoes = std::vector<std::string>;
+
+// Every echo() line, without its "ECHO: " prefix.
+static Echoes echoes(const CsgScene& s) {
+    Echoes out;
+    for (const auto& line : s.echoMessages) {
+        REQUIRE(line.starts_with("ECHO: "));
+        out.push_back(line.substr(6));
+    }
+    return out;
+}
+
+TEST_CASE("CsgEval:a later assignment in a block reaches geometry above it", "[csg][issue121]") {
+    auto cubeSize = [](std::string_view src) {
+        auto s = evaluate(src);
+        REQUIRE(s.roots.size() == 1);
+        return asLeaf(s.roots[0]).params.at("x");
+    };
+    CHECK(cubeSize("module m() { cube(s); s = 5; } m();") == Approx(5.0));
+    CHECK(cubeSize("s = 2; translate([0,0,0]) { cube(s); s = 5; }") == Approx(5.0));
+    CHECK(cubeSize("module m() { s = 2; cube(s); s = 5; } m();") == Approx(5.0));
+    CHECK(cubeSize("module m() { if (true) { cube(s); } s = 5; } m();") == Approx(5.0));
+    CHECK(cubeSize("module m() { s = 2; b = s; s = 5; cube(b); } m();") == Approx(5.0));
+}
+
+TEST_CASE("CsgEval:a repeated name keeps its first position and takes its last value",
+          "[csg][issue121]") {
+    // `a = c` still can't see a c that is first assigned later.
+    auto s = evaluate("module m() { s=2; b=s; s=5; a=c; c=5; echo(a,b,c,s); } m();");
+    REQUIRE(echoes(s) == Echoes{"undef, 5, 5, 5"});
+}
+
+TEST_CASE("CsgEval:assignments run first in every kind of block", "[csg][issue121]") {
+    const std::string body = "{ echo(s); s = 5; }";
+    for (const char* head : {"union()",
+                             "difference()",
+                             "intersection()",
+                             "hull()",
+                             "minkowski()",
+                             "translate([1,0,0])",
+                             "rotate(5)",
+                             "multmatrix([[1,0,0,0]])",
+                             "render()",
+                             "color(\"red\")",
+                             "resize([1,1,1])",
+                             "linear_extrude(1)",
+                             "rotate_extrude()",
+                             "offset(1)",
+                             "projection()",
+                             "let(a = 1)",
+                             "assign(a = 1)",
+                             "for (i = [0:0])",
+                             "intersection_for(i = [0:0])",
+                             "if (true)",
+                             "if (false) {} else",
+                             "assert(true)"}) {
+        INFO(head);
+        auto s = evaluate("s = 1; " + std::string(head) + body + " echo(s);");
+        CHECK(echoes(s) == Echoes{"5", "1"}); // and doesn't leak out
+    }
+}
+
+TEST_CASE("CsgEval:a block's assignments see the enclosing value and bindings", "[csg][issue121]") {
+    CHECK(echoes(evaluate("s = 2; union() { echo(s); s = s + 1; }")) == Echoes{"3"});
+    CHECK(echoes(evaluate("let(a = 1) { echo(a, b); b = a + 1; a = 10; }")) == Echoes{"10, 2"});
+    CHECK(echoes(evaluate("module m(s = 2) { b = s; echo(b, s); s = 5; } m(); m(3);")) ==
+          Echoes{"2, 5", "3, 5"});
+}
+
+TEST_CASE("CsgEval:a for body's assignments run on every iteration", "[csg][issue121]") {
+    CHECK(echoes(evaluate("for (i = [0:1]) { echo(i, s); s = i * 2; }")) == Echoes{"0, 0", "1, 2"});
+    // Overwriting the loop variable doesn't affect the iteration itself.
+    CHECK(echoes(evaluate("for (i = [0:1]) { echo(i); i = 9; }")) == Echoes{"9", "9"});
+}
+
+TEST_CASE("CsgEval:a module body's assignments can use local functions and recurse",
+          "[csg][issue121]") {
+    CHECK(echoes(evaluate("module m() { echo(a); a = f(2); function f(x) = x + 1; } m();")) ==
+          Echoes{"3"});
+    CHECK(echoes(evaluate("module m() { echo(f(3)); f = function(n) n <= 0 ? 0 : n + f(n - 1); }"
+                          "m();")) == Echoes{"6"});
+}
+
+TEST_CASE("CsgEval:special variables assigned late in a body reach calls above",
+          "[csg][issue121]") {
+    auto s = evaluate("module n() { echo($fn, $k); } module m() { n(); $fn = 9; $k = 3; } m();");
+    REQUIRE(echoes(s) == Echoes{"9, 3"});
+    // ...and the previous values are back once the body is done.
+    CHECK(echoes(evaluate("$fn = 4; module m() { $fn = 9; } m(); echo($fn);")) == Echoes{"4"});
+}
+
+TEST_CASE("CsgEval:a failed assert in a block assignment stops the block's other statements",
+          "[csg][issue121]") {
+    auto s = evaluate("module m() { echo(\"first\"); cube(1); s = assert(false, \"no\") 5; }"
+                      "m(); cube(2);");
+    REQUIRE(echoes(s).empty());
+    REQUIRE(s.roots.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message == "assert failed: \"no\"");
+
+    // Same in a block passed to a module: the module's body never starts.
+    auto c = evaluate("module m() { echo(\"body\"); } m() { s = assert(false, \"no\") 5; }");
+    REQUIRE(echoes(c).empty());
+    REQUIRE(c.evalDiags.size() == 1);
+}
+
+TEST_CASE("CsgEval:a recursion abort in a block assignment names the enclosing module",
+          "[csg][issue121]") {
+    for (const char* src : {"function f(n) = 1 + f(n); module m() { s = f(1); } m();",
+                            "function f(n) = 1 + f(n); module m() {} m() { s = f(1); }"}) {
+        INFO(src);
+        auto s = evaluate(src);
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].message.find("TRACE: called by 'm'") != std::string::npos);
+    }
+}
+
+TEST_CASE("CsgEval:assignments in a child block run once per module call, before its body",
+          "[csg][issue121]") {
+    CHECK(echoes(evaluate("module m() { echo(\"body\"); children(); children(); }"
+                          "m() { echo(s); s = echo(\"assign\") 5; }")) ==
+          Echoes{"\"assign\"", "\"body\"", "5", "5"});
+    // Even if the module never uses its children.
+    CHECK(echoes(evaluate("module m() { echo(\"body\"); } m() { s = echo(\"assign\") 5; }")) ==
+          Echoes{"\"assign\"", "\"body\""});
+}
+
+TEST_CASE("CsgEval:a child block's assignments stay out of the module and the caller",
+          "[csg][issue121]") {
+    CHECK(echoes(evaluate("s = 1; module m() { children(); echo(s); }"
+                          "m() { echo(s); s = 5; } echo(s);")) == Echoes{"5", "1", "1"});
+    CHECK(echoes(evaluate("module inner() { children(); }"
+                          "module outer() { z = 3; inner() { echo(z, y); y = z; children(); } }"
+                          "outer() { echo(v); v = 8; }")) == Echoes{"3, 3", "8"});
+}
+
+TEST_CASE("CsgEval:assignments don't count as children", "[csg][issue121]") {
+    auto s = evaluate("module m() { echo($children); children(0); }"
+                      "m() { s = 5; cube(s); t = 6; sphere(t); }");
+    REQUIRE(echoes(s) == Echoes{"2"});
+    REQUIRE(s.roots.size() == 1);
+    REQUIRE(asLeaf(s.roots[0]).kind == CsgLeaf::Kind::Cube);
+    REQUIRE(asLeaf(s.roots[0]).params.at("x") == Approx(5.0));
+
+    CHECK(echoes(evaluate("module m() { children([0:1]); children([1]); children(2); }"
+                          "m() { a = 1; echo(\"p\"); echo(\"q\", a); }")) ==
+          Echoes{"\"p\"", "\"q\", 1", "\"q\", 1"});
+    CHECK(echoes(evaluate("module m() { echo($children); } m() { a = 1; }")) == Echoes{"0"});
+}

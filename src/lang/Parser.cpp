@@ -234,7 +234,7 @@ void Parser::parseAssignment(ParseResult& result) {
 // body-parsing loop to consume (see parseBraceBlock()/parseBody()).
 // ---------------------------------------------------------------------------
 AstNodePtr Parser::parseAssignNode() {
-    const Token& name_tok = advance(); // identifier
+    const Token& name_tok = advance(); // identifier or $special
     advance();                         // consume '='
     auto value = parseExpr();
     return makeAssign(AssignStmt{name_tok.text, std::move(value), name_tok.loc});
@@ -403,6 +403,10 @@ AstNodePtr Parser::parseNodeInner() {
             return parseAssignNode();
         return nullptr;
     }
+
+    // Special variable assignment in a block: $fn = 48;
+    case TokenKind::SpecialVar:
+        return peek(1).kind == TokenKind::Equals ? parseAssignNode() : nullptr;
 
     case TokenKind::Include:
     case TokenKind::Use:

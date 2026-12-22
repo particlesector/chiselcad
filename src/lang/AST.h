@@ -40,9 +40,8 @@ struct LocalFunctionDefStmt;
 // AssignStmt — a variable assignment: x = expr;
 // Used both as a file-scope statement (ParseResult::assignments) and as an
 // AstNode alternative for a local assignment inside any block (module/for/
-// if/... body) — putting it in the same variant as geometry nodes keeps it
-// in its correct sibling order relative to the geometry around it, which is
-// what evaluation order (and therefore variable scoping) depends on.
+// if/... body). A block's assignments all run before its other statements,
+// wherever they're written in it — see CsgEvaluator::enterBlock().
 // ---------------------------------------------------------------------------
 struct AssignStmt {
     std::string name;

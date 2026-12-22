@@ -339,11 +339,20 @@ static Value negate(const Value& v) {
 // Environment loading
 // ---------------------------------------------------------------------------
 void Interpreter::loadAssignments(const ParseResult& result) {
-    // Top-level redefinition is *not* plain sequential overwrite: a
+    std::vector<const AssignStmt*> stmts;
+    stmts.reserve(result.assignments.size());
+    for (const auto& stmt : result.assignments)
+        stmts.push_back(&stmt);
+    runAssignments(stmts);
+    m_globalEnv = m_env;
+}
+
+void Interpreter::runAssignments(const std::vector<const AssignStmt*>& stmts) {
+    // Redefinition within a scope is *not* plain sequential overwrite: a
     // variable reassigned more than once keeps its last RHS expression, but
     // that expression is evaluated "in place of" the first occurrence, not
     // where it's textually written — so it can't see any other variable's
-    // own reassignment that comes later in the file, even though that
+    // own reassignment that comes later in the scope, even though that
     // reassignment is textually between the first and last occurrence.
     // Verified against a live OpenSCAD 2021.01 binary via
     // value-reassignment-tests.scad/value-reassignment-tests2.scad:
@@ -357,19 +366,17 @@ void Interpreter::loadAssignments(const ParseResult& result) {
     // each name's first-occurrence position, then evaluate that reduced
     // list in position order.
     std::vector<const AssignStmt*> reduced;
-    std::unordered_map<std::string, std::size_t> indexOf;
-    for (const auto& stmt : result.assignments) {
-        auto it = indexOf.find(stmt.name);
-        if (it != indexOf.end())
-            reduced[it->second] = &stmt;
-        else {
-            indexOf[stmt.name] = reduced.size();
-            reduced.push_back(&stmt);
-        }
+    reduced.reserve(stmts.size());
+    std::unordered_map<std::string_view, std::size_t> indexOf;
+    for (const auto* stmt : stmts) {
+        auto [it, isNew] = indexOf.try_emplace(stmt->name, reduced.size());
+        if (isNew)
+            reduced.push_back(stmt);
+        else
+            reduced[it->second] = stmt;
     }
     for (const auto* stmt : reduced)
         assignVar(stmt->name, *stmt->value);
-    m_globalEnv = m_env;
 }
 
 void Interpreter::loadFunctions(const ParseResult& result) {

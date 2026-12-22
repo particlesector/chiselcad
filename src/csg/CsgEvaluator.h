@@ -55,20 +55,23 @@ class CsgEvaluator {
     // Module definitions indexed by name — populated at evaluate() entry.
     std::unordered_map<std::string, const chisel::lang::ModuleDef*> m_moduleDefs;
 
-    // Stack frame for children() access inside module bodies: the children
-    // AST nodes from the call site, plus a snapshot of the *caller's*
-    // variable environment (taken before the callee's own params were
-    // bound) so children() evaluates that AST using caller-visible
-    // variables rather than the callee's parameter bindings.
+    using Env = std::unordered_map<std::string, chisel::lang::Value>;
+
+    // Stack frame for children() access inside module bodies: the child
+    // statements from the call site (without assignments and definitions,
+    // which aren't children: $children doesn't count them and children(i)
+    // can't pick them), plus the variable environment to evaluate them in —
+    // the *caller's*, with the block's own assignments applied, rather than
+    // the callee's parameter bindings.
     //
-    // callerEnv points at evalModuleCall's local `savedEnv`, which is
-    // declared before this frame is pushed and not touched again until
-    // after the matching pop — its lifetime strictly encloses the frame's
-    // time on the stack, so a pointer avoids an env-map copy on every
-    // module call (only children(), when actually invoked, pays for a copy).
+    // env points at one of evalModuleCall's locals, which is declared before
+    // this frame is pushed and not touched again until after the matching
+    // pop — its lifetime strictly encloses the frame's time on the stack, so
+    // a pointer avoids an env-map copy on every module call (only
+    // children(), when actually invoked, pays for a copy).
     struct ChildrenFrame {
-        const std::vector<chisel::lang::AstNodePtr>* children;
-        const std::unordered_map<std::string, chisel::lang::Value>* callerEnv;
+        std::vector<const chisel::lang::AstNode*> children;
+        const Env* env;
     };
     // Each user module call pushes its children; evalChildren pops/re-pushes for nesting.
     std::vector<ChildrenFrame> m_childrenStack;
@@ -142,6 +145,18 @@ class CsgEvaluator {
     // Appends " in file X, line Y" to msg for loc, if loc's file is known
     // — see definition.
     void appendFileLine(std::string& msg, const chisel::lang::SourceLoc& loc) const;
+
+    // Enters a block: runs every assignment written directly in it, before
+    // any of its other statements (see Interpreter::runAssignments for the
+    // order). Call it once the block's scope is set up, and before visiting
+    // its statements with evalNode(), which skips assignments. The caller
+    // restores the environment afterwards.
+    void enterBlock(const std::vector<chisel::lang::AstNodePtr>& stmts);
+
+    // Returns the environment for a module call's child block: the current
+    // (caller's) one plus the block's own assignments, which run here.
+    // nullopt if the block has none, so its environment is the caller's.
+    std::optional<Env> childBlockEnv(const std::vector<chisel::lang::AstNodePtr>& stmts);
 
     // Returns the node's geometry, or nullptr if it has none. `instantiated`,
     // if given, tells apart the two kinds of nullptr: true for a geometry
