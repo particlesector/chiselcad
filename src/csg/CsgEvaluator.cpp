@@ -356,7 +356,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
         break;
 
     // ---- cylinder(h, r1, r2, center) / cylinder(h=, r=/r1=/r2=/d=/d1=/d2=) -
-    case PrimitiveNode::Kind::Cylinder:
+    case PrimitiveNode::Kind::Cylinder: {
         leaf.kind = CsgLeaf::Kind::Cylinder;
         // Anything but a number (undef above all, e.g. a parameter passed
         // through unset) counts as not given, so the defaults below and in
@@ -382,6 +382,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
         if (leaf.params.count("d2"))
             leaf.params["r2"] = leaf.params["d2"] * 0.5;
         break;
+    }
 
     // ---- square([w,h]) / square(s) / square(size=[w,h]) ------------------
     case PrimitiveNode::Kind::Square2D: {
