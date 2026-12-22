@@ -931,8 +931,10 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     const ModuleDef& def = *it->second;
 
     // The child block's assignments run once per call, before the arguments
-    // and the body and whether or not the body uses children() — matching
-    // OpenSCAD 2021.01.
+    // and the body and whether or not the body uses children(). That timing
+    // matches OpenSCAD 2021.01, but there the arguments also see these
+    // assignments, and the body their $-variables; here only the children do
+    // (issue #135).
     const std::optional<Env> childEnv = childBlockEnv(call.children);
 
     // Argument *values* are evaluated in the caller's scope (so e.g.
