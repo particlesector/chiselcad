@@ -12,7 +12,6 @@
 #include "util/PathUtf8.h"
 #include "util/ResourcePaths.h"
 
-#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -175,7 +174,10 @@ static bool isEchoOrAssert(const ModuleCallNode& call) {
 // Node dispatch
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
-                                  const ColorAttr& color) {
+                                  const ColorAttr& color, bool* instantiated) {
+    if (instantiated)
+        *instantiated = false;
+
     // A failed assert() or a recursion-detected abort (see
     // checkEvalAbort()) aborts the rest of the script (OpenSCAD
     // semantics): every remaining statement anywhere in the tree —
@@ -193,6 +195,9 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
     if (mods & ModDisable)
         return nullptr;
 
+    // Cleared by the few node kinds that may turn out not to be geometry
+    // statements — see the declaration's comment.
+    bool didInstantiate = true;
     CsgNodePtr result = std::visit(
         [&](const auto& n) -> CsgNodePtr {
             using T = std::decay_t<decltype(n)>;
@@ -203,12 +208,12 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
             else if constexpr (std::is_same_v<T, TransformNode>)
                 return evalTransform(n, xform, color);
             else if constexpr (std::is_same_v<T, IfNode>)
-                return evalIf(n, xform, color);
+                return evalIf(n, xform, color, didInstantiate);
             else if constexpr (std::is_same_v<T, ForNode>)
                 return evalFor(n, xform, color);
             else if constexpr (std::is_same_v<T, ModuleCallNode>)
-                return isEchoOrAssert(n) ? evalEchoOrAssert(n, xform, color)
-                                         : evalModuleCall(n, xform, color);
+                return isEchoOrAssert(n) ? evalEchoOrAssert(n, xform, color, didInstantiate)
+                                         : evalModuleCall(n, xform, color, didInstantiate);
             else if constexpr (std::is_same_v<T, ExtrusionNode>)
                 return evalExtrusion(n, xform, color);
             else if constexpr (std::is_same_v<T, LetNode>)
@@ -225,6 +230,7 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
                 // snapshot/restore around its whole child list, so this doesn't
                 // leak past the block it's written in). Produces no geometry.
                 m_interp->assignVar(n.name, *n.value);
+                didInstantiate = false;
                 return nullptr;
             }
             else if constexpr (std::is_same_v<T, LocalModuleDefStmt> ||
@@ -233,11 +239,14 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
                 // body already registered every local def (hoisted, like
                 // file-scope defs) before this loop started. Produces no
                 // geometry.
+                didInstantiate = false;
                 return nullptr;
             }
             return nullptr;
         },
         node);
+    if (instantiated)
+        *instantiated = didInstantiate;
 
     // An abort discovered anywhere during this node's own
     // evaluation — not just a nested child statement, but this node's own
@@ -447,34 +456,6 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     return makeLeaf(std::move(leaf));
 }
 
-// A child statement that isn't actually a geometry statement at all — an
-// echo()/assert() with no geometry statement of its own inside, a local
-// `x = expr;` assignment, or a local module/function definition — always
-// evaluates to nullptr, same as a genuine
-// empty-geometry result (e.g. a bare `render();`/`minkowski();` with no
-// body). intersection() (see evalBoolean below) needs to tell these apart:
-// "intersected with nothing" must make the whole intersection empty, but a
-// non-geometric statement mixed into an intersection() block (upstream's
-// own corpus test: "Non-geometry (echo) statement as first child should be
-// ignored") must simply be skipped, not treated as an empty operand.
-static bool isNonGeometricStatement(const AstNode& node) {
-    // '*': skipped as if it weren't written at all, so `echo("x") *cube(1);`
-    // contains no geometry statement either.
-    if (astModifiers(node) & ModDisable)
-        return true;
-    if (std::holds_alternative<AssignStmt>(node) ||
-        std::holds_alternative<LocalModuleDefStmt>(node) ||
-        std::holds_alternative<LocalFunctionDefStmt>(node))
-        return true;
-    if (const auto* call = std::get_if<ModuleCallNode>(&node))
-        // `echo("x") cube(1);` is geometry; `echo("x");`, `echo("x") {}` and
-        // `echo("x") echo("y");` aren't (checked against OpenSCAD 2021.01).
-        return isEchoOrAssert(*call) &&
-               std::all_of(call->children.begin(), call->children.end(),
-                           [](const AstNodePtr& c) { return isNonGeometricStatement(*c); });
-    return false;
-}
-
 // ---------------------------------------------------------------------------
 // Boolean — preserve the tree structure, pass xform down to children
 // ---------------------------------------------------------------------------
@@ -522,16 +503,21 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
     // operand un-intersected. Still evaluate every child (not short-
     // circuited) so side effects like nested `assign()`s and diagnostics
     // aren't skipped.
+    //
+    // A child that wasn't a geometry statement in the first place (see
+    // evalNode's `instantiated`) is skipped instead: upstream's own corpus
+    // test says "Non-geometry (echo) statement as first child should be
+    // ignored", and the same goes for e.g. `if (false) cube(1);`.
     bool anyChildEmpty = false;
     for (const auto& child : b.children) {
-        if (auto c = evalNode(*child, childXform, color)) {
+        bool instantiated = false;
+        if (auto c = evalNode(*child, childXform, color, &instantiated)) {
             bnode.children.push_back(std::move(c));
-        } else if (bnode.op == CsgBoolean::Op::Intersection &&
-                   !isNonGeometricStatement(*child) &&
+        } else if (bnode.op == CsgBoolean::Op::Intersection && instantiated &&
                    !(astModifiers(*child) & ModBackground)) {
-            // A '*'-disabled or '%'-backgrounded child also evaluates to
-            // nullptr here, same as genuinely empty geometry, but for an
-            // unrelated reason: it was deliberately excluded from the main
+            // A '%'-backgrounded child also evaluates to nullptr here, same
+            // as genuinely empty geometry, but for an unrelated reason: it
+            // was deliberately excluded from the main
             // CSG tree, not "intersected with nothing" (background-
             // modifier2.scad's own corpus mismatch after the fix above
             // first landed: `intersection() { %sphere(10); cube(15,
@@ -741,22 +727,29 @@ glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
 // if/else — evaluate condition, walk the live branch
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalIf(const IfNode& node, const glm::mat4& xform,
-                                const ColorAttr& color) {
+                                const ColorAttr& color, bool& instantiated) {
     const bool cond = bool(m_interp->evaluate(*node.condition));
-    return evalChildGroup(cond ? node.thenChildren : node.elseChildren, xform, color);
+    // Taking a branch is enough, even one with nothing in it (`if (true) {}`).
+    instantiated = cond || node.hasElse;
+    bool ignored = false;
+    return evalChildGroup(cond ? node.thenChildren : node.elseChildren, xform, color, ignored);
 }
 
 // ---------------------------------------------------------------------------
 // Child group — a block's children as one implicit union, in their own scope
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalChildGroup(const std::vector<AstNodePtr>& nodes,
-                                        const glm::mat4& xform, const ColorAttr& color) {
+                                        const glm::mat4& xform, const ColorAttr& color,
+                                        bool& anyInstantiated) {
+    anyInstantiated = false;
     std::vector<CsgNodePtr> children;
     children.reserve(nodes.size());
     auto savedEnv = m_interp->snapshotEnv();
     for (const auto& child : nodes) {
-        if (auto c = evalNode(*child, xform, color))
+        bool instantiated = false;
+        if (auto c = evalNode(*child, xform, color, &instantiated))
             children.push_back(std::move(c));
+        anyInstantiated = anyInstantiated || instantiated;
     }
     m_interp->restoreEnv(std::move(savedEnv));
 
@@ -871,7 +864,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
 // level, and kMaxModuleDepth only counts the module calls.
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm::mat4& xform,
-                                          const ColorAttr& color) {
+                                          const ColorAttr& color, bool& instantiated) {
     CtxScope ctxScope(m_ctxStack, call);
     if (call.name == "echo")
         m_interp->runEcho(call.args);
@@ -880,21 +873,21 @@ CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm:
     // Checked here, rather than left to evalNode(), so that this call is
     // still on m_ctxStack and gets its own TRACE line.
     checkEvalAbort();
-    return m_aborted ? nullptr : evalChildGroup(call.children, xform, color);
+    return m_aborted ? nullptr : evalChildGroup(call.children, xform, color, instantiated);
 }
 
 // ---------------------------------------------------------------------------
 // Module call — bind args, evaluate body, restore environment
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::mat4& xform,
-                                        const ColorAttr& color) {
+                                        const ColorAttr& color, bool& instantiated) {
     // Covers every call this function handles (children(), every other
     // builtin, every user module).
     CtxScope ctxScope(m_ctxStack, call);
 
     // ---- Built-in: children() ----
     if (call.name == "children")
-        return evalChildren(call, xform, color);
+        return evalChildren(call, xform, color, instantiated);
 
     // ---- Built-in: import(file) ----
     if (call.name == "import")
@@ -917,8 +910,10 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
         return evalResize(call, xform, color);
 
     auto it = m_moduleDefs.find(call.name);
-    if (it == m_moduleDefs.end())
+    if (it == m_moduleDefs.end()) {
+        instantiated = false;
         return nullptr; // undefined module
+    }
 
     if (m_moduleDepth >= kMaxModuleDepth) {
         if (m_scene) {
@@ -1060,13 +1055,15 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
 // node see the grandparent module's children (correct OpenSCAD semantics).
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat4& xform,
-                                      const ColorAttr& color) {
-    if (m_childrenStack.empty())
+                                      const ColorAttr& color, bool& instantiated) {
+    if (m_childrenStack.empty()) {
+        instantiated = false; // not inside a module
         return nullptr;
+    }
 
     ChildrenFrame frame = m_childrenStack.back();
     const auto* activeChildren = frame.children;
-    if (!activeChildren || activeChildren->empty())
+    if (!activeChildren)
         return nullptr;
 
     // Pop current frame so nested children() calls see the parent context
@@ -1079,9 +1076,15 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
     // The index argument can be a plain number (children(i)), a vector of
     // numbers (children([0,2])), or a range (children([0:2])) — collect
     // whichever form into a flat list of indices to evaluate below.
+    //
+    // children() and the list forms always make a group, even an empty one;
+    // children(i) stands for that one child, so it's only instantiated if
+    // that child exists and is instantiated itself.
     std::vector<int> indices;
+    bool singleChild = false;
     if (!call.args.empty()) {
         Value idxVal = m_interp->evaluate(*call.args[0].value);
+        singleChild = !idxVal.isVector() && !idxVal.isRange();
         if (idxVal.isNumber()) {
             indices.push_back(static_cast<int>(idxVal.asNumber()));
         } else if (idxVal.isVector()) {
@@ -1112,9 +1115,12 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
         // children(i) / children([...]) / children([a:b]) — evaluate each
         // requested index that's actually in range; out-of-range indices are
         // skipped rather than aborting the whole call.
+        if (singleChild)
+            instantiated = false;
         for (int idx : indices) {
             if (idx < 0 || idx >= static_cast<int>(activeChildren->size())) continue;
-            if (auto c = evalNode(*(*activeChildren)[static_cast<std::size_t>(idx)], xform, color))
+            const AstNode& child = *(*activeChildren)[static_cast<std::size_t>(idx)];
+            if (auto c = evalNode(child, xform, color, singleChild ? &instantiated : nullptr))
                 all.push_back(std::move(c));
         }
     }

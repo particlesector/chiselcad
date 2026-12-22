@@ -138,6 +138,7 @@ struct IfNode {
     ExprPtr                  condition;
     std::vector<AstNodePtr>  thenChildren;
     std::vector<AstNodePtr>  elseChildren; // empty when no else branch
+    bool                     hasElse = false; // tells `else {}` from no else at all
     SourceLoc                loc;
     uint8_t                  modifiers = ModNone;
 };

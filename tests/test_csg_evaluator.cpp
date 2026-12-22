@@ -2766,3 +2766,49 @@ TEST_CASE("CsgEval:runaway module recursion through guards hits the depth limit 
     REQUIRE(s.evalDiags[0].message.find("module recursion limit") != std::string::npos);
     REQUIRE(s.roots.empty());
 }
+
+// Volume-checked against OpenSCAD 2021.01: whether an `if`, a children(i) or
+// an unknown module creates anything is only known once it's evaluated.
+TEST_CASE("CsgEval:intersection skips statements that instantiate nothing",
+          "[csg][issue113][issue117]") {
+    for (const char* first :
+         {"if (false) cube(1);", "assert(true) if (false) cube(1);",
+          "echo(\"x\") { if (false) cube(1); }", "echo(\"x\") echo(\"y\") if (false) cube(1);",
+          "nosuchmodule();", "echo(\"x\") nosuchmodule();", "children();"}) {
+        INFO(first);
+        auto s = evaluate("intersection() { " + std::string(first) + " cube(3); }");
+        REQUIRE(s.roots.size() == 1);
+        REQUIRE(asBool(s.roots[0]).children.size() == 1);
+    }
+}
+
+TEST_CASE("CsgEval:intersection is emptied by statements that instantiate empty geometry",
+          "[csg][issue113][issue117]") {
+    for (const char* first :
+         {"if (true) {}", "if (false) cube(1); else {}", "if (true) echo(\"x\");",
+          "if (true) if (false) cube(1);", "echo(\"x\") if (true) {}", "for (i = [0:-1:1]) cube(1);",
+          "echo(\"x\") for (i = [0:-1:1]) cube(1);",
+          "let (a = 1) if (false) cube(1);", "echo(\"x\") %cube(9);", "render();"}) {
+        INFO(first);
+        REQUIRE(evaluate("intersection() { " + std::string(first) + " cube(3); }").roots.empty());
+    }
+}
+
+TEST_CASE("CsgEval:intersection and children() with nothing to instantiate",
+          "[csg][issue113][issue117]") {
+    auto rootCount = [](const std::string& arg, const std::string& body) {
+        return evaluate("module w() { intersection() { children(" + arg + "); cube(3); } } w()" +
+                        body)
+            .roots.size();
+    };
+    // children(i) stands for that one child, so a missing one is skipped...
+    CHECK(rootCount("0", ";") == 1);
+    CHECK(rootCount("3", " cube(1);") == 1);
+    CHECK(rootCount("0", " if (false) cube(1);") == 1);
+    CHECK(rootCount("0", " echo(\"x\");") == 1);
+    // ...while children() and the list forms are always a group.
+    CHECK(rootCount("", ";") == 0);
+    CHECK(rootCount("", " if (false) cube(1);") == 0);
+    CHECK(rootCount("[0]", ";") == 0);
+    CHECK(rootCount("[5, 6]", " cube(1);") == 0);
+}

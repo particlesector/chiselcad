@@ -647,6 +647,7 @@ AstNodePtr Parser::parseIf() {
 
     if (check(TokenKind::Else)) {
         advance(); // consume 'else'
+        node.hasElse = true;
         node.elseChildren = parseBody();
     }
 
