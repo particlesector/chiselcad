@@ -171,10 +171,10 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
     }
 
     // ------------------------------------------------------------------
-    // Sphere — params: "r" (named) or "_pos0" (positional)
+    // Sphere — params: "r"
     // ------------------------------------------------------------------
     case CsgLeaf::Kind::Sphere: {
-        double r = getParam(p, "r", getParam(p, "_pos0", 1.0));
+        double r = getParam(p, "r", 1.0);
         // See the Cube case above: a non-finite radius (`sphere(1/0)`)
         // renders as nothing in real OpenSCAD, not a degenerate mesh.
         if (!std::isfinite(r))
@@ -329,7 +329,7 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
     }
 
     case CsgLeaf::Kind::Circle2D: {
-        double r    = getParam(p, "r", getParam(p, "_pos0", 1.0));
+        double r    = getParam(p, "r", 1.0);
         double fnOvr = getParam(p, "$fn", 0.0);
         double faOvr = getParam(p, "$fa", 0.0);
         double fsOvr = getParam(p, "$fs", 0.0);

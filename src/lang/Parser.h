@@ -3,6 +3,7 @@
 #include "Diagnostic.h"
 #include "Expr.h"
 #include "Token.h"
+#include <initializer_list>
 #include <span>
 #include <vector>
 
@@ -86,14 +87,10 @@ private:
     ListCompBodyPtr parseListCompBody();    // body clause: expr / each expr / if (..) body [else body]
 
     // ---- argument helpers ------------------------------------------------
+    // positionalNames: the declared parameters that positional arguments
+    // fill, in order.
     void parseParamList(std::unordered_map<std::string, ExprPtr>& params,
-                        bool& center);
-    // polygon(points, paths, convexity) — unlike parseParamList's generic
-    // positional-vector case (which assumes an [x,y,z]-shaped triple and
-    // decomposes it into "x"/"y"/"z" keys), polygon's positional arguments
-    // are whole point/path LISTS that CsgEvaluator needs intact under
-    // "points"/"paths" keys — see parsePrimitive.
-    void parsePolygonParams(std::unordered_map<std::string, ExprPtr>& params);
+                        std::initializer_list<const char*> positionalNames);
     void parseExtrusionParams(std::unordered_map<std::string, ExprPtr>& params);
     // Parses `(arg, name=arg, ...)` up to and including the closing ')' —
     // shared by parsePrimary's `ident(...)` FunctionCall and parsePostfix's

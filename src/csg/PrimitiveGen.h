@@ -8,9 +8,9 @@ namespace chisel::csg {
 // ---------------------------------------------------------------------------
 // PrimitiveGen — tessellates a CsgLeaf into a Manifold mesh.
 //
-// All parameters are read from the leaf's params map using the same names
-// the parser stores: "x"/"y"/"z" for cube size, "r"/"r1"/"r2"/"h" for
-// cylinder, "r" or "_pos0" for sphere.  Per-node $fn/$fs/$fa overrides
+// All parameters are read from the leaf's params map, under the names
+// CsgEvaluator::evalPrimitive stores: "x"/"y"/"z" for cube size,
+// "r"/"r1"/"r2"/"h" for cylinder, "r" for sphere.  Per-node $fn/$fs/$fa overrides
 // are also respected via the params map.
 // ---------------------------------------------------------------------------
 struct PrimitiveGen {

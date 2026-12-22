@@ -446,10 +446,22 @@ AstNodePtr Parser::parsePrimitive(TokenKind k) {
     }
 
     expect(TokenKind::LParen, "expected '(' after primitive name");
-    if (node.kind == PrimitiveNode::Kind::Polygon2D)
-        parsePolygonParams(node.params);
-    else
-        parseParamList(node.params, node.center);
+    switch (node.kind) {
+    case PrimitiveNode::Kind::Cube:
+    case PrimitiveNode::Kind::Square2D:
+        parseParamList(node.params, {"size", "center"});
+        break;
+    case PrimitiveNode::Kind::Sphere:
+    case PrimitiveNode::Kind::Circle2D:
+        parseParamList(node.params, {"r"});
+        break;
+    case PrimitiveNode::Kind::Cylinder:
+        parseParamList(node.params, {"h", "r1", "r2", "center"});
+        break;
+    case PrimitiveNode::Kind::Polygon2D:
+        parseParamList(node.params, {"points", "paths"});
+        break;
+    }
     expect(TokenKind::RParen, "expected ')' after primitive arguments");
 
     // A leaf primitive can still be followed by a trailing child
@@ -491,8 +503,7 @@ AstNodePtr Parser::parseBoolean(TokenKind k) {
     // past, so parse and discard whatever's given rather than requiring an
     // empty argument list outright.
     std::unordered_map<std::string, ExprPtr> discardedParams;
-    bool unusedCenter = false;
-    parseParamList(discardedParams, unusedCenter);
+    parseParamList(discardedParams, {});
     expect(TokenKind::RParen, "expected ')' after boolean operator");
 
     node.children = parseBody();
@@ -574,8 +585,7 @@ AstNodePtr Parser::parseRender() {
 
     expect(TokenKind::LParen, "expected '(' after 'render'");
     std::unordered_map<std::string, ExprPtr> discardedParams;
-    bool unusedCenter = false;
-    parseParamList(discardedParams, unusedCenter);
+    parseParamList(discardedParams, {});
     expect(TokenKind::RParen, "expected ')' after 'render' arguments");
 
     node.children = parseBody();
@@ -731,131 +741,39 @@ AstNodePtr Parser::parseFor(bool isIntersection) {
 }
 
 // ---------------------------------------------------------------------------
-// parseParamList — named and positional params → ExprPtr map + center flag
+// parseParamList — named and positional params → ExprPtr map
+//
+// positionalNames are the module's declared parameters, in order. Like in
+// OpenSCAD, each positional argument fills the next one whatever named ones
+// surround it, and an argument given twice takes the later value:
+// `cube(2, true)` is size=2, center=true, and `cylinder(h=8, 5)` is h=5.
+// Every value stays an expression, to be type-checked once it's evaluated.
 // ---------------------------------------------------------------------------
 void Parser::parseParamList(std::unordered_map<std::string, ExprPtr>& params,
-                             bool& center) {
-    center = false;
-    int posIdx = 0;
+                            std::initializer_list<const char*> positionalNames) {
+    std::size_t posIdx = 0;
 
     while (!check(TokenKind::RParen) && !atEnd()) {
         const size_t prevPos = m_pos; // guard against zero-progress infinite loops
 
-        // Special variable override: $fn = expr
-        if (check(TokenKind::SpecialVar)) {
-            std::string name = peek().text;
-            advance();
-            expect(TokenKind::Equals, "expected '=' after special variable");
-            params[name] = parseExpr();
-            match(TokenKind::Comma);
-            continue;
-        }
-
-        // Named param: any token (Ident or keyword like 'scale') followed by '='
-        if (peek(1).kind == TokenKind::Equals && isParamNameToken(peek())) {
-            std::string name = peek().text;
-            advance(); // name token
-            advance(); // =
-
-            if (name == "center") {
-                if (check(TokenKind::True))       { advance(); center = true;  }
-                else if (check(TokenKind::False)) { advance(); center = false; }
-                else {
-                    // Expression — evaluate it; treat non-zero as true
-                    auto expr = parseExpr();
-                    if (auto* lit = std::get_if<NumberLit>(expr.get()))
-                        center = (lit->value != 0.0);
-                    else if (auto* bl = std::get_if<BoolLit>(expr.get()))
-                        center = bl->value;
-                }
-            } else {
-                params[name] = parseExpr();
-            }
-            match(TokenKind::Comma);
-            continue;
-        }
-
-        // Positional vector [x, y, z] — store as "x","y","z" params
-        if (check(TokenKind::LBracket)) {
-            advance(); // [
-            for (int i = 0; i < 3 && !check(TokenKind::RBracket); ++i) {
-                static const char* keys[] = {"x", "y", "z"};
-                params[keys[i]] = parseExpr();
-                if (i < 2) match(TokenKind::Comma);
-            }
-            expect(TokenKind::RBracket, "expected ']'");
-            match(TokenKind::Comma);
-            continue;
-        }
-
-        // Positional `true`/`false` — every one of this function's callers
-        // (cube/square's `center`) only ever takes a bare boolean literal
-        // positionally for the `center` flag, so a literal `true`/`false`
-        // token here is unambiguously that argument (mirrors the named
-        // `center=true`/`center=false` handling above), not a numbered
-        // positional param. Without this, `cube(2, true)` silently dropped
-        // the `true` into `_pos1` — never read by any CsgEvaluator case —
-        // so the cube came out uncentered.
-        if (check(TokenKind::True) || check(TokenKind::False)) {
-            center = (peek().kind == TokenKind::True);
-            advance();
-            match(TokenKind::Comma);
-            continue;
-        }
-
-        // Positional number/expression — indexed _pos0, _pos1, ... so that
-        // multiple positional args don't collide into a single key.
-        if (!check(TokenKind::RParen)) {
-            params["_pos" + std::to_string(posIdx++)] = parseExpr();
-            match(TokenKind::Comma);
-        }
-
-        if (m_pos == prevPos) break; // no token consumed — stop to avoid infinite loop
-    }
-}
-
-// ---------------------------------------------------------------------------
-// parsePolygonParams — polygon(points, paths, convexity)
-//
-// parseParamList's generic "positional vector" case (used by cube/square/
-// etc.) assumes a bracketed positional argument is an [x,y,z]-shaped triple
-// and decomposes it into "x"/"y"/"z" keys, capping at 3 elements. polygon()'s
-// positional arguments are structurally different — "points" is a whole
-// list of [x,y] points (almost always more than 3 of them) and "paths" a
-// whole list of index lists — that CsgEvaluator needs intact under the
-// "points"/"paths" keys to evaluate as one vector value each. Reusing the
-// generic case here silently broke every unnamed polygon() call: a point
-// list with exactly 3 points parsed without error but the points ended up
-// under "x"/"y"/"z" (never read by CsgEvaluator's polygon handling, which
-// only looks at "points"), and 4+ points hit the loop's hardcoded 3-element
-// cap and failed to parse at all ("expected ']'") — the latter is what
-// upstream's scale-mirror2D-3D-tests.scad (issue #90) tripped over.
-// ---------------------------------------------------------------------------
-void Parser::parsePolygonParams(std::unordered_map<std::string, ExprPtr>& params) {
-    static const char* posKeys[] = {"points", "paths"};
-    int posIdx = 0;
-
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        const size_t prevPos = m_pos; // guard against zero-progress infinite loops
-
-        // Named param: any token (Ident or keyword) followed by '='
-        if (peek(1).kind == TokenKind::Equals && isParamNameToken(peek())) {
+        // Named param: `$fn` etc., or any token (Ident or keyword like
+        // 'scale') followed by '='
+        if (peek(1).kind == TokenKind::Equals &&
+            (check(TokenKind::SpecialVar) || isParamNameToken(peek()))) {
             std::string name = advance().text;
             advance(); // '='
             params[name] = parseExpr();
-        } else if (posIdx < 2) {
-            // First positional = points, second = paths — matches real
-            // OpenSCAD's declared polygon(points, paths, convexity) order.
-            params[posKeys[posIdx++]] = parseExpr();
         } else {
-            // Third positional (convexity) or beyond — a preview-only hint
-            // ChiselCAD always fully evaluates past; parse and discard,
-            // same as render()/minkowski()'s convexity.
-            parseExpr();
+            // Positional arguments beyond the declared ones are parsed and
+            // discarded.
+            auto expr = parseExpr();
+            if (posIdx < positionalNames.size())
+                params[positionalNames.begin()[posIdx]] = std::move(expr);
+            ++posIdx;
         }
 
         match(TokenKind::Comma);
-        if (m_pos == prevPos) break;
+        if (m_pos == prevPos) break; // no token consumed — stop to avoid infinite loop
     }
 }
 

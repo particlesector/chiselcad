@@ -12,6 +12,8 @@
 #include "util/PathUtf8.h"
 #include "util/ResourcePaths.h"
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -299,54 +301,69 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
 CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& xform,
                                        const ColorAttr& color) {
     CsgLeaf leaf;
-    leaf.center = p.center;
     leaf.transform = xform;
     leaf.color = color;
 
+    auto param = [&](const char* name) -> Value {
+        auto it = p.params.find(name);
+        return it == p.params.end() ? Value::undef() : m_interp->evaluate(*it->second);
+    };
+
+    // Only an actual `true` centers: `center=1` doesn't in OpenSCAD.
+    const Value center = param("center");
+    leaf.center = center.isBool() && center.asBool();
+
+    // Copies the scalar params (r, h, $fn, ...) into the leaf. Anything but a
+    // number (undef above all, e.g. a parameter passed through unset) counts
+    // as not given, so the defaults in PrimitiveGen apply.
+    //
+    // For 3D shapes a non-finite dimension (e.g. `sphere(1/0)`) is kept, so
+    // it reaches PrimitiveGen as inf/nan rather than being silently folded
+    // to a *different*, finite shape (0) — PrimitiveGen explicitly checks
+    // std::isfinite() before handing them to Manifold (issue #88).
+    auto finiteOrZero = [](double v) { return std::isfinite(v) ? v : 0.0; };
+    auto copyScalars = [&](bool keepNonFinite) {
+        for (const auto& [name, exprPtr] : p.params) {
+            if (name == "size" || name == "center")
+                continue;
+            if (Value v = m_interp->evaluate(*exprPtr); v.isNumber())
+                leaf.params[name] = keepNonFinite ? v.asNumber() : finiteOrZero(v.asNumber());
+        }
+    };
+
+    // size= for cube (3 dims) and square (2): one number for all of them, or
+    // a vector of exactly that many numbers. OpenSCAD ignores any other
+    // value as a whole, leaving the default of 1.
+    auto evalSize = [&](std::size_t dims) {
+        std::array<double, 3> size{1.0, 1.0, 1.0};
+        const Value v = param("size");
+        if (v.isNumber()) {
+            size.fill(v.asNumber());
+        } else if (v.isVector() && v.asVec().size() == dims &&
+                   std::all_of(v.asVec().begin(), v.asVec().end(),
+                               [](const Value& e) { return e.isNumber(); })) {
+            for (std::size_t i = 0; i < dims; ++i)
+                size[i] = v.asVec()[i].asNumber();
+        }
+        return size;
+    };
+
     switch (p.kind) {
-    // ---- cube([w,h,d]) / cube(s) / cube(size=[w,h,d]) / cube(size=s) ------
+    // ---- cube(size, center) -----------------------------------------------
     case PrimitiveNode::Kind::Cube: {
         leaf.kind = CsgLeaf::Kind::Cube;
-        // Resolve scalar params ($fn, etc.) — skip "size"/"_pos0", which may
-        // be vectors, so they aren't coerced to 0 by the blanket evalNumber.
-        // Uses evalNumberPreserveNonFinite() (not evalNumber()) so a
-        // non-finite dimension (e.g. `cube(1/0)`) reaches PrimitiveGen as
-        // inf/nan rather than being silently folded to a *different*, finite
-        // shape (0) — PrimitiveGen explicitly checks std::isfinite() on
-        // these before handing them to Manifold (issue #88).
-        for (const auto& [name, exprPtr] : p.params) {
-            if (name == "size" || name == "_pos0")
-                continue;
-            leaf.params[name] = m_interp->evalNumberPreserveNonFinite(*exprPtr);
-        }
-        // Named "size=" takes priority; otherwise a bare positional arg
-        // (cube(5) or cube(v) where v is a vector variable) is "size".
-        const ExprNode* sizeExpr = p.params.count("size")    ? p.params.at("size").get()
-                                   : p.params.count("_pos0") ? p.params.at("_pos0").get()
-                                                             : nullptr;
-        if (sizeExpr) {
-            Value sv = m_interp->evaluate(*sizeExpr);
-            if (sv.isNumber()) {
-                leaf.params["x"] = leaf.params["y"] = leaf.params["z"] = sv.asNumber();
-            } else if (sv.isVector()) {
-                const auto& vec = sv.asVec();
-                if (vec.size() >= 1 && vec[0].isNumber())
-                    leaf.params["x"] = vec[0].asNumber();
-                if (vec.size() >= 2 && vec[1].isNumber())
-                    leaf.params["y"] = vec[1].asNumber();
-                if (vec.size() >= 3 && vec[2].isNumber())
-                    leaf.params["z"] = vec[2].asNumber();
-            }
-        }
+        copyScalars(true);
+        const auto size = evalSize(3);
+        leaf.params["x"] = size[0];
+        leaf.params["y"] = size[1];
+        leaf.params["z"] = size[2];
         break;
     }
 
     // ---- sphere(r) / sphere(d) ---------------------------------------------
     case PrimitiveNode::Kind::Sphere:
         leaf.kind = CsgLeaf::Kind::Sphere;
-        // See the Cube case above for why evalNumberPreserveNonFinite().
-        for (const auto& [name, exprPtr] : p.params)
-            leaf.params[name] = m_interp->evalNumberPreserveNonFinite(*exprPtr);
+        copyScalars(true);
         // diameter → radius: d always wins over r when both are given
         // (order-independent — confirmed against real OpenSCAD, which
         // resolves d before r regardless of argument order), not just when
@@ -356,23 +373,9 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
         break;
 
     // ---- cylinder(h, r1, r2, center) / cylinder(h=, r=/r1=/r2=/d=/d1=/d2=) -
-    case PrimitiveNode::Kind::Cylinder: {
+    case PrimitiveNode::Kind::Cylinder:
         leaf.kind = CsgLeaf::Kind::Cylinder;
-        // Anything but a number (undef above all, e.g. a parameter passed
-        // through unset) counts as not given, so the defaults below and in
-        // PrimitiveGen apply. Non-finite numbers are kept — see the Cube
-        // case above.
-        for (const auto& [name, exprPtr] : p.params)
-            if (Value v = m_interp->evaluate(*exprPtr); v.isNumber())
-                leaf.params[name] = v.asNumber();
-        // Positional args: h, r1, r2. The second one is r1, not r, so
-        // `cylinder(8, 5)` is a cone with the default r2 = 1. As r1/r2 they
-        // also take precedence over r/d, like the named ones do.
-        static constexpr std::pair<const char*, const char*> kPositional[] = {
-            {"_pos0", "h"}, {"_pos1", "r1"}, {"_pos2", "r2"}};
-        for (const auto& [pos, name] : kPositional)
-            if (auto it = leaf.params.find(pos); it != leaf.params.end())
-                leaf.params.try_emplace(name, double{it->second});
+        copyScalars(true);
         // diameter → radius conversions: d/d1/d2 always win over r/r1/r2
         // when both are given (see the sphere case above for why).
         if (leaf.params.count("d"))
@@ -382,47 +385,21 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
         if (leaf.params.count("d2"))
             leaf.params["r2"] = leaf.params["d2"] * 0.5;
         break;
-    }
 
-    // ---- square([w,h]) / square(s) / square(size=[w,h]) ------------------
+    // ---- square(size, center) ---------------------------------------------
     case PrimitiveNode::Kind::Square2D: {
         leaf.kind = CsgLeaf::Kind::Square2D;
-        // Resolve scalar params ($fn, etc.) — skip "size" which may be a vector
-        for (const auto& [name, exprPtr] : p.params) {
-            if (name == "size")
-                continue;
-            leaf.params[name] = m_interp->evalNumber(*exprPtr);
-        }
-        // "size" overrides x/y if present
-        if (p.params.count("size")) {
-            Value sv = m_interp->evaluate(*p.params.at("size"));
-            if (sv.isNumber()) {
-                leaf.params["sx"] = sv.asNumber();
-                leaf.params["sy"] = sv.asNumber();
-            } else if (sv.isVector() && sv.asVec().size() >= 2) {
-                leaf.params["sx"] = sv.asVec()[0].asNumber();
-                leaf.params["sy"] = sv.asVec()[1].asNumber();
-            }
-        }
-        // If sx/sy not set yet, fall back to positional vector "x","y" or scalar "_pos0"
-        if (!leaf.params.count("sx")) {
-            double sx = leaf.params.count("x") ? leaf.params["x"] : 1.0;
-            double sy = leaf.params.count("y") ? leaf.params["y"] : 1.0;
-            if (leaf.params.count("_pos0")) {
-                double s = leaf.params["_pos0"];
-                sx = sy = s;
-            }
-            leaf.params["sx"] = sx;
-            leaf.params["sy"] = sy;
-        }
+        copyScalars(false);
+        const auto size = evalSize(2);
+        leaf.params["sx"] = finiteOrZero(size[0]);
+        leaf.params["sy"] = finiteOrZero(size[1]);
         break;
     }
 
     // ---- circle(r) / circle(d) --------------------------------------------
     case PrimitiveNode::Kind::Circle2D:
         leaf.kind = CsgLeaf::Kind::Circle2D;
-        for (const auto& [name, exprPtr] : p.params)
-            leaf.params[name] = m_interp->evalNumber(*exprPtr);
+        copyScalars(false);
         // diameter → radius: d always wins over r when both are given
         // (see the sphere case above for why).
         if (leaf.params.count("d"))

@@ -64,11 +64,10 @@ struct PrimitiveNode {
     enum class Kind { Cube, Sphere, Cylinder, Square2D, Circle2D, Polygon2D };
 
     Kind kind;
-    // Named params: "r", "h", "r1", "r2", "$fn", "$fs", "$fa", etc.
-    // Values are expression trees; the Interpreter resolves them to doubles.
+    // Named params: "r", "h", "size", "center", "$fn", etc. The parser stores
+    // positional arguments under their declared names too.
+    // Values are expression trees; CsgEvaluator resolves them.
     std::unordered_map<std::string, ExprPtr> params;
-    // center is always a boolean literal in practice — kept as bool.
-    bool center = false;
     SourceLoc loc;
     uint8_t   modifiers = ModNone;
 };
