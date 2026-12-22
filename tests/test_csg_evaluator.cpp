@@ -2987,3 +2987,46 @@ TEST_CASE("CsgEval:ranges that are not swapped", "[csg][issue119]") {
     REQUIRE(echoesOf("echo([0:\"a\"], [0:1/0]);") == Echoes{"ECHO: undef, [0 : 1 : inf]"});
     REQUIRE(echoesOf("for (i = [0:1/0:3]) echo(i);") == Echoes{"ECHO: 0"});
 }
+
+TEST_CASE("CsgEval:builtin flags are only set by true itself", "[csg][issue127]") {
+    auto centered = [](const std::string& v) {
+        auto s = evaluate("t = true; linear_extrude(height=2, center=" + v + ") square(2);");
+        return asExtrusion(s.roots.at(0)).params.at("center") != 0.0;
+    };
+    auto chamfered = [](const std::string& v) {
+        auto s = evaluate("t = true; offset(delta=1, chamfer=" + v + ") square(4);");
+        return asOffset(s.roots.at(0)).params.at("chamfer") != 0.0;
+    };
+    auto cut = [](const std::string& v) {
+        auto s = evaluate("t = true; projection(cut=" + v + ") cube(1);");
+        return asProjection(s.roots.at(0)).cut;
+    };
+    for (const char* v : {"true", "t", "1 < 2"}) {
+        INFO(v);
+        CHECK(centered(v));
+        CHECK(chamfered(v));
+        CHECK(cut(v));
+    }
+    for (const char* v : {"false", "1", "\"a\"", "[1]", "undef"}) {
+        INFO(v);
+        CHECK_FALSE(centered(v));
+        CHECK_FALSE(chamfered(v));
+        CHECK_FALSE(cut(v));
+    }
+}
+TEST_CASE("CsgEval:surface() flags are only set by true itself", "[csg][issue127]") {
+    // Grid index 0 is a corner (moved by center); index 4 is the peak (z=5,
+    // which invert turns into 0).
+    auto positions = [](const std::string& flags) {
+        auto s = evaluate("surface(\"" + fixture("surface/simple.dat").string() + "\"" + flags +
+                          ");");
+        return asLeaf(s.roots.at(0)).meshPositions;
+    };
+    const auto plain  = positions("");
+    const auto truthy = positions(", center=1, invert=\"a\"");
+    const auto both   = positions(", center=true, invert=true");
+    REQUIRE(truthy[0].x == Approx(plain[0].x));
+    REQUIRE(truthy[4].z == Approx(5.0));
+    REQUIRE(both[0].x != Approx(plain[0].x));
+    REQUIRE(both[4].z == Approx(0.0));
+}

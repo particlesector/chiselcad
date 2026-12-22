@@ -314,7 +314,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
 
     // Only an actual `true` centers: `center=1` doesn't in OpenSCAD.
     const Value center = param("center");
-    leaf.center = center.isBool() && center.asBool();
+    leaf.center = center.isTrue();
 
     // Copies the scalar params (r, h, $fn, ...) into the leaf. Anything but a
     // number (undef above all, e.g. a parameter passed through unset) counts
@@ -1155,8 +1155,7 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
                 }
             }
         } else if (name == "center") {
-            Value cv = m_interp->evaluate(*exprPtr);
-            ext.params["center"] = bool(cv) ? 1.0 : 0.0;
+            ext.params["center"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
         } else if (name == "angle") {
             // rotate_extrude()'s angle needs to keep a non-finite (NaN/
             // +-Infinity) value distinguishable from a literal 0 — the
@@ -1200,8 +1199,7 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
 
     for (const auto& [name, exprPtr] : o.params) {
         if (name == "chamfer") {
-            Value cv = m_interp->evaluate(*exprPtr);
-            off.params["chamfer"] = bool(cv) ? 1.0 : 0.0;
+            off.params["chamfer"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
         } else {
             off.params[name] = m_interp->evalNumber(*exprPtr);
         }
@@ -1232,7 +1230,7 @@ CsgNodePtr CsgEvaluator::evalProjection(const ProjectionNode& p, const glm::mat4
     proj.color = color;
 
     if (auto it = p.params.find("cut"); it != p.params.end())
-        proj.cut = bool(m_interp->evaluate(*it->second));
+        proj.cut = m_interp->evaluate(*it->second).isTrue();
 
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
@@ -1439,9 +1437,9 @@ CsgNodePtr CsgEvaluator::evalSurface(const ModuleCallNode& call, const glm::mat4
     bool invert = false;
     for (const auto& arg : call.args) {
         if (arg.name == "center")
-            center = bool(m_interp->evaluate(*arg.value));
+            center = m_interp->evaluate(*arg.value).isTrue();
         else if (arg.name == "invert")
-            invert = bool(m_interp->evaluate(*arg.value));
+            invert = m_interp->evaluate(*arg.value).isTrue();
         // "file"/"filename" already consumed by resolveFilePathArg() above;
         // "convexity" and any other named arg: ignored.
     }
