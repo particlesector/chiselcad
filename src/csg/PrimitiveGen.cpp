@@ -176,8 +176,10 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
     case CsgLeaf::Kind::Sphere: {
         double r = getParam(p, "r", 1.0);
         // See the Cube case above: a non-finite radius (`sphere(1/0)`)
-        // renders as nothing in real OpenSCAD, not a degenerate mesh.
-        if (!std::isfinite(r))
+        // renders as nothing in real OpenSCAD, not a degenerate mesh. So
+        // does a zero or negative one, which would otherwise build a mesh
+        // that is inside out and corrupts whatever it's combined with.
+        if (!std::isfinite(r) || r <= 0.0)
             return {};
         double fnOvr = getParam(p, "$fn", 0.0);
         double faOvr = getParam(p, "$fa", 0.0);

@@ -433,3 +433,14 @@ TEST_CASE("Mesh: offset(delta) corners match OpenSCAD", "[headless][issue128]") 
         CHECK(volumeOf(src) == Approx(c.area).margin(0.01));
     }
 }
+
+TEST_CASE("Mesh: a sphere with a zero or negative radius is empty", "[headless][issue125]") {
+    CHECK(volumeOf("sphere(-1);") == 0.0);
+    CHECK(volumeOf("sphere(0);") == 0.0);
+    CHECK(volumeOf("sphere(d=-4);") == 0.0);
+    // It used to add to what it was subtracted from, and vice versa.
+    CHECK(volumeOf("difference() { cube(5); translate([2,2,2]) sphere(-1); }") == Approx(125.0));
+    CHECK(volumeOf("union() { cube(5); translate([9,2,2]) sphere(-1); }") == Approx(125.0));
+    CHECK(volumeOf("intersection() { cube(5); sphere(-1); }") == 0.0);
+    CHECK(volumeOf("hull() { cube(1); translate([9,2,2]) sphere(-1); }") == Approx(1.0));
+}
