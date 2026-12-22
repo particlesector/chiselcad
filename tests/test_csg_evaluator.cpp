@@ -2892,3 +2892,15 @@ TEST_CASE("CsgEval:an undef radius falls back to the default", "[csg][issue122]"
     CHECK(asLeaf(evaluate("sphere(undef);").roots[0]).params.count("r") == 0);
     CHECK(asLeaf(evaluate("circle(r=2, d=undef);").roots[0]).params.at("r") == Approx(2.0));
 }
+
+TEST_CASE("CsgEval:a scaled vector works as a transform and a size", "[csg][issue124]") {
+    auto s = evaluate("v = [1,2,3]; translate(v * 2) cube(v / 2);");
+    REQUIRE(s.roots.size() == 1);
+    const auto& leaf = asLeaf(s.roots[0]);
+    REQUIRE(leaf.transform[3][0] == Approx(2.0));
+    REQUIRE(leaf.transform[3][1] == Approx(4.0));
+    REQUIRE(leaf.transform[3][2] == Approx(6.0));
+    REQUIRE(leaf.params.at("x") == Approx(0.5));
+    REQUIRE(leaf.params.at("y") == Approx(1.0));
+    REQUIRE(leaf.params.at("z") == Approx(1.5));
+}
