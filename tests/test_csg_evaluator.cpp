@@ -2676,3 +2676,139 @@ TEST_CASE("CsgEval:assert expression failing in a used library names the library
     REQUIRE(s.evalDiags[0].loc.line == 1);
     REQUIRE(s.roots.size() == 1); // cube(checked(2)) succeeded before the abort
 }
+
+// ---------------------------------------------------------------------------
+// Children of statement-form echo()/assert() (issue #113) — expected results
+// checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:echo and assert statements render their children", "[csg][issue113]") {
+    auto s = evaluate("echo(\"x\") cube(1); assert(true) translate([5, 0, 0]) sphere(1);");
+    REQUIRE(s.evalDiags.empty());
+    REQUIRE(s.echoMessages == std::vector<std::string>{"ECHO: \"x\""});
+    REQUIRE(s.roots.size() == 2);
+    REQUIRE(asLeaf(s.roots[0]).kind == CsgLeaf::Kind::Cube);
+    REQUIRE(asLeaf(s.roots[1]).kind == CsgLeaf::Kind::Sphere);
+    REQUIRE(asLeaf(s.roots[1]).transform[3][0] == Approx(5.0f));
+}
+
+TEST_CASE("CsgEval:nested echo/assert statements all run, outermost first", "[csg][issue113]") {
+    auto s = evaluate("echo(\"a\") assert(true) echo(\"b\") cube(1);");
+    REQUIRE(s.echoMessages == std::vector<std::string>{"ECHO: \"a\"", "ECHO: \"b\""});
+    REQUIRE(s.roots.size() == 1);
+}
+
+TEST_CASE("CsgEval:echo with a block unions it in its own scope", "[csg][issue113]") {
+    auto s = evaluate("x = 1; echo(\"a\") { x = 2; cube(x); sphere(x); } echo(x);");
+    REQUIRE(s.roots.size() == 1);
+    const auto& u = asBool(s.roots[0]);
+    REQUIRE(u.op == CsgBoolean::Op::Union);
+    REQUIRE(u.children.size() == 2);
+    REQUIRE(asLeaf(u.children[0]).params.at("x") == Approx(2.0));
+    REQUIRE(s.echoMessages.back() == "ECHO: 1");
+}
+
+TEST_CASE("CsgEval:a failed assert statement never evaluates its children", "[csg][issue113]") {
+    auto s = evaluate("cube(1); assert(false, \"m\") { echo(\"child\"); cube(2); } cube(3);");
+    REQUIRE(s.roots.size() == 1);
+    REQUIRE(s.echoMessages.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message == "assert failed: \"m\"");
+}
+
+TEST_CASE("CsgEval:guard-style assert works in modules, loops and children()",
+          "[csg][issue113]") {
+    auto s = evaluate("module box(n) { assert(n > 0, \"n\") cube(n); }"
+                      "module wrap() { echo($children) children(); }"
+                      "box(2); wrap() box(3); for (i = [1:3]) assert(i < 3) cube(i);");
+    REQUIRE(s.echoMessages == std::vector<std::string>{"ECHO: 1"});
+    REQUIRE(s.evalDiags.size() == 1); // the loop's i == 3 iteration
+    REQUIRE(s.roots.size() == 2);
+    REQUIRE(asLeaf(s.roots[0]).params.at("x") == Approx(2.0));
+    REQUIRE(asLeaf(s.roots[1]).params.at("x") == Approx(3.0));
+}
+
+TEST_CASE("CsgEval:intersection counts echo/assert children as operands", "[csg][issue113]") {
+    auto s = evaluate("intersection() { echo(\"x\") cube(5); assert(true) sphere(1); cube(3); }");
+    REQUIRE(s.roots.size() == 1);
+    REQUIRE(asBool(s.roots[0]).op == CsgBoolean::Op::Intersection);
+    REQUIRE(asBool(s.roots[0]).children.size() == 3);
+
+    // Geometry that turns out empty still empties the intersection.
+    REQUIRE(evaluate("intersection() { echo(\"x\") render(); cube(3); }").roots.empty());
+}
+
+TEST_CASE("CsgEval:intersection still skips echo/assert with no geometry inside",
+          "[csg][issue113]") {
+    for (const char* first : {"echo(\"x\");", "assert(true);", "echo(\"x\") {}",
+                              "echo(\"x\") echo(\"y\");", "echo(\"x\") { a = 1; }",
+                              "echo(\"x\") *cube(9);", "*cube(9);"}) {
+        INFO(first);
+        auto s = evaluate("intersection() { " + std::string(first) + " cube(3); }");
+        REQUIRE(s.roots.size() == 1);
+        REQUIRE(asBool(s.roots[0]).children.size() == 1);
+    }
+}
+
+TEST_CASE("CsgEval:recursion abort inside echo's child traces through the echo",
+          "[csg][issue113]") {
+    auto s = evaluate("function crash() = crash(); echo(\"x\") cube(crash());");
+    REQUIRE(s.echoMessages.size() == 1);
+    REQUIRE(s.roots.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message.find("TRACE: called by 'echo'") != std::string::npos);
+}
+
+TEST_CASE("CsgEval:runaway module recursion through guards hits the depth limit cleanly",
+          "[csg][issue113]") {
+    auto s = evaluate("module m(n) { assert(n >= 0) echo(n) assert(true) m(n + 1); } m(0);");
+    REQUIRE(s.echoMessages.size() == 100); // kMaxModuleDepth
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message.find("module recursion limit") != std::string::npos);
+    REQUIRE(s.roots.empty());
+}
+
+// Volume-checked against OpenSCAD 2021.01: whether an `if`, a children(i) or
+// an unknown module creates anything is only known once it's evaluated.
+TEST_CASE("CsgEval:intersection skips statements that instantiate nothing",
+          "[csg][issue113][issue117]") {
+    for (const char* first :
+         {"if (false) cube(1);", "assert(true) if (false) cube(1);",
+          "echo(\"x\") { if (false) cube(1); }", "echo(\"x\") echo(\"y\") if (false) cube(1);",
+          "nosuchmodule();", "echo(\"x\") nosuchmodule();", "children();"}) {
+        INFO(first);
+        auto s = evaluate("intersection() { " + std::string(first) + " cube(3); }");
+        REQUIRE(s.roots.size() == 1);
+        REQUIRE(asBool(s.roots[0]).children.size() == 1);
+    }
+}
+
+TEST_CASE("CsgEval:intersection is emptied by statements that instantiate empty geometry",
+          "[csg][issue113][issue117]") {
+    for (const char* first :
+         {"if (true) {}", "if (false) cube(1); else {}", "if (true) echo(\"x\");",
+          "if (true) if (false) cube(1);", "echo(\"x\") if (true) {}", "for (i = [0:-1:1]) cube(1);",
+          "echo(\"x\") for (i = [0:-1:1]) cube(1);",
+          "let (a = 1) if (false) cube(1);", "echo(\"x\") %cube(9);", "render();"}) {
+        INFO(first);
+        REQUIRE(evaluate("intersection() { " + std::string(first) + " cube(3); }").roots.empty());
+    }
+}
+
+TEST_CASE("CsgEval:intersection and children() with nothing to instantiate",
+          "[csg][issue113][issue117]") {
+    auto rootCount = [](const std::string& arg, const std::string& body) {
+        return evaluate("module w() { intersection() { children(" + arg + "); cube(3); } } w()" +
+                        body)
+            .roots.size();
+    };
+    // children(i) stands for that one child, so a missing one is skipped...
+    CHECK(rootCount("0", ";") == 1);
+    CHECK(rootCount("3", " cube(1);") == 1);
+    CHECK(rootCount("0", " if (false) cube(1);") == 1);
+    CHECK(rootCount("0", " echo(\"x\");") == 1);
+    // ...while children() and the list forms are always a group.
+    CHECK(rootCount("", ";") == 0);
+    CHECK(rootCount("", " if (false) cube(1);") == 0);
+    CHECK(rootCount("[0]", ";") == 0);
+    CHECK(rootCount("[5, 6]", " cube(1);") == 0);
+}
