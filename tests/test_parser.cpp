@@ -1483,3 +1483,36 @@ TEST_CASE("Parser:a $special assignment inside a block is kept as a statement",
     REQUIRE(asAssign(children[2]).name == "$k");
     REQUIRE(r.assignments.empty()); // block-local, not file scope
 }
+
+TEST_CASE("Parser:an unclosed or modified bare block is an error", "[parser][issue132]") {
+    for (const char* src : {"{ cube(1);", "module m() { { cube(1); }", "#{ cube(1); }"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
+}
+
+TEST_CASE("Parser:a transform warns about arguments it ignores", "[parser][issue131]") {
+    auto warnings = [](const char* src) {
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK_FALSE(parser.hasErrors());
+        std::vector<std::string> out;
+        for (const auto& d : parser.diagnostics())
+            if (d.level == DiagLevel::Warning)
+                out.push_back(d.message);
+        return out;
+    };
+    using Warnings = std::vector<std::string>;
+    CHECK(warnings("translate([1,0,0], [5,5,5]) cube(1);") ==
+          Warnings{"Too many unnamed arguments supplied to translate()"});
+    CHECK(warnings("rotate(1, [0,0,1], 3) cube(1);") ==
+          Warnings{"Too many unnamed arguments supplied to rotate()"});
+    CHECK(warnings("translate(V = [1,2,3]) cube(1);") ==
+          Warnings{"variable V not specified as parameter of translate()"});
+    CHECK(warnings("rotate(a = 1, v = [0,0,1], $fn = 6) cube(1);").empty());
+    CHECK(warnings("multmatrix(m = [[1]]) cube(1);").empty());
+}

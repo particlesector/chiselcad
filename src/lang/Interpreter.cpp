@@ -205,6 +205,10 @@ static bool valEqRec(const Value& a, const Value& b) {
     return a.isUndef(); // both Undef, since tags already matched
 }
 
+bool valuesEqual(const Value& a, const Value& b) {
+    return valEqRec(a, b);
+}
+
 // ---------------------------------------------------------------------------
 // Arithmetic on Values, matching OpenSCAD 2021.01 except where noted: vectors
 // nest to any depth for the element-wise operations, and an operand of the

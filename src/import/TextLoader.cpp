@@ -3,6 +3,7 @@
 #include "NaiveLtrShaper.h"
 #include "StbFontBackend.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace chisel::io {
@@ -35,7 +36,10 @@ RawTextOutline loadTextOutline(const std::filesystem::path& fontPath, const std:
 
     int upm = unitsPerEm(font);
     float scale = (upm > 0) ? static_cast<float>(size) / static_cast<float>(upm) : 1.0f;
-    int fixedSegments = (fnOverride > 0.0) ? static_cast<int>(std::lround(fnOverride)) : 0;
+    // Rounded down and at least 3, as for circles. The upper bound keeps the
+    // cast defined and the outline to a sane size.
+    int fixedSegments =
+        (fnOverride > 0.0) ? static_cast<int>(std::clamp(fnOverride, 3.0, 10'000.0)) : 0;
     float flatness = defaultFlatnessFontUnits(upm);
 
     float textWidth = shaped.totalAdvance * scale;

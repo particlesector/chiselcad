@@ -90,7 +90,7 @@ private:
     // ---- argument helpers ------------------------------------------------
     // positionalNames: the declared parameters that positional arguments
     // fill, in order.
-    void parseParamList(std::unordered_map<std::string, ExprPtr>& params,
+    bool parseParamList(std::unordered_map<std::string, ExprPtr>& params,
                         std::initializer_list<const char*> positionalNames);
     void parseExtrusionParams(std::unordered_map<std::string, ExprPtr>& params);
     // Parses `(arg, name=arg, ...)` up to and including the closing ')' —
@@ -108,6 +108,7 @@ private:
     // ---- error recovery --------------------------------------------------
     void synchronize();
     void addError(const std::string& msg, SourceLoc loc);
+    void addWarning(const std::string& msg, SourceLoc loc);
 
     // ---- state ------------------------------------------------------------
     std::vector<Token> m_tokens;

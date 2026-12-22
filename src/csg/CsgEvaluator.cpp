@@ -191,11 +191,41 @@ static std::vector<const AssignStmt*> blockAssignments(const std::vector<AstNode
     return out;
 }
 
-void CsgEvaluator::enterBlock(const std::vector<AstNodePtr>& stmts) {
+static bool isSpecial(const std::string& name) {
+    return !name.empty() && name[0] == '$';
+}
+
+template <typename Args>
+CsgEvaluator::Specials CsgEvaluator::evalSpecials(const Args& args) const {
+    Specials out;
+    for (const auto& [name, expr] : args)
+        if (isSpecial(name))
+            out.emplace_back(name, m_interp->evaluate(*expr));
+    return out;
+}
+
+void CsgEvaluator::storeResolution(std::unordered_map<std::string, double>& params,
+                                   const Specials& specials) const {
+    for (const char* name : {"$fn", "$fs", "$fa"}) {
+        Value v = m_interp->getVar(name);
+        for (const auto& [n, own] : specials)
+            if (n == name)
+                v = own;
+        params[name] = v.isNumber() ? v.asNumber() : 0.0;
+    }
+}
+
+void CsgEvaluator::enterBlock(const std::vector<AstNodePtr>& stmts, const Specials& specials) {
+    auto bindSpecials = [&] {
+        for (const auto& [name, value] : specials)
+            m_interp->setVar(name, value);
+    };
+    bindSpecials();
     const auto assignments = blockAssignments(stmts);
     if (assignments.empty())
         return;
     m_interp->runAssignments(assignments);
+    bindSpecials(); // they win over the block's own assignments
     // Checked here so that the enclosing call is still on m_ctxStack and
     // gets its own TRACE line, even if the block has no other statements.
     checkEvalAbort();
@@ -347,7 +377,9 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     const Value center = param("center");
     leaf.center = center.isTrue();
 
-    // Copies the scalar params (r, h, $fn, ...) into the leaf. Anything but a
+    const Specials specials = evalSpecials(p.params);
+
+    // Copies the scalar params (r, h, ...) into the leaf. Anything but a
     // number (undef above all, e.g. a parameter passed through unset) counts
     // as not given, so the defaults in PrimitiveGen apply.
     //
@@ -358,7 +390,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     auto finiteOrZero = [](double v) { return std::isfinite(v) ? v : 0.0; };
     auto copyScalars = [&](bool keepNonFinite) {
         for (const auto& [name, exprPtr] : p.params) {
-            if (name == "size" || name == "center")
+            if (name == "size" || name == "center" || isSpecial(name))
                 continue;
             if (Value v = m_interp->evaluate(*exprPtr); v.isNumber())
                 leaf.params[name] = keepNonFinite ? v.asNumber() : finiteOrZero(v.asNumber());
@@ -398,6 +430,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     case PrimitiveNode::Kind::Sphere:
         leaf.kind = CsgLeaf::Kind::Sphere;
         copyScalars(true);
+        storeResolution(leaf.params, specials);
         // diameter → radius: d always wins over r when both are given
         // (order-independent — confirmed against real OpenSCAD, which
         // resolves d before r regardless of argument order), not just when
@@ -410,6 +443,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     case PrimitiveNode::Kind::Cylinder:
         leaf.kind = CsgLeaf::Kind::Cylinder;
         copyScalars(true);
+        storeResolution(leaf.params, specials);
         // diameter → radius conversions: d/d1/d2 always win over r/r1/r2
         // when both are given (see the sphere case above for why).
         if (leaf.params.count("d"))
@@ -434,6 +468,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     case PrimitiveNode::Kind::Circle2D:
         leaf.kind = CsgLeaf::Kind::Circle2D;
         copyScalars(false);
+        storeResolution(leaf.params, specials);
         // diameter → radius: d always wins over r when both are given
         // (see the sphere case above for why).
         if (leaf.params.count("d"))
@@ -511,7 +546,7 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
     // this block: save/restore around the whole child list so they don't
     // leak into whatever follows this node in the enclosing scope.
     auto savedEnv = m_interp->snapshotEnv();
-    enterBlock(b.children);
+    enterBlock(b.children, isLocalSpaceOp ? evalSpecials(b.args) : Specials{});
     // A child statement that itself produces no geometry (e.g. a bare
     // `render();`/`linear_extrude();` with no body of its own) evaluates to
     // nullptr here — for union()/difference()/hull() that's correctly a
@@ -564,7 +599,7 @@ CsgNodePtr CsgEvaluator::evalTransform(const TransformNode& t, const glm::mat4& 
     std::vector<CsgNodePtr> children;
     children.reserve(t.children.size());
     auto savedEnv = m_interp->snapshotEnv();
-    enterBlock(t.children);
+    enterBlock(t.children, evalSpecials(t.args));
     for (const auto& child : t.children) {
         if (auto c = evalNode(*child, combined, color))
             children.push_back(std::move(c));
@@ -988,6 +1023,7 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     // Expose $children count and push the children context for children() access
     ChildrenFrame frame;
     frame.env = childEnv ? &*childEnv : &savedEnv;
+    frame.callerEnv = &savedEnv;
     for (const auto& child : call.children)
         if (isChild(*child))
             frame.children.push_back(child.get());
@@ -1113,6 +1149,16 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
     // duration of this evaluation, then restore the callee's env afterward.
     auto calleeEnv = m_interp->snapshotEnv();
     m_interp->restoreEnv(*frame.env);
+    // $-variables are dynamically scoped, so the children see the ones the
+    // module has set. One that still has the caller's value counts as not
+    // set, so that it doesn't hide the child block's own assignment to it.
+    for (const auto& [name, value] : calleeEnv) {
+        if (!isSpecial(name) || name == "$children")
+            continue;
+        const auto it = frame.callerEnv->find(name);
+        if (it == frame.callerEnv->end() || !lang::valuesEqual(it->second, value))
+            m_interp->setVar(name, value);
+    }
 
     std::vector<CsgNodePtr> all;
 
@@ -1166,8 +1212,13 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
     ext.transform = xform;
     ext.color = color;
 
+    const Specials specials = evalSpecials(e.params);
+    storeResolution(ext.params, specials);
+
     // Resolve numeric params; treat "scale" and "center" specially
     for (const auto& [name, exprPtr] : e.params) {
+        if (isSpecial(name))
+            continue;
         if (name == "scale") {
             Value sv = m_interp->evaluate(*exprPtr);
             if (sv.isNumber()) {
@@ -1223,7 +1274,7 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
     // The outer xform is stored in ext.transform and applied to the final solid.
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
-    enterBlock(e.children);
+    enterBlock(e.children, specials);
     for (const auto& child : e.children) {
         if (auto c = evalNode(*child, identity, color))
             ext.children.push_back(std::move(c));
@@ -1244,7 +1295,12 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
     off.transform = xform;
     off.color = color;
 
+    const Specials specials = evalSpecials(o.params);
+    storeResolution(off.params, specials);
+
     for (const auto& [name, exprPtr] : o.params) {
+        if (isSpecial(name))
+            continue;
         if (name == "chamfer") {
             off.params["chamfer"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
         } else {
@@ -1254,7 +1310,7 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
 
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
-    enterBlock(o.children);
+    enterBlock(o.children, specials);
     for (const auto& child : o.children) {
         if (auto c = evalNode(*child, identity, color))
             off.children.push_back(std::move(c));
@@ -1282,7 +1338,7 @@ CsgNodePtr CsgEvaluator::evalProjection(const ProjectionNode& p, const glm::mat4
 
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
-    enterBlock(p.children);
+    enterBlock(p.children, evalSpecials(p.params));
     for (const auto& child : p.children) {
         if (auto c = evalNode(*child, identity, color))
             proj.children.push_back(std::move(c));
@@ -1552,15 +1608,18 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
         return nullptr;
     }
 
-    double size = 10.0, spacing = 1.0, fnOvr = 0.0;
+    double size = 10.0, spacing = 1.0;
+    std::unordered_map<std::string, double> resolution;
+    storeResolution(resolution, evalSpecials(call.args));
+    double fn = resolution["$fn"];
+    if (!std::isfinite(fn))
+        fn = 3.0; // the minimum, as for circles
     std::string font, halign = "left", valign = "baseline";
     for (const auto& arg : call.args) {
         if (arg.name == "size")
             size = m_interp->evalNumber(*arg.value);
         else if (arg.name == "spacing")
             spacing = m_interp->evalNumber(*arg.value);
-        else if (arg.name == "$fn")
-            fnOvr = m_interp->evalNumber(*arg.value);
         else if (arg.name == "font") {
             Value v = m_interp->evaluate(*arg.value);
             if (v.isString())
@@ -1592,7 +1651,7 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     }
 
     chisel::io::RawTextOutline outline = chisel::io::loadTextOutline(
-        fontPath, textVal.asString(), size, halign, valign, spacing, fnOvr);
+        fontPath, textVal.asString(), size, halign, valign, spacing, fn);
     if (!outline.error.empty()) {
         reportEvalError(call.loc, "text(): " + outline.error);
         return nullptr;
@@ -1775,7 +1834,7 @@ CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4&
 
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
-    enterBlock(call.children);
+    enterBlock(call.children, evalSpecials(call.args));
     for (const auto& child : call.children) {
         if (auto c = evalNode(*child, identity, color))
             r.children.push_back(std::move(c));
@@ -1839,7 +1898,7 @@ CsgNodePtr CsgEvaluator::evalColor(const ColorNode& node, const glm::mat4& xform
     std::vector<CsgNodePtr> children;
     children.reserve(node.children.size());
     auto savedEnv = m_interp->snapshotEnv();
-    enterBlock(node.children);
+    enterBlock(node.children, evalSpecials(node.args));
     for (const auto& child : node.children) {
         if (auto c = evalNode(*child, xform, cur))
             children.push_back(std::move(c));

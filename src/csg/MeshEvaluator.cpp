@@ -43,7 +43,7 @@ static std::string fmtHash(std::size_t h) {
 // elements so that any change to geometry or placement is detected. It also
 // folds in every input from `gen` that generate()/generateCrossSection()
 // can consult besides the leaf itself (global $fn/$fs/$fa, which affect
-// resolveSegments() for Sphere/Cylinder when no per-leaf override is given,
+// resolveSegments() for a round leaf without $fn/$fs/$fa params of its own,
 // and useManifoldSphere, which picks between two different sphere
 // tessellators) — required now that MeshCache is hoisted to persist across
 // rebuilds (see MeshBuilder): a leaf with identical params can legitimately
@@ -346,8 +346,9 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
 
             if (n.params.count("r")) {
                 double r     = getP("r", 0.0);
-                double fnOvr = getP("$fn", 0.0);
-                int    segs  = gen.resolveSegments(std::abs(r), fnOvr);
+                int segs = PrimitiveGen::resolveSegments(std::abs(r), getP("$fn", gen.globalFn),
+                                                         getP("$fa", gen.globalFa),
+                                                         getP("$fs", gen.globalFs));
                 cs = cs.Offset(r, manifold::CrossSection::JoinType::Round, 2.0, segs);
             } else if (n.params.count("delta")) {
                 double delta   = getP("delta", 0.0);
@@ -404,6 +405,17 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
     }, node);
 }
 
+// Mirrors a profile across the Y axis. Negating x also reverses the winding of
+// each polygon, so the vertex order is reversed too: solids built from it would
+// otherwise come out inside-out (negative volume).
+static void mirrorX(manifold::Polygons& polys) {
+    for (auto& poly : polys) {
+        for (auto& pt : poly)
+            pt.x = -pt.x;
+        std::reverse(poly.begin(), poly.end());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // evalExtrusion — convert a CsgExtrusion node to a 3-D Manifold
 // ---------------------------------------------------------------------------
@@ -421,6 +433,10 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         return (it != e.params.end()) ? it->second : def;
     };
 
+    const double fn = getP("$fn", gen.globalFn);
+    const double fa = getP("$fa", gen.globalFa);
+    const double fs = getP("$fs", gen.globalFs);
+
     manifold::Manifold result;
 
     if (e.kind == CsgExtrusion::Kind::Linear) {
@@ -433,27 +449,44 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         double twist  = -getP("twist",  0.0); // OpenSCAD uses left-hand rule; Manifold uses right-hand
         float  scaleX = static_cast<float>(getP("scale_x", 1.0));
         float  scaleY = static_cast<float>(getP("scale_y", 1.0));
-        double fnOvr  = getP("$fn",   0.0);
         double slices = getP("slices", 0.0);
         // Divisions are only needed for twist (to smoothly interpolate the
         // rotation). A plain scale taper works correctly with 0 divisions.
-        // An explicit slices=... always wins over the $fn-derived default —
+        // An explicit slices=... always wins over the $fn/$fa/$fs-derived one —
         // it's OpenSCAD's dedicated knob for this and should be honored even
         // when the caller also set $fn for an unrelated reason (e.g. a
         // sibling circle() in the same file).
+        // nDivs is Manifold's count: the cross-sections between the two ends,
+        // so one less than the number of slices.
         int nDivs = 0;
         if (slices > 0.0)
-            nDivs = std::max(1, static_cast<int>(slices));
-        else if (twist != 0.0)
-            nDivs = std::max(1, static_cast<int>(fnOvr > 0 ? fnOvr : 10));
+            nDivs = std::max(1, static_cast<int>(slices)) - 1;
+        else if (twist != 0.0) {
+            double r = 0.0;
+            for (const auto& poly : cs.ToPolygons())
+                for (const auto& pt : poly)
+                    r = std::max(r,
+                                 std::hypot(static_cast<double>(pt.x), static_cast<double>(pt.y)));
+            nDivs = PrimitiveGen::resolveTwistSlices(r, height, twist, fn, fa, fs) - 1;
+        }
         bool   center = (getP("center", 0.0) != 0.0);
 
-        result = manifold::Manifold::Extrude(
-            cs.ToPolygons(),
-            static_cast<float>(height),
-            nDivs,
-            static_cast<float>(twist),
-            {scaleX, scaleY});
+        // Each side face of a twisted slice is a non-planar quad, so its
+        // volume depends on which diagonal splits it. OpenSCAD chooses one
+        // per quad: for a simple profile around the axis, the one bulging
+        // outwards. Manifold always uses the same one, which bulges outwards
+        // only for a positive twist, so for a negative twist extrude the
+        // mirror image instead. (Off-axis or scaled profiles still differ
+        // slightly from OpenSCAD.)
+        manifold::Polygons polys = cs.ToPolygons();
+        const bool mirror = twist < 0.0;
+        if (mirror)
+            mirrorX(polys);
+        result =
+            manifold::Manifold::Extrude(polys, static_cast<float>(height), nDivs,
+                                        static_cast<float>(std::fabs(twist)), {scaleX, scaleY});
+        if (mirror)
+            result = result.Mirror({1.0, 0.0, 0.0});
 
         if (center)
             result = result.Translate({0.0f, 0.0f,
@@ -476,8 +509,6 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // rotate_extrude-angle.scad's own "// show nothing" comment on its
         // angle=0 case.
         if (angle == 0.0) return {};
-
-        double fnOvr = getP("$fn", 0.0);
 
         manifold::Polygons polys = cs.ToPolygons();
 
@@ -524,18 +555,11 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // angle and then rotating the result 180° about Z reproduces the
         // original sweep: (x*cos(a), x*sin(a)) for x<0 is identical to
         // ((-x)*cos(a+180), (-x)*sin(a+180)) for -x>0. Negating x alone
-        // mirrors (and thus reverses the winding of) each polygon, so the
-        // vertex order is reversed too, to keep the outward-facing
-        // convention Revolve() expects — without this the mirrored solid
-        // comes out inside-out (negative volume).
+        // mirrors (and thus reverses the winding of) each polygon, which
+        // mirrorX() accounts for.
         bool mirrored = minX < -kAxisEps;
-        if (mirrored) {
-            for (auto& poly : polys) {
-                for (auto& pt : poly)
-                    pt.x = -pt.x;
-                std::reverse(poly.begin(), poly.end());
-            }
-        }
+        if (mirrored)
+            mirrorX(polys);
         // Segment count uses (0-seeded) maxX-minX as the radius proxy,
         // matching real OpenSCAD's Calc::get_fragments_from_r(max_x-min_x,
         // ...) exactly — not a fixed stand-in radius (this used to be a
@@ -543,7 +567,7 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // every x negates and swaps min/max, so this span is the same
         // either way — no need to branch on `mirrored` here.
         double radius = maxX - minX;
-        int    segs   = gen.resolveSegments(radius, fnOvr);
+        int segs = PrimitiveGen::resolveSegments(radius, fn, fa, fs);
         // Real OpenSCAD scales that full-circle count down for a partial
         // sweep (floor, matching OpenSCAD's own minimum of 1) rather than
         // tessellating the whole arc at full-circle density — passing the

@@ -56,6 +56,7 @@ class CsgEvaluator {
     std::unordered_map<std::string, const chisel::lang::ModuleDef*> m_moduleDefs;
 
     using Env = std::unordered_map<std::string, chisel::lang::Value>;
+    using Specials = std::vector<std::pair<std::string, chisel::lang::Value>>;
 
     // Stack frame for children() access inside module bodies: the child
     // statements from the call site (without assignments and definitions,
@@ -64,14 +65,17 @@ class CsgEvaluator {
     // the *caller's*, with the block's own assignments applied, rather than
     // the callee's parameter bindings.
     //
-    // env points at one of evalModuleCall's locals, which is declared before
+    // Both point at evalModuleCall's locals, which are declared before
     // this frame is pushed and not touched again until after the matching
-    // pop — its lifetime strictly encloses the frame's time on the stack, so
+    // pop — their lifetime strictly encloses the frame's time on the stack, so
     // a pointer avoids an env-map copy on every module call (only
     // children(), when actually invoked, pays for a copy).
+    // callerEnv is the caller's environment without those assignments (the
+    // same as env if there are none).
     struct ChildrenFrame {
         std::vector<const chisel::lang::AstNode*> children;
         const Env* env;
+        const Env* callerEnv;
     };
     // Each user module call pushes its children; evalChildren pops/re-pushes for nesting.
     std::vector<ChildrenFrame> m_childrenStack;
@@ -151,7 +155,23 @@ class CsgEvaluator {
     // order). Call it once the block's scope is set up, and before visiting
     // its statements with evalNode(), which skips assignments. The caller
     // restores the environment afterwards.
-    void enterBlock(const std::vector<chisel::lang::AstNodePtr>& stmts);
+    //
+    // `specials` are the $-variables given as arguments to the call the block
+    // belongs to. They're in effect for the whole block, even if it assigns
+    // the same names itself.
+    void enterBlock(const std::vector<chisel::lang::AstNodePtr>& stmts,
+                    const Specials& specials = {});
+
+    // Evaluates the $-variables among a call's arguments, in the current
+    // environment and without binding them. Args is any container of
+    // (name, ExprPtr) pairs.
+    template <typename Args>
+    Specials evalSpecials(const Args& args) const;
+
+    // Stores the $fn, $fs and $fa in effect for a node into its params: the
+    // node's own arguments if given, else the current environment's.
+    void storeResolution(std::unordered_map<std::string, double>& params,
+                         const Specials& specials) const;
 
     // Returns the environment for a module call's child block: the current
     // (caller's) one plus the block's own assignments, which run here.

@@ -444,3 +444,40 @@ TEST_CASE("Mesh: a sphere with a zero or negative radius is empty", "[headless][
     CHECK(volumeOf("intersection() { cube(5); sphere(-1); }") == 0.0);
     CHECK(volumeOf("hull() { cube(1); translate([9,2,2]) sphere(-1); }") == Approx(1.0));
 }
+
+// Volumes and triangle counts from OpenSCAD 2021.01 (issue #131).
+TEST_CASE("runBuild: $fn, $fa and $fs in effect decide the tessellation", "[headless][issue131]") {
+    struct Case {
+        const char* file;
+        double volume;
+        int triCount;
+    };
+    for (const Case& c :
+         {Case{"resolution_in_module", 259.8076, 20}, Case{"resolution_fn_zero", 311.8675, 116},
+          Case{"resolution_rotate_extrude", 124.7077, 48}, Case{"resolution_twist", 264.6563, 68},
+          Case{"resolution_twist_fn", 255.0681, 204},
+          Case{"resolution_twist_slices", 1058.625, 36}}) {
+        INFO(c.file);
+        chisel::csg::MeshCache cache;
+        BuildResult result =
+            runBuild(fixture(std::string("headless/") + c.file + ".scad"), {}, {}, cache);
+        REQUIRE(result.ok());
+        CHECK(result.volume == Approx(c.volume).margin(1e-3));
+        CHECK(static_cast<int>(result.triCount) == c.triCount);
+    }
+}
+
+TEST_CASE("runBuild: offset(r) uses the $fa and $fs in effect", "[headless][issue131]") {
+    // 89.4558 in OpenSCAD 2021.01, the same as with $fn = 8.
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("headless/resolution_offset.scad"), {}, {}, cache);
+    REQUIRE(result.ok());
+    CHECK(result.volume == Approx(89.4558).margin(1e-3));
+}
+
+TEST_CASE("runBuild: a huge twist has a bounded number of slices", "[headless][issue131]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("headless/resolution_twist_huge.scad"), {}, {}, cache);
+    REQUIRE(result.ok());
+    CHECK(result.triCount <= 100'000 * 8 + 4);
+}

@@ -33,14 +33,16 @@ struct PrimitiveGen {
     manifold::CrossSection generateCrossSection(const CsgLeaf& leaf) const;
 
     // Compute how many circular segments to use for a feature of radius r,
-    // respecting $fn / $fs / $fa in the same way OpenSCAD does. fnOverride/
-    // faOverride/fsOverride are this leaf's own $fn=/$fa=/$fs= arguments (0.0
-    // meaning "not given here"), each falling back independently to the
-    // corresponding global value when absent.
-    int resolveSegments(double r, double fnOverride, double faOverride = 0.0,
-                        double fsOverride = 0.0) const;
+    // from the $fn / $fa / $fs in effect for it, the way OpenSCAD does. An
+    // $fn of 0 or less means "use $fa and $fs".
+    static int resolveSegments(double r, double fn, double fa, double fs);
 
-private:
+    // The same for the number of slices in a linear_extrude() of the given
+    // height and twist (degrees) whose farthest point from the axis is r.
+    static int resolveTwistSlices(double r, double height, double twist, double fn, double fa,
+                                  double fs);
+
+  private:
     static double getParam(const std::unordered_map<std::string, double>& p,
                            const std::string& key,
                            double def = 0.0);

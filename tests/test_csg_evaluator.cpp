@@ -3198,3 +3198,137 @@ TEST_CASE("CsgEval:assignments don't count as children", "[csg][issue121]") {
           Echoes{"\"p\"", "\"q\", 1", "\"q\", 1"});
     CHECK(echoes(evaluate("module m() { echo($children); } m() { a = 1; }")) == Echoes{"0"});
 }
+
+// ---------------------------------------------------------------------------
+// $-variables: tessellation (issue #131) and children (issue #133).
+// Every expected value below was checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:$fn, $fs and $fa in effect for a shape reach its params", "[csg][issue131]") {
+    auto param = [](std::string_view src, const char* name) {
+        auto s = evaluate(src);
+        REQUIRE(s.roots.size() == 1);
+        return asLeaf(s.roots[0]).params.at(name);
+    };
+    for (const char* src :
+         {"module m() { $fn = 6; cylinder(r=10, h=1); } m();",
+          "module m() { cylinder(r=10, h=1); $fn = 6; } m();",
+          "module n() cylinder(r=10, h=1); module m() { $fn = 6; n(); } m();",
+          "module m() { sphere(10); } m($fn = 6);", "$fn = 6; circle(10);",
+          "translate([1,0,0]) { $fn = 6; circle(10); }", "let($fn = 6) sphere(10);",
+          "translate([0,0,0], $fn = 6) sphere(10);", "rotate(0, $fn = 6) sphere(10);",
+          "color(\"red\", $fn = 6) sphere(10);", "render($fn = 6) sphere(10);",
+          "for (i = [0:0], $fn = 6) sphere(10);", "for ($fn = [6]) sphere(10);",
+          "module m() { $fn = 6; children(); } m() sphere(10);",
+          // The shape's own argument, then the innermost setting, wins.
+          "$fn = 8; module m() { $fn = 7; sphere(10, $fn = 6); } m();",
+          "rotate(0, $fn = 6) { $fn = 7; sphere(10); }"}) {
+        INFO(src);
+        CHECK(param(src, "$fn") == Approx(6.0));
+    }
+    CHECK(param("module m() { sphere(10); } m($fa = 60, $fs = 3);", "$fa") == Approx(60.0));
+    CHECK(param("module m() { sphere(10); } m($fa = 60, $fs = 3);", "$fs") == Approx(3.0));
+    // An explicit 0 (or a non-number) turns an outer $fn off.
+    CHECK(param("$fn = 8; sphere(10, $fn = 0);", "$fn") == Approx(0.0));
+    CHECK(param("$fn = 8; sphere(10, $fn = undef);", "$fn") == Approx(0.0));
+}
+
+TEST_CASE("CsgEval:a call's $-arguments are in effect for its children", "[csg][issue131]") {
+    for (const char* head :
+         {"hull($k = 1)", "minkowski($k = 1)", "translate([0,0,0], $k = 1)", "translate($k = 1)",
+          "scale(1, $k = 1)", "mirror([1,0,0], $k = 1)", "multmatrix($k = 1)",
+          "rotate($k = 1, a = 5)", "projection($k = 1)", "offset(r = 1, $k = 1)",
+          "rotate_extrude($k = 1)", "linear_extrude(1, $k = 1)", "color(\"red\", $k = 1)",
+          "render($k = 1)", "resize([1,1,1], $k = 1)", "for (i = [0:0], $k = 1)",
+          "intersection_for(i = [0:0], $k = 1)"}) {
+        INFO(head);
+        CHECK(echoes(evaluate(std::string(head) + " echo($k); echo($k);")) == Echoes{"1", "undef"});
+    }
+    // OpenSCAD doesn't pass them on for these.
+    for (const char* head :
+         {"union($k = 1)", "difference($k = 1)", "intersection($k = 1)", "assert(true, $k = 1)"}) {
+        INFO(head);
+        CHECK(echoes(evaluate(std::string(head) + " echo($k);")) == Echoes{"undef"});
+    }
+    // They win over the block's own assignments.
+    CHECK(echoes(evaluate("rotate(0, $k = 1) { a = $k; $k = 2; echo(a, $k); }")) == Echoes{"1, 1"});
+}
+
+TEST_CASE("CsgEval:a $-argument is evaluated once", "[csg][issue131]") {
+    for (const char* src : {"sphere(1, $fn = echo(\"x\") 5);", "cube(1, $fn = echo(\"x\") 5);",
+                            "linear_extrude(1, $fn = echo(\"x\") 5) square(1);",
+                            "offset(r = 1, $fn = echo(\"x\") 5) square(1);"}) {
+        INFO(src);
+        CHECK(echoes(evaluate(src)) == Echoes{"\"x\""});
+    }
+}
+
+TEST_CASE("CsgEval:transforms take their argument by name", "[csg][issue131]") {
+    for (const char* src : {"translate(v = [1,2,3]) cube(1);", "translate([1,2,3]) cube(1);",
+                            "translate(v = [9,9,9], [1,2,3]) cube(1);",
+                            "multmatrix(m = [[1,0,0,1],[0,1,0,2],[0,0,1,3]]) cube(1);"}) {
+        INFO(src);
+        auto s = evaluate(src);
+        REQUIRE(s.roots.size() == 1);
+        CHECK(asLeaf(s.roots[0]).transform[3] == glm::vec4(1, 2, 3, 1));
+    }
+}
+
+TEST_CASE("CsgEval:children see the $-variables their module set", "[csg][issue133]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("module m() { $k = 7; children(); } m() echo($k);") == Echoes{"7"});
+    CHECK(run("module m() children(); m($k = 5) echo($k);") == Echoes{"5"});
+    CHECK(run("module m(n) for ($i = [1:n]) children(); m(2) echo($i);") == Echoes{"1", "2"});
+    // Through nested calls, the innermost wins.
+    CHECK(run("module i() { $k = 5; children(); } module o() { $k = 7; i() children(); }"
+              "o() echo($k);") == Echoes{"5"});
+    // They win over the child block's own assignments, which ran earlier.
+    CHECK(run("module m() { $k = 7; children(); } m() { $k = 2; echo($k); }") == Echoes{"7"});
+    CHECK(run("module m() { $k = 7; children(); } m() { s = $k; echo(s, $k); }") ==
+          Echoes{"undef, 7"});
+    // Unless the module leaves them alone.
+    CHECK(run("$k = 0; module m() children(); m() { $k = 2; echo($k); }") == Echoes{"2"});
+    // Ordinary variables, $children, and whatever follows stay the caller's.
+    CHECK(run("module m() { k = 7; $k = 7; children(); } m() echo(k); echo($k);") ==
+          Echoes{"undef", "undef"});
+    CHECK(run("module o() { m() echo($children); } module m() children();"
+              "o() { cube(1); cube(2); cube(3); }") == Echoes{"3"});
+}
+
+// ---------------------------------------------------------------------------
+// Bare { ... } blocks (issue #132)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:a bare block belongs to the enclosing one", "[csg][issue132]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("{ s = 5; } echo(s);") == Echoes{"5"});
+    CHECK(run("{ s = 5; } echo(s); { s = 6; }") == Echoes{"6"});
+    CHECK(run("module m() { s = 1; { s = 5; } echo(s); } m();") == Echoes{"5"});
+    CHECK(run("module m() { { { t = 2; } } echo(t); } m();") == Echoes{"2"});
+    CHECK(run("{ module q() { echo(3); } function f(x) = x; } q(); echo(f(4));") ==
+          Echoes{"3", "4"});
+    CHECK(run("module m() echo($children); m() { { cube(1); cube(2); } cube(3); }") == Echoes{"3"});
+
+    auto s = evaluate("{ cube(1); {} { cube(2); } }; cube(3);");
+    REQUIRE(s.roots.size() == 3);
+    auto d = evaluate("difference() { { cube(5); cube(6); } cube(1); }");
+    REQUIRE(d.roots.size() == 1);
+    REQUIRE(asBool(d.roots[0]).children.size() == 3);
+}
+
+TEST_CASE("CsgEval:text() uses the $fn in effect", "[csg][issue131]") {
+    auto points = [](const std::string& src) {
+        auto s = evaluate(src);
+        REQUIRE(s.roots.size() == 1);
+        return asLeaf(s.roots[0]).polyPoints.size();
+    };
+    const auto six = points("text(\"O\", $fn = 6);");
+    REQUIRE(six != points("text(\"O\", $fn = 7);"));
+    CHECK(points("$fn = 6; text(\"O\");") == six);
+    CHECK(points("module m() { $fn = 6; text(\"O\"); } m();") == six);
+    CHECK(points("text(\"O\", $fn = 6.7);") == six); // rounds down, like circle()
+    CHECK(points("$fn = 6; text(\"O\", $fn = 0);") == points("text(\"O\");"));
+    CHECK(points("text(\"O\", $fn = 1/0);") == points("text(\"O\", $fn = 3);"));
+}
