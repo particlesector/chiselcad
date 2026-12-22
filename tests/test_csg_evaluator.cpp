@@ -3030,3 +3030,17 @@ TEST_CASE("CsgEval:surface() flags are only set by true itself", "[csg][issue127
     REQUIRE(both[0].x != Approx(plain[0].x));
     REQUIRE(both[4].z == Approx(0.0));
 }
+
+TEST_CASE("CsgEval:resize() auto takes only true as a scalar, but anything truthy in a vector",
+          "[csg][issue127]") {
+    auto autoY = [](const std::string& v) {
+        auto s = evaluate("resize([10,0,0], auto=" + v + ") cube(1);");
+        return asResize(s.roots.at(0)).autoY;
+    };
+    CHECK(autoY("true"));
+    CHECK_FALSE(autoY("1"));
+    CHECK_FALSE(autoY("\"a\""));
+    CHECK(autoY("[0,1,0]"));
+    CHECK(autoY("[0,\"a\"]"));
+    CHECK_FALSE(autoY("[1,0,1]"));
+}

@@ -1709,6 +1709,8 @@ CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4&
     }
     if (autoExpr) {
         Value av = m_interp->evaluate(*autoExpr);
+        // OpenSCAD takes any truthy value inside the vector form, but only
+        // `true` itself as a scalar.
         if (av.isVector()) {
             const auto& v = av.asVec();
             if (v.size() >= 1)
@@ -1718,7 +1720,7 @@ CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4&
             if (v.size() >= 3)
                 r.autoZ = bool(v[2]);
         } else {
-            r.autoX = r.autoY = r.autoZ = bool(av);
+            r.autoX = r.autoY = r.autoZ = av.isTrue();
         }
     }
 
