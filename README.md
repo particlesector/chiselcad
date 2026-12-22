@@ -75,6 +75,7 @@ difference() {
 | Transforms | `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `resize()` |
 | CSG modifiers | `#` (highlight), `%` (background), `!` (root), `*` (disable) |
 | Control flow | `for`, `if`/`else`, `let`, ternary `?:`, ranges (`[a:b]`/`[a:b:c]`), list comprehensions (single-variable) |
+| Operators | arithmetic incl. `^`, comparison, logical; vector scaling, dot, matrix products |
 | Functions & modules | user-defined `function`/`module`, `children()`/`$children`, named + default args |
 | Built-ins | full math set, string/vector helpers (`concat`, `str`, `len`, `lookup`, `rands`, ...) |
 | 2D → 3D | `linear_extrude`, `rotate_extrude` (including nested extrusion), `offset()`, `projection()` |

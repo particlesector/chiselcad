@@ -829,12 +829,128 @@ TEST_CASE("Interp:vector equality", "[interp]") {
 }
 
 // ---------------------------------------------------------------------------
-// Vector +/- with mismatched lengths returns undef (issue #45)
+// Vector and matrix arithmetic (issue #124). Every expected value below is
+// what OpenSCAD 2021.01's echo() prints for the same expression, except where a
+// test says otherwise.
 // ---------------------------------------------------------------------------
+struct ArithCase {
+    const char* expr;
+    const char* expected;
+};
+
+static void checkArith(const std::vector<ArithCase>& cases) {
+    for (const auto& c : cases) {
+        INFO(c.expr);
+        CHECK(formatEchoValue(evalVal(c.expr)) == c.expected);
+    }
+}
+
+TEST_CASE("Interp:scaling and dividing vectors is element-wise and nests", "[interp][issue124]") {
+    checkArith({
+        {"[1,2,3] * 2", "[2, 4, 6]"},
+        {"2 * [1,2,3]", "[2, 4, 6]"},
+        {"[1,2,3] / 2", "[0.5, 1, 1.5]"},
+        {"2 / [1,2,4]", "[2, 1, 0.5]"},
+        {"[[1,2],[3,4]] * 2", "[[2, 4], [6, 8]]"},
+        {"[[1,2],[3,4]] / 2", "[[0.5, 1], [1.5, 2]]"},
+        {"[1,[2,3]] * 2", "[2, [4, 6]]"},
+        {"1 / [1,[2,0]]", "[1, [0.5, inf]]"},
+        {"[1,2] / 0", "[inf, inf]"},
+        {"[] * 2", "[]"},
+        {"[1,\"a\"] * 2", "[2, undef]"},
+        {"2 / [1,\"a\"]", "[2, undef]"},
+        {"[1,[true]] * 2", "[2, [undef]]"},
+    });
+}
+
+TEST_CASE("Interp:vector and matrix products", "[interp][issue124]") {
+    checkArith({
+        {"[1,2,3] * [1,2,3]", "14"},
+        {"[[1,2],[3,4]] * [1,2]", "[5, 11]"},
+        {"[1,2] * [[1,2],[3,4]]", "[7, 10]"},
+        {"[[1,2],[3,4]] * [[1,2],[3,4]]", "[[7, 10], [15, 22]]"},
+        // Non-square, so a swapped row/column index can't go unnoticed.
+        {"[[1,2,3]] * [1,2,3]", "[14]"},
+        {"[[1,2],[3,4]] * [[1],[2]]", "[[5], [11]]"},
+        {"[[1],[2]] * [[1,2]]", "[[1, 2], [2, 4]]"},
+        {"[1,2] * [[1,2,3],[4,5,6]]", "[9, 12, 15]"},
+        {"[1,2] * [[],[]]", "[]"},
+        {"[1/0,1] * [0,1]", "nan"},
+    });
+}
+
+TEST_CASE("Interp:invalid vector and matrix products are undef", "[interp][issue124]") {
+    checkArith({
+        {"[1,2,3] * [1,2]", "undef"},             // sizes differ
+        {"[[1,2],[3,4]] * [1,2,3]", "undef"},     // columns != size
+        {"[1,2,3] * [[1,2],[3,4]]", "undef"},     // size != rows
+        {"[[1,2]] * [[1,2]]", "undef"},           // columns != rows
+        {"[[1,2],[3]] * [1,2]", "undef"},         // ragged
+        {"[1,2] * [[1,2],[3]]", "undef"},         // ragged
+        {"[[1,2],[3,4]] * [[1,2],[3]]", "undef"}, // ragged
+        {"[[1,2],3] * [1,2]", "undef"},           // not a matrix
+        {"[1,2] * [\"a\",2]", "undef"},
+        {"[[1,2],[3,4]] * [1,\"a\"]", "undef"},
+        {"[] * []", "undef"},
+        {"[[]] * []", "undef"},
+        {"[] * [[]]", "undef"},
+        {"[[]] * [[]]", "undef"},
+        {"[1,2] / [1,2]", "undef"},
+        {"[1,2] % 2", "undef"},
+        {"2 % [1,2]", "undef"},
+        {"[1] + 1", "undef"},
+        {"[1] * true", "undef"},
+        {"[1] * undef", "undef"},
+        {"[0:2] * 2", "undef"},
+    });
+}
+
+TEST_CASE("Interp:the ^ operator's value, precedence and associativity", "[interp][issue126]") {
+    checkArith({
+        {"2^3", "8"},
+        {"2^0.5 == sqrt(2)", "true"},
+        {"2^3^2", "512"},  // right-associative
+        {"-2^2", "-4"},    // tighter than a unary minus on its left...
+        {"!2^2", "false"},
+        {"(-2)^2", "4"},
+        {"2^-1", "0.5"},   // ...but allows one on its right
+        {"2^-1^2", "0.5"},
+        {"-2^-2", "-0.25"},
+        {"2 * 3^2", "18"}, // tighter than * and /
+        {"2^3 * 2", "16"},
+        {"1 / 2^2", "0.25"},
+        {"2^3 == 8", "true"},
+        {"[1,2,3][1]^2", "4"}, // looser than indexing
+        {"[1,2,3].z^2", "9"},
+        {"0^0", "1"},
+        {"(-8)^(1/3)", "nan"},
+        {"[1,2]^2", "undef"}, // numbers only
+        {"2^[1,2]", "undef"},
+        {"2^undef", "undef"},
+        {"\"a\"^2", "undef"},
+        {"2^true", "undef"},
+    });
+}
+
+TEST_CASE("Interp:adding, subtracting and negating nest", "[interp][issue124]") {
+    checkArith({
+        {"[1,2,3] + [1,2,3]", "[2, 4, 6]"},
+        {"[[1,2],[3,4]] + [[1,2],[3,4]]", "[[2, 4], [6, 8]]"},
+        {"[[1,2],3] - [[1,1],1]", "[[0, 1], 2]"},
+        {"-[[1,2],[3,4]]", "[[-1, -2], [-3, -4]]"},
+        {"-[1,\"a\",[2]]", "[-1, undef, [-2]]"},
+        {"[1,[2]] + [1,2]", "[2, undef]"},
+        {"[1,\"a\"] + [1,\"b\"]", "[2, undef]"},
+    });
+}
+
 TEST_CASE("Interp:vector add/sub length mismatch is undef", "[interp]") {
-    REQUIRE(evalVal("[1,2,3] + [1,2]").isUndef());
-    REQUIRE(evalVal("[1,2,3] - [1,2]").isUndef());
-    REQUIRE(evalNum("([1,2,3] + [1,2,3])[2]") == Approx(6.0));
+    // Unlike OpenSCAD, which truncates to the shorter vector (issue #45).
+    checkArith({
+        {"[1,2] + [1,2,3]", "undef"},
+        {"[1,2,3] - [1,2]", "undef"},
+        {"[[1,2],3] + [[1],3]", "[undef, 6]"},
+    });
 }
 
 // ---------------------------------------------------------------------------

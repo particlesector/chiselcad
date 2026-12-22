@@ -877,8 +877,9 @@ TEST_CASE("CsgEval:for restores outer variable after loop", "[csg]") {
 }
 
 TEST_CASE("CsgEval:for empty range yields no geometry", "[csg]") {
-    // [5:3] with positive step — no iterations
-    auto s = evaluate("for (i = [5:3]) sphere(r=1);");
+    // Positive step past the end — no iterations. The step must be explicit:
+    // [5:3] would have its bounds swapped.
+    auto s = evaluate("for (i = [5:1:3]) sphere(r=1);");
     REQUIRE(s.roots.empty());
 }
 
@@ -913,7 +914,7 @@ TEST_CASE("CsgEval:intersection_for combines iterations with Intersection, not U
 }
 
 TEST_CASE("CsgEval:intersection_for empty range yields no geometry", "[csg][bugfix]") {
-    auto s = evaluate("intersection_for(i = [5:3]) sphere(r=1);");
+    auto s = evaluate("intersection_for(i = [5:1:3]) sphere(r=1);");
     REQUIRE(s.roots.empty());
 }
 
@@ -2891,4 +2892,155 @@ TEST_CASE("CsgEval:size takes a number or a vector of the right length", "[csg][
 TEST_CASE("CsgEval:an undef radius falls back to the default", "[csg][issue122]") {
     CHECK(asLeaf(evaluate("sphere(undef);").roots[0]).params.count("r") == 0);
     CHECK(asLeaf(evaluate("circle(r=2, d=undef);").roots[0]).params.at("r") == Approx(2.0));
+}
+
+TEST_CASE("CsgEval:a scaled vector works as a transform and a size", "[csg][issue124]") {
+    auto s = evaluate("v = [1,2,3]; translate(v * 2) cube(v / 2);");
+    REQUIRE(s.roots.size() == 1);
+    const auto& leaf = asLeaf(s.roots[0]);
+    REQUIRE(leaf.transform[3][0] == Approx(2.0));
+    REQUIRE(leaf.transform[3][1] == Approx(4.0));
+    REQUIRE(leaf.transform[3][2] == Approx(6.0));
+    REQUIRE(leaf.params.at("x") == Approx(0.5));
+    REQUIRE(leaf.params.at("y") == Approx(1.0));
+    REQUIRE(leaf.params.at("z") == Approx(1.5));
+}
+
+// Runs a script and returns its echo() output, requiring no errors.
+static std::vector<std::string> echoesOf(std::string_view src) {
+    INFO(src);
+    auto s = evaluate(src);
+    for (const auto& d : s.evalDiags)
+        REQUIRE(d.level != chisel::lang::DiagLevel::Error);
+    return s.echoMessages;
+}
+
+TEST_CASE("CsgEval:for over an empty list runs zero times", "[csg][issue118]") {
+    REQUIRE(evaluate("for (i = []) cube(1); cube(2);").roots.size() == 1);
+    REQUIRE(evaluate("intersection_for (i = []) cube(1); cube(2);").roots.size() == 1);
+    REQUIRE(echoesOf("for (i = [], j = [1]) echo(i, j);").empty());
+    REQUIRE(echoesOf("for (i = [1], j = []) echo(i, j);").empty());
+}
+
+TEST_CASE("CsgEval:for accepts any expression that starts with a bracket", "[csg][issue118]") {
+    using Echoes = std::vector<std::string>;
+    // Each of these was a parse error: the header had its own list parser.
+    REQUIRE(echoesOf("for (i = [for (j = [1,2]) j * 2]) echo(i);") == Echoes{"ECHO: 2", "ECHO: 4"});
+    REQUIRE(echoesOf("for (i = [each [1,2], 3]) echo(i);") ==
+            Echoes{"ECHO: 1", "ECHO: 2", "ECHO: 3"});
+    REQUIRE(echoesOf("for (i = [[1,2],[3]][0]) echo(i);") == Echoes{"ECHO: 1", "ECHO: 2"});
+    REQUIRE(echoesOf("for (i = [1,2] * 2) echo(i);") == Echoes{"ECHO: 2", "ECHO: 4"});
+    // Elements that are vectors or ranges themselves are not flattened.
+    REQUIRE(echoesOf("for (i = [[1,2],[3,4]]) echo(i);") ==
+            Echoes{"ECHO: [1, 2]", "ECHO: [3, 4]"});
+    REQUIRE(echoesOf("for (i = [[1:2]]) echo(i);") == Echoes{"ECHO: [1 : 1 : 2]"});
+}
+
+TEST_CASE("CsgEval:for over a string visits characters, and over undef nothing",
+          "[csg][issue118]") {
+    using Echoes = std::vector<std::string>;
+    REQUIRE(echoesOf("for (c = \"\xC3\xA9z\") echo(c);") ==
+            Echoes{"ECHO: \"\xC3\xA9\"", "ECHO: \"z\""});
+    REQUIRE(echoesOf("for (c = undef) echo(c);").empty());
+    REQUIRE(echoesOf("for (c = 5) echo(c);") == Echoes{"ECHO: 5"});
+    REQUIRE(echoesOf("echo([for (c = \"ab\") c], [each \"ab\"], [each undef]);") ==
+            Echoes{"ECHO: [\"a\", \"b\"], [\"a\", \"b\"], []"});
+}
+
+TEST_CASE("CsgEval:a range without a step swaps reversed bounds and warns", "[csg][issue119]") {
+    using Echoes = std::vector<std::string>;
+    REQUIRE(echoesOf("for (i = [2:0]) echo(i);") == Echoes{"ECHO: 0", "ECHO: 1", "ECHO: 2"});
+    REQUIRE(echoesOf("r = [3:0]; echo(r, r.begin, r.end, r[0]);") ==
+            Echoes{"ECHO: [0 : 1 : 3], 0, 3, 0"});
+    REQUIRE(echoesOf("echo([for (i = [1:0]) i], [1.5:1], [3:0] == [0:3]);") ==
+            Echoes{"ECHO: [0, 1], [1 : 1 : 1.5], true"});
+    auto s = evaluate("module m() children([1:0]); m() { cube(1); cube(2); }");
+    REQUIRE(s.roots.size() == 1);
+    REQUIRE(asBool(s.roots[0]).children.size() == 2);
+
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+    REQUIRE(s.evalDiags[0].message.find("begin value greater") != std::string::npos);
+    REQUIRE(s.evalDiags[0].loc.col == 20); // the range itself
+}
+
+TEST_CASE("CsgEval:a reversed range warns once per place in the source", "[csg][issue119]") {
+    REQUIRE(evaluate("for (i = [0:9]) for (j = [1:0]) cube(1);").evalDiags.size() == 1);
+    REQUIRE(evaluate("a = [1:0]; b = [1:0];").evalDiags.size() == 2);
+}
+
+TEST_CASE("CsgEval:ranges that are not swapped", "[csg][issue119]") {
+    using Echoes = std::vector<std::string>;
+    const char* unswapped[] = {
+        "for (i = [3:1:0]) echo(i);",  "for (i = [0:-1:3]) echo(i);",
+        "for (i = [5:1/0]) echo(i);",  "for (i = [0:0:3]) echo(i);",
+        "for (i = [5:\"a\"]) echo(i);", "for (i = [undef:3]) echo(i);",
+        "for (i = [1:undef:3]) echo(i);", "for (i = [0:1/0]) echo(i);",
+        "for (i = [0:0/0]) echo(i);",  "for (i = [0:0/0:3]) echo(i);",
+    };
+    for (const char* src : unswapped) {
+        REQUIRE(echoesOf(src).empty());
+        REQUIRE(evaluate(src).evalDiags.empty());
+    }
+    REQUIRE(echoesOf("for (i = [2:-1:0]) echo(i);") == Echoes{"ECHO: 2", "ECHO: 1", "ECHO: 0"});
+    REQUIRE(echoesOf("for (i = [3:3]) echo(i);") == Echoes{"ECHO: 3"});
+    REQUIRE(echoesOf("echo([0:\"a\"], [0:1/0]);") == Echoes{"ECHO: undef, [0 : 1 : inf]"});
+    REQUIRE(echoesOf("for (i = [0:1/0:3]) echo(i);") == Echoes{"ECHO: 0"});
+}
+
+TEST_CASE("CsgEval:builtin flags are only set by true itself", "[csg][issue127]") {
+    auto centered = [](const std::string& v) {
+        auto s = evaluate("t = true; linear_extrude(height=2, center=" + v + ") square(2);");
+        return asExtrusion(s.roots.at(0)).params.at("center") != 0.0;
+    };
+    auto chamfered = [](const std::string& v) {
+        auto s = evaluate("t = true; offset(delta=1, chamfer=" + v + ") square(4);");
+        return asOffset(s.roots.at(0)).params.at("chamfer") != 0.0;
+    };
+    auto cut = [](const std::string& v) {
+        auto s = evaluate("t = true; projection(cut=" + v + ") cube(1);");
+        return asProjection(s.roots.at(0)).cut;
+    };
+    for (const char* v : {"true", "t", "1 < 2"}) {
+        INFO(v);
+        CHECK(centered(v));
+        CHECK(chamfered(v));
+        CHECK(cut(v));
+    }
+    for (const char* v : {"false", "1", "\"a\"", "[1]", "undef"}) {
+        INFO(v);
+        CHECK_FALSE(centered(v));
+        CHECK_FALSE(chamfered(v));
+        CHECK_FALSE(cut(v));
+    }
+}
+TEST_CASE("CsgEval:surface() flags are only set by true itself", "[csg][issue127]") {
+    // Grid index 0 is a corner (moved by center); index 4 is the peak (z=5,
+    // which invert turns into 0).
+    auto positions = [](const std::string& flags) {
+        auto s = evaluate("surface(\"" + fixture("surface/simple.dat").string() + "\"" + flags +
+                          ");");
+        return asLeaf(s.roots.at(0)).meshPositions;
+    };
+    const auto plain  = positions("");
+    const auto truthy = positions(", center=1, invert=\"a\"");
+    const auto both   = positions(", center=true, invert=true");
+    REQUIRE(truthy[0].x == Approx(plain[0].x));
+    REQUIRE(truthy[4].z == Approx(5.0));
+    REQUIRE(both[0].x != Approx(plain[0].x));
+    REQUIRE(both[4].z == Approx(0.0));
+}
+
+TEST_CASE("CsgEval:resize() auto takes only true as a scalar, but anything truthy in a vector",
+          "[csg][issue127]") {
+    auto autoY = [](const std::string& v) {
+        auto s = evaluate("resize([10,0,0], auto=" + v + ") cube(1);");
+        return asResize(s.roots.at(0)).autoY;
+    };
+    CHECK(autoY("true"));
+    CHECK_FALSE(autoY("1"));
+    CHECK_FALSE(autoY("\"a\""));
+    CHECK(autoY("[0,1,0]"));
+    CHECK(autoY("[0,\"a\"]"));
+    CHECK_FALSE(autoY("[1,0,1]"));
 }

@@ -484,23 +484,20 @@ TEST_CASE("Parser:for range [start:end]", "[parser]") {
     auto& f = asFor(r.roots[0]);
     REQUIRE(f.clauses.size() == 1);
     REQUIRE(f.clauses[0].var == "i");
-    REQUIRE(f.clauses[0].range.isRange == true);
-    REQUIRE(f.clauses[0].range.step == nullptr); // implicit step
+    REQUIRE(std::get<RangeLit>(*f.clauses[0].source).step == nullptr); // implicit step
     REQUIRE(f.children.size() == 1);
 }
 
 TEST_CASE("Parser:for range [start:step:end]", "[parser]") {
     auto r = parse("for (i = [0:2:8]) sphere(r=1);");
     auto& f = asFor(r.roots[0]);
-    REQUIRE(f.clauses[0].range.isRange == true);
-    REQUIRE(f.clauses[0].range.step != nullptr);
+    REQUIRE(std::get<RangeLit>(*f.clauses[0].source).step != nullptr);
 }
 
 TEST_CASE("Parser:for list", "[parser]") {
     auto r = parse("for (v = [1, 3, 7]) sphere(r=1);");
     auto& f = asFor(r.roots[0]);
-    REQUIRE(f.clauses[0].range.isRange == false);
-    REQUIRE(f.clauses[0].range.list.size() == 3);
+    REQUIRE(std::get<VectorLit>(*f.clauses[0].source).elements.size() == 3);
 }
 
 TEST_CASE("Parser:for with brace body", "[parser]") {
@@ -537,12 +534,11 @@ TEST_CASE("Parser:multi-variable for() parses one clause per comma-separated bin
     auto& f = asFor(r.roots[0]);
     REQUIRE(f.clauses.size() == 3);
     REQUIRE(f.clauses[0].var == "x");
-    REQUIRE(f.clauses[0].range.isRange == true);
+    REQUIRE(std::holds_alternative<RangeLit>(*f.clauses[0].source));
     REQUIRE(f.clauses[1].var == "y");
-    REQUIRE(f.clauses[1].range.isRange == true);
+    REQUIRE(std::holds_alternative<RangeLit>(*f.clauses[1].source));
     REQUIRE(f.clauses[2].var == "z");
-    REQUIRE(f.clauses[2].range.isRange == false);
-    REQUIRE(f.clauses[2].range.list.size() == 3);
+    REQUIRE(std::get<VectorLit>(*f.clauses[2].source).elements.size() == 3);
 }
 
 TEST_CASE("Parser:intersection_for parses like for() with isIntersection set",

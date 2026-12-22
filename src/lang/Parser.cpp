@@ -689,44 +689,7 @@ AstNodePtr Parser::parseFor(bool isIntersection) {
         clause.var = expect(TokenKind::Ident, "expected loop variable").text;
         expect(TokenKind::Equals, "expected '=' after loop variable");
 
-        if (check(TokenKind::LBracket)) {
-            advance(); // consume '['
-
-            // Parse first expression — determines range vs list form
-            auto first = parseExpr();
-
-            if (check(TokenKind::Colon)) {
-                // Range form: [start : end] or [start : step : end]
-                advance(); // consume ':'
-                auto second = parseExpr();
-                if (check(TokenKind::Colon)) {
-                    advance(); // consume ':'
-                    auto third = parseExpr();
-                    clause.range.isRange = true;
-                    clause.range.start   = std::move(first);
-                    clause.range.step    = std::move(second);
-                    clause.range.end     = std::move(third);
-                } else {
-                    clause.range.isRange = true;
-                    clause.range.start   = std::move(first);
-                    clause.range.end     = std::move(second);
-                }
-            } else {
-                // List form: [first, ...]
-                clause.range.isRange = false;
-                clause.range.isBracketedList = true;
-                clause.range.list.push_back(std::move(first));
-                while (match(TokenKind::Comma)) {
-                    if (check(TokenKind::RBracket)) break;
-                    clause.range.list.push_back(parseExpr());
-                }
-            }
-            expect(TokenKind::RBracket, "expected ']' after range/list");
-        } else {
-            // Expression form: for (var = expr) — expr must evaluate to a vector
-            clause.range.isRange = false;
-            clause.range.list.push_back(parseExpr());
-        }
+        clause.source = parseExpr();
 
         node.clauses.push_back(std::move(clause));
 
@@ -865,7 +828,21 @@ ExprPtr Parser::parseUnary() {
         auto operand = parseUnary();
         return makeExpr(UnaryExpr{UnaryExpr::Op::Not, std::move(operand), tok.loc});
     }
-    return parsePostfix();
+    return parsePower();
+}
+
+// '^' binds tighter than a unary operator on its left (-2^2 is -4) but allows
+// one on its right (2^-1). Taking the right side from parseUnary(), which
+// leads back here, is also what makes it right-associative.
+ExprPtr Parser::parsePower() {
+    auto base = parsePostfix();
+    if (!check(TokenKind::Caret)) return base;
+    BinaryExpr bin;
+    bin.op    = BinaryExpr::Op::Pow;
+    bin.loc   = advance().loc;
+    bin.left  = std::move(base);
+    bin.right = parseUnary();
+    return makeExpr(std::move(bin));
 }
 
 // Postfix operators applied to any primary: expr[index], expr.member, expr(args)

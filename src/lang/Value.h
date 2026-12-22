@@ -70,6 +70,10 @@ struct Value {
     const std::vector<Value>& asVec() const { return vec; }
     const std::string& asString() const { return str;     }
 
+    // The boolean `true` itself, not just something truthy. OpenSCAD reads the
+    // flags of its builtins this way: center=1 does not center.
+    bool isTrue() const { return isBool() && boolean; }
+
     // ---- Truthiness (OpenSCAD semantics) ----------------------------------
     // 0, empty vector, and undef are falsy; everything else truthy.
     explicit operator bool() const {

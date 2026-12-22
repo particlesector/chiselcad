@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <random>
 #include <string_view>
 
@@ -205,6 +206,136 @@ static bool valEqRec(const Value& a, const Value& b) {
 }
 
 // ---------------------------------------------------------------------------
+// Arithmetic on Values, matching OpenSCAD 2021.01 except where noted: vectors
+// nest to any depth for the element-wise operations, and an operand of the
+// wrong type gives undef for that element only, not for the whole result.
+// ---------------------------------------------------------------------------
+static std::optional<std::vector<double>> toNumbers(const Value& v) {
+    if (!v.isVector()) return std::nullopt;
+    std::vector<double> out;
+    out.reserve(v.asVec().size());
+    for (const Value& e : v.asVec()) {
+        if (!e.isNumber()) return std::nullopt;
+        out.push_back(e.asNumber());
+    }
+    return out;
+}
+
+// Rows of a rectangular, all-number matrix; nullopt for anything else.
+static std::optional<std::vector<std::vector<double>>> toMatrix(const Value& v) {
+    if (!v.isVector()) return std::nullopt;
+    std::vector<std::vector<double>> rows;
+    rows.reserve(v.asVec().size());
+    for (const Value& e : v.asVec()) {
+        auto row = toNumbers(e);
+        if (!row || (!rows.empty() && row->size() != rows.front().size())) return std::nullopt;
+        rows.push_back(std::move(*row));
+    }
+    return rows;
+}
+
+// row × matrix. The caller guarantees row.size() == m.size() and m non-empty.
+static Value rowTimesMatrix(const std::vector<double>&              row,
+                            const std::vector<std::vector<double>>& m) {
+    std::vector<Value> out;
+    out.reserve(m.front().size());
+    for (std::size_t col = 0; col < m.front().size(); ++col) {
+        double sum = 0.0;
+        for (std::size_t i = 0; i < row.size(); ++i) sum += row[i] * m[i][col];
+        out.push_back(Value::fromNumber(sum));
+    }
+    return Value::fromVec(std::move(out));
+}
+
+static double dot(const std::vector<double>& a, const std::vector<double>& b) {
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) sum += a[i] * b[i];
+    return sum;
+}
+
+// vector × vector: dot product, matrix × vector, vector × matrix or
+// matrix × matrix, depending on the operands. Mismatched sizes, ragged
+// matrices, non-number elements and empty operands are all undef.
+static Value multiplyVectors(const Value& a, const Value& b) {
+    if (a.asVec().empty() || b.asVec().empty()) return Value::undef();
+
+    const auto aRow = toNumbers(a);
+    const auto bRow = toNumbers(b);
+    if (aRow && bRow)
+        return aRow->size() == bRow->size() ? Value::fromNumber(dot(*aRow, *bRow))
+                                            : Value::undef();
+    if (aRow) {
+        const auto m = toMatrix(b);
+        return m && aRow->size() == m->size() ? rowTimesMatrix(*aRow, *m) : Value::undef();
+    }
+
+    const auto m = toMatrix(a);
+    if (!m) return Value::undef();
+    std::vector<Value> out;
+    out.reserve(m->size());
+    if (bRow) {
+        if (m->front().size() != bRow->size()) return Value::undef();
+        for (const auto& row : *m) out.push_back(Value::fromNumber(dot(row, *bRow)));
+        return Value::fromVec(std::move(out));
+    }
+    const auto n = toMatrix(b);
+    if (!n || m->front().size() != n->size()) return Value::undef();
+    for (const auto& row : *m) out.push_back(rowTimesMatrix(row, *n));
+    return Value::fromVec(std::move(out));
+}
+
+static Value arithmetic(BinaryExpr::Op op, const Value& a, const Value& b) {
+    if (a.isNumber() && b.isNumber()) {
+        const double l = a.asNumber(), r = b.asNumber();
+        switch (op) {
+        case BinaryExpr::Op::Add: return Value::fromNumber(l + r);
+        case BinaryExpr::Op::Sub: return Value::fromNumber(l - r);
+        case BinaryExpr::Op::Mul: return Value::fromNumber(l * r);
+        // IEEE 754 division/fmod already produce the right result for
+        // r == 0 (+/-inf or nan) and non-finite operands — matching real
+        // OpenSCAD, which lets these propagate as nan/inf rather than
+        // collapsing them to undef.
+        case BinaryExpr::Op::Div: return Value::fromNumber(l / r);
+        case BinaryExpr::Op::Mod: return Value::fromNumber(std::fmod(l, r));
+        case BinaryExpr::Op::Pow: return Value::fromNumber(std::pow(l, r));
+        default: return Value::undef();
+        }
+    }
+
+    const bool mul = op == BinaryExpr::Op::Mul;
+    const bool div = op == BinaryExpr::Op::Div;
+    std::vector<Value> out;
+    if (a.isVector() && b.isVector()) {
+        if (mul) return multiplyVectors(a, b);
+        if (op != BinaryExpr::Op::Add && op != BinaryExpr::Op::Sub) return Value::undef();
+        // Deliberately not OpenSCAD's behaviour, which silently drops the
+        // extra elements of the longer vector (issue #45).
+        if (a.asVec().size() != b.asVec().size()) return Value::undef();
+        out.reserve(a.asVec().size());
+        for (std::size_t i = 0; i < a.asVec().size(); ++i)
+            out.push_back(arithmetic(op, a.asVec()[i], b.asVec()[i]));
+    } else if (a.isVector() && b.isNumber() && (mul || div)) {
+        out.reserve(a.asVec().size());
+        for (const Value& e : a.asVec()) out.push_back(arithmetic(op, e, b));
+    } else if (a.isNumber() && b.isVector() && (mul || div)) {
+        out.reserve(b.asVec().size());
+        for (const Value& e : b.asVec()) out.push_back(arithmetic(op, a, e));
+    } else {
+        return Value::undef();
+    }
+    return Value::fromVec(std::move(out));
+}
+
+static Value negate(const Value& v) {
+    if (v.isNumber()) return Value::fromNumber(-v.asNumber());
+    if (!v.isVector()) return Value::undef();
+    std::vector<Value> out;
+    out.reserve(v.asVec().size());
+    for (const Value& e : v.asVec()) out.push_back(negate(e));
+    return Value::fromVec(std::move(out));
+}
+
+// ---------------------------------------------------------------------------
 // Environment loading
 // ---------------------------------------------------------------------------
 void Interpreter::loadAssignments(const ParseResult& result) {
@@ -276,6 +407,14 @@ void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc
 // ---------------------------------------------------------------------------
 // echo() / assert() — shared by the statement and expression forms
 // ---------------------------------------------------------------------------
+void Interpreter::warn(const SourceLoc& loc, std::string msg) {
+    // Once per place in the source, however often a loop or function gets there.
+    const bool seen =
+        std::any_of(m_warnings.begin(), m_warnings.end(),
+                    [&](const Warning& w) { return w.loc == loc && w.message == msg; });
+    if (!seen) m_warnings.push_back({loc, std::move(msg)});
+}
+
 template <typename Arg>
 void Interpreter::runEcho(const std::vector<Arg>& args) {
     std::string msg   = "ECHO:";
@@ -473,55 +612,28 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             Value lv = evaluate(*node.left);
             Value rv = evaluate(*node.right);
 
-            // Arithmetic (number × number)
-            if (lv.isNumber() && rv.isNumber()) {
-                double l = lv.asNumber(), r = rv.asNumber();
-                switch (node.op) {
-                case BinaryExpr::Op::Add: return Value::fromNumber(l + r);
-                case BinaryExpr::Op::Sub: return Value::fromNumber(l - r);
-                case BinaryExpr::Op::Mul: return Value::fromNumber(l * r);
-                // IEEE 754 division/fmod already produce the right result for
-                // r == 0 (+/-inf or nan) and non-finite operands — matching
-                // real OpenSCAD, which lets these propagate as nan/inf rather
-                // than collapsing them to undef.
-                case BinaryExpr::Op::Div: return Value::fromNumber(l / r);
-                case BinaryExpr::Op::Mod: return Value::fromNumber(std::fmod(l, r));
-                case BinaryExpr::Op::Eq:  return Value::fromBool(l == r);
-                case BinaryExpr::Op::Ne:  return Value::fromBool(l != r);
-                case BinaryExpr::Op::Lt:  return Value::fromBool(l <  r);
-                case BinaryExpr::Op::Le:  return Value::fromBool(l <= r);
-                case BinaryExpr::Op::Gt:  return Value::fromBool(l >  r);
-                case BinaryExpr::Op::Ge:  return Value::fromBool(l >= r);
-                case BinaryExpr::Op::And:
-                case BinaryExpr::Op::Or:  break; // handled by the short-circuit branch above
-                }
-            }
-
-            // Vector + vector component-wise
-            if (lv.isVector() && rv.isVector() &&
-                (node.op == BinaryExpr::Op::Add || node.op == BinaryExpr::Op::Sub)) {
-                const auto& lv_ = lv.asVec();
-                const auto& rv_ = rv.asVec();
-                if (lv_.size() != rv_.size()) return Value::undef();
-                std::vector<Value> out;
-                out.reserve(lv_.size());
-                for (std::size_t i = 0; i < lv_.size(); ++i) {
-                    if (lv_[i].isNumber() && rv_[i].isNumber()) {
-                        double l = lv_[i].asNumber(), r = rv_[i].asNumber();
-                        out.push_back(Value::fromNumber(
-                            node.op == BinaryExpr::Op::Add ? l + r : l - r));
-                    } else {
-                        out.push_back(Value::undef());
-                    }
-                }
-                return Value::fromVec(std::move(out));
-            }
-
-            // Logical / mixed-type fallback (And/Or already handled above)
             switch (node.op) {
+            case BinaryExpr::Op::Add:
+            case BinaryExpr::Op::Sub:
+            case BinaryExpr::Op::Mul:
+            case BinaryExpr::Op::Div:
+            case BinaryExpr::Op::Mod:
+            case BinaryExpr::Op::Pow: return arithmetic(node.op, lv, rv);
             case BinaryExpr::Op::Eq:  return Value::fromBool(valEqRec(lv, rv));
             case BinaryExpr::Op::Ne:  return Value::fromBool(!valEqRec(lv, rv));
             default: break;
+            }
+
+            // Ordering (number × number)
+            if (lv.isNumber() && rv.isNumber()) {
+                const double l = lv.asNumber(), r = rv.asNumber();
+                switch (node.op) {
+                case BinaryExpr::Op::Lt: return Value::fromBool(l < r);
+                case BinaryExpr::Op::Le: return Value::fromBool(l <= r);
+                case BinaryExpr::Op::Gt: return Value::fromBool(l > r);
+                case BinaryExpr::Op::Ge: return Value::fromBool(l >= r);
+                default: break;
+                }
             }
             return Value::undef();
         }
@@ -531,15 +643,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             Value v = evaluate(*node.operand);
             switch (node.op) {
             case UnaryExpr::Op::Neg:
-                if (v.isNumber()) return Value::fromNumber(-v.asNumber());
-                if (v.isVector()) {
-                    std::vector<Value> out;
-                    out.reserve(v.asVec().size());
-                    for (const auto& e : v.asVec())
-                        out.push_back(e.isNumber() ? Value::fromNumber(-e.asNumber()) : Value::undef());
-                    return Value::fromVec(std::move(out));
-                }
-                return Value::undef();
+                return negate(v);
             case UnaryExpr::Op::Not:
                 return Value::fromBool(!bool(v));
             }
@@ -647,10 +751,21 @@ Value Interpreter::evaluate(const ExprNode& expr) {
 
         // ---- Range literal: [start:end] / [start:step:end] ----
         else if constexpr (std::is_same_v<T, RangeLit>) {
-            double start = evalNumber(*node.start);
-            double step  = node.step ? evalNumber(*node.step) : 1.0;
-            double end   = evalNumber(*node.end);
-            return Value::fromRange(start, step, end);
+            const Value start = evaluate(*node.start);
+            const Value step  = node.step ? evaluate(*node.step) : Value::fromNumber(1.0);
+            const Value end   = evaluate(*node.end);
+            if (!start.isNumber() || !step.isNumber() || !end.isNumber()) return Value::undef();
+
+            // OpenSCAD swaps the bounds of [3:0], but only when no step is
+            // written: [3:1:0] is empty.
+            double lo = start.asNumber();
+            double hi = end.asNumber();
+            if (!node.step && lo > hi) {
+                std::swap(lo, hi);
+                warn(node.loc, "DEPRECATED: Using ranges of the form [begin:end] with begin "
+                               "value greater than the end value is deprecated");
+            }
+            return Value::fromRange(lo, step.asNumber(), hi);
         }
 
         // ---- List comprehension: [for (var = source) body] ----
@@ -804,11 +919,13 @@ std::array<double, 3> Interpreter::evalVec3(const ExprNode& expr) {
 // step > 0 counts up while v <= end (with a small epsilon so a step that
 // lands numerically just short of end due to float error still includes
 // it); step < 0 counts down while v >= end. A step of exactly 0 denotes an
-// empty range (not an infinite loop).
+// empty range (not an infinite loop), and so does a bound that isn't finite:
+// OpenSCAD refuses to iterate those ("too many elements").
 // ---------------------------------------------------------------------------
 std::vector<Value> Interpreter::expandRange(double start, double step, double end) const {
     std::vector<Value> values;
-    if (step == 0.0) return values;
+    if (step == 0.0 || std::isnan(step) || !std::isfinite(start) || !std::isfinite(end))
+        return values;
     if (step > 0.0)
         for (double v = start; v <= end + 1e-10 && static_cast<int>(values.size()) < kMaxRangeCount; v += step)
             values.push_back(Value::fromNumber(v));
@@ -824,6 +941,17 @@ std::vector<Value> Interpreter::expandRange(double start, double step, double en
 std::vector<Value> Interpreter::iterationValues(const Value& v) const {
     if (v.isVector()) return v.asVec();
     if (v.isRange())  return expandRange(v.rangeStart, v.rangeStep, v.rangeEnd);
+    if (v.isUndef())  return {};
+    if (v.isString()) {
+        std::vector<Value> chars;
+        const std::string& s = v.asString();
+        for (std::size_t i = 0; i < s.size();) {
+            const std::size_t start = i;
+            decodeUtf8At(s, i); // advances i past one character
+            chars.push_back(Value::fromString(s.substr(start, i - start)));
+        }
+        return chars;
+    }
     return {v};
 }
 

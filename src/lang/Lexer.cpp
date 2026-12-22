@@ -167,6 +167,9 @@ std::vector<Token> Lexer::tokenize() {
         case '%':
             tokens.push_back(makeToken(TokenKind::Percent, startOffset));
             break;
+        case '^':
+            tokens.push_back(makeToken(TokenKind::Caret, startOffset));
+            break;
         case '#':
             tokens.push_back(makeToken(TokenKind::Hash, startOffset));
             break;

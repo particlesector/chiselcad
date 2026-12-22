@@ -211,7 +211,7 @@ struct CsgScene {
     double globalFs = 2.0;
     double globalFa = 12.0;
     std::vector<std::string>    echoMessages; // echo() output (one entry per call)
-    std::vector<lang::Diagnostic> evalDiags; // assert() failures and other runtime errors
+    std::vector<lang::Diagnostic> evalDiags; // assert() failures, other runtime errors and warnings
 };
 
 } // namespace chisel::csg
