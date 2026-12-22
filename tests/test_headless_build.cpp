@@ -1,12 +1,18 @@
 #include "app/BuildStats.h"
 #include "app/HeadlessBuild.h"
+#include "csg/CsgEvaluator.h"
 #include "csg/MeshCache.h"
+#include "csg/MeshEvaluator.h"
+#include "lang/Lexer.h"
+#include "lang/Parser.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
 #include <nlohmann/json.hpp>
+#include <string>
+#include <string_view>
 
 using namespace chisel::app;
 using Catch::Approx;
@@ -17,6 +23,21 @@ using Catch::Approx;
 
 static std::filesystem::path fixture(const std::string& relPath) {
     return std::filesystem::path(CHISELCAD_TEST_FIXTURE_DIR) / relPath;
+}
+
+// Total volume of a script given as a string, for cases too small to deserve a
+// fixture file each.
+static double volumeOf(std::string_view src) {
+    chisel::lang::Lexer lexer(src);
+    chisel::lang::Parser parser(lexer.tokenize());
+    const auto parsed = parser.parse();
+    REQUIRE_FALSE(parser.hasErrors());
+    const auto scene = chisel::csg::CsgEvaluator{}.evaluate(parsed);
+    chisel::csg::MeshCache cache;
+    double volume = 0.0;
+    for (const auto& mesh : chisel::csg::MeshEvaluator(cache).evaluate(scene))
+        volume += mesh.Volume();
+    return volume;
 }
 
 // ---------------------------------------------------------------------------
@@ -384,4 +405,31 @@ TEST_CASE("runBuild: center from a variable places the shape", "[headless][issue
 
     REQUIRE(result.ok());
     CHECK(result.volume == Approx(24.0 + 150.0).epsilon(1e-5));
+}
+
+TEST_CASE("Mesh: offset(delta) corners match OpenSCAD", "[headless][issue128]") {
+    // Areas from OpenSCAD 2021.01, extruded by 1 to be measurable as volumes.
+    struct Case {
+        const char* offset;
+        const char* shape;
+        double area;
+    };
+    const Case cases[] = {
+        {"delta=1, chamfer=true", "square(4)", 35.31},
+        {"delta=2, chamfer=true", "square(4)", 61.25},
+        {"delta=1, chamfer=true", "circle(4, $fn=3)", 45.03},
+        {"delta=1, chamfer=true", "polygon([[0,0],[10,0],[0,1]])", 29.67},
+        {"delta=1", "square(4)", 36.0},
+        {"delta=1", "circle(4, $fn=3)", 46.77},
+        {"delta=1", "polygon([[0,0],[10,0],[0,1]])", 48.20},
+        {"delta=2", "polygon([[0,0],[10,0],[0,1]])", 135.72},
+        {"delta=-1, chamfer=true", "square(4)", 4.0},
+        {"delta=-1", "square(4)", 4.0},
+    };
+    for (const auto& c : cases) {
+        const std::string src =
+            std::string("linear_extrude(1) offset(") + c.offset + ") " + c.shape + ";";
+        INFO(src);
+        CHECK(volumeOf(src) == Approx(c.area).margin(0.01));
+    }
 }
