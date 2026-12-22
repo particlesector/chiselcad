@@ -689,44 +689,7 @@ AstNodePtr Parser::parseFor(bool isIntersection) {
         clause.var = expect(TokenKind::Ident, "expected loop variable").text;
         expect(TokenKind::Equals, "expected '=' after loop variable");
 
-        if (check(TokenKind::LBracket)) {
-            advance(); // consume '['
-
-            // Parse first expression — determines range vs list form
-            auto first = parseExpr();
-
-            if (check(TokenKind::Colon)) {
-                // Range form: [start : end] or [start : step : end]
-                advance(); // consume ':'
-                auto second = parseExpr();
-                if (check(TokenKind::Colon)) {
-                    advance(); // consume ':'
-                    auto third = parseExpr();
-                    clause.range.isRange = true;
-                    clause.range.start   = std::move(first);
-                    clause.range.step    = std::move(second);
-                    clause.range.end     = std::move(third);
-                } else {
-                    clause.range.isRange = true;
-                    clause.range.start   = std::move(first);
-                    clause.range.end     = std::move(second);
-                }
-            } else {
-                // List form: [first, ...]
-                clause.range.isRange = false;
-                clause.range.isBracketedList = true;
-                clause.range.list.push_back(std::move(first));
-                while (match(TokenKind::Comma)) {
-                    if (check(TokenKind::RBracket)) break;
-                    clause.range.list.push_back(parseExpr());
-                }
-            }
-            expect(TokenKind::RBracket, "expected ']' after range/list");
-        } else {
-            // Expression form: for (var = expr) — expr must evaluate to a vector
-            clause.range.isRange = false;
-            clause.range.list.push_back(parseExpr());
-        }
+        clause.source = parseExpr();
 
         node.clauses.push_back(std::move(clause));
 

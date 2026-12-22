@@ -783,31 +783,8 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
 
         const ForClause& clause = node.clauses[idx];
 
-        // Build this clause's sequence of iteration values.
-        std::vector<Value> values;
-        if (clause.range.isRange) {
-            double start = m_interp->evalNumber(*clause.range.start);
-            double end   = m_interp->evalNumber(*clause.range.end);
-            double step  = clause.range.step ? m_interp->evalNumber(*clause.range.step) : 1.0;
-            values = m_interp->expandRange(start, step, end);
-        } else if (clause.range.isBracketedList) {
-            // Bracketed list literal `[a, b, c]` — each element is its own
-            // loop value, even if it evaluates to a vector (e.g. a point
-            // list `[[1,2,3], [4,5,6]]` must yield two vector iterations,
-            // not six scalars).
-            for (const auto& e : clause.range.list)
-                values.push_back(m_interp->evaluate(*e));
-        } else {
-            // Expression form `for (v = expr)` — expr must evaluate to a
-            // vector or a range (e.g. a variable holding one, or a general
-            // range literal used directly: `for (i = someRange)`); expand
-            // either so `for (pt = pts)` iterates over pts' elements.
-            for (const auto& e : clause.range.list) {
-                Value v = m_interp->evaluate(*e);
-                for (auto& elem : m_interp->iterationValues(v))
-                    values.push_back(std::move(elem));
-            }
-        }
+        const std::vector<Value> values =
+            m_interp->iterationValues(m_interp->evaluate(*clause.source));
 
         // Each iteration of *this* clause gets a fresh copy of the scope as
         // of just before this clause's loop started (i.e. with every outer

@@ -152,9 +152,10 @@ public:
     // Expands a value into the sequence of per-iteration values a for-loop
     // or list-comprehension for-clause visits for it: a Range expands via
     // expandRange(); a Vector iterates its own elements (`for (p = pts)`
-    // visits each element of pts); anything else is a single iteration of
-    // that value unchanged. Shared by CsgEvaluator::evalFor's expression
-    // form and ListCompExpr below.
+    // visits each element of pts); a String iterates its characters; undef
+    // is no iterations at all; anything else is a single iteration of that
+    // value unchanged. Shared by CsgEvaluator::evalFor, `each` and
+    // ListCompExpr below.
     std::vector<Value> iterationValues(const Value& v) const;
 
     // Environment snapshot/restore for scoping.

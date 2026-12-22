@@ -2904,3 +2904,44 @@ TEST_CASE("CsgEval:a scaled vector works as a transform and a size", "[csg][issu
     REQUIRE(leaf.params.at("y") == Approx(1.0));
     REQUIRE(leaf.params.at("z") == Approx(1.5));
 }
+
+// Runs a script and returns its echo() output, requiring no errors.
+static std::vector<std::string> echoesOf(std::string_view src) {
+    INFO(src);
+    auto s = evaluate(src);
+    for (const auto& d : s.evalDiags)
+        REQUIRE(d.level != chisel::lang::DiagLevel::Error);
+    return s.echoMessages;
+}
+
+TEST_CASE("CsgEval:for over an empty list runs zero times", "[csg][issue118]") {
+    REQUIRE(evaluate("for (i = []) cube(1); cube(2);").roots.size() == 1);
+    REQUIRE(evaluate("intersection_for (i = []) cube(1); cube(2);").roots.size() == 1);
+    REQUIRE(echoesOf("for (i = [], j = [1]) echo(i, j);").empty());
+    REQUIRE(echoesOf("for (i = [1], j = []) echo(i, j);").empty());
+}
+
+TEST_CASE("CsgEval:for accepts any expression that starts with a bracket", "[csg][issue118]") {
+    using Echoes = std::vector<std::string>;
+    // Each of these was a parse error: the header had its own list parser.
+    REQUIRE(echoesOf("for (i = [for (j = [1,2]) j * 2]) echo(i);") == Echoes{"ECHO: 2", "ECHO: 4"});
+    REQUIRE(echoesOf("for (i = [each [1,2], 3]) echo(i);") ==
+            Echoes{"ECHO: 1", "ECHO: 2", "ECHO: 3"});
+    REQUIRE(echoesOf("for (i = [[1,2],[3]][0]) echo(i);") == Echoes{"ECHO: 1", "ECHO: 2"});
+    REQUIRE(echoesOf("for (i = [1,2] * 2) echo(i);") == Echoes{"ECHO: 2", "ECHO: 4"});
+    // Elements that are vectors or ranges themselves are not flattened.
+    REQUIRE(echoesOf("for (i = [[1,2],[3,4]]) echo(i);") ==
+            Echoes{"ECHO: [1, 2]", "ECHO: [3, 4]"});
+    REQUIRE(echoesOf("for (i = [[1:2]]) echo(i);") == Echoes{"ECHO: [1 : 1 : 2]"});
+}
+
+TEST_CASE("CsgEval:for over a string visits characters, and over undef nothing",
+          "[csg][issue118]") {
+    using Echoes = std::vector<std::string>;
+    REQUIRE(echoesOf("for (c = \"\xC3\xA9z\") echo(c);") ==
+            Echoes{"ECHO: \"\xC3\xA9\"", "ECHO: \"z\""});
+    REQUIRE(echoesOf("for (c = undef) echo(c);").empty());
+    REQUIRE(echoesOf("for (c = 5) echo(c);") == Echoes{"ECHO: 5"});
+    REQUIRE(echoesOf("echo([for (c = \"ab\") c], [each \"ab\"], [each undef]);") ==
+            Echoes{"ECHO: [\"a\", \"b\"], [\"a\", \"b\"], []"});
+}

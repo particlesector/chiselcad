@@ -920,6 +920,17 @@ std::vector<Value> Interpreter::expandRange(double start, double step, double en
 std::vector<Value> Interpreter::iterationValues(const Value& v) const {
     if (v.isVector()) return v.asVec();
     if (v.isRange())  return expandRange(v.rangeStart, v.rangeStep, v.rangeEnd);
+    if (v.isUndef())  return {};
+    if (v.isString()) {
+        std::vector<Value> chars;
+        const std::string& s = v.asString();
+        for (std::size_t i = 0; i < s.size();) {
+            const std::size_t start = i;
+            decodeUtf8At(s, i); // advances i past one character
+            chars.push_back(Value::fromString(s.substr(start, i - start)));
+        }
+        return chars;
+    }
     return {v};
 }
 

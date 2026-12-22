@@ -147,30 +147,19 @@ inline AstNodePtr makeIf(IfNode n) {
 }
 
 // ---------------------------------------------------------------------------
-// ForNode — for (var = [start:step:end]) { ... }
-//           for (var = [start:end])      { ... }   (step defaults to 1)
-//           for (var = [v0, v1, v2, ...]) { ... }  (explicit list)
+// ForNode — for (var = source, ...) { ... }
+//
+// Each source is an ordinary expression, usually a range or a list literal;
+// Interpreter::iterationValues() decides what the loop visits for its value.
+//
+// `for (i = [0:3], j = [0:1])` has two clauses, evaluated as nested loops
+// (Cartesian product, outermost = first clause) — matching real OpenSCAD,
+// where a later clause's source may reference an earlier clause's
+// already-bound variable (e.g. `for (i=[0:3], j=[0:i])`).
 // ---------------------------------------------------------------------------
-struct ForRange {
-    bool             isRange = true;  // true: start/step/end; false: list
-    ExprPtr          start;           // range form — required
-    ExprPtr          step;            // range form — nullptr means step of 1
-    ExprPtr          end;             // range form — required
-    std::vector<ExprPtr> list;        // list form
-    // true when `list` came from a bracketed literal `[a, b, c]` (each entry
-    // is its own loop value, even if it evaluates to a vector); false when it
-    // came from `for (v = expr)` (single expr, expanded if it's a vector).
-    bool             isBracketedList = false;
-};
-
-// One `var = range` binding in a for()'s (possibly multi-variable) argument
-// list: `for (i = [0:3], j = [0:1])` has two clauses, evaluated as nested
-// loops (Cartesian product, outermost = first clause) — matching real
-// OpenSCAD, where a later clause's range expression may reference an
-// earlier clause's already-bound variable (e.g. `for (i=[0:3], j=[0:i])`).
 struct ForClause {
     std::string var;
-    ForRange    range;
+    ExprPtr     source;
 };
 
 struct ForNode {
