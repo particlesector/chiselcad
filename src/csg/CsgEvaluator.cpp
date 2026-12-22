@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
+#include <utility>
 
 namespace chisel::csg {
 
@@ -354,17 +355,24 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
             leaf.params["r"] = leaf.params["d"] * 0.5;
         break;
 
-    // ---- cylinder(h, r) / cylinder(h=, r=/r1=/r2=/d=/d1=/d2=) --------------
+    // ---- cylinder(h, r1, r2, center) / cylinder(h=, r=/r1=/r2=/d=/d1=/d2=) -
     case PrimitiveNode::Kind::Cylinder:
         leaf.kind = CsgLeaf::Kind::Cylinder;
-        // See the Cube case above for why evalNumberPreserveNonFinite().
+        // Anything but a number (undef above all, e.g. a parameter passed
+        // through unset) counts as not given, so the defaults below and in
+        // PrimitiveGen apply. Non-finite numbers are kept — see the Cube
+        // case above.
         for (const auto& [name, exprPtr] : p.params)
-            leaf.params[name] = m_interp->evalNumberPreserveNonFinite(*exprPtr);
-        // Bare positional args: cylinder(h) / cylinder(h, r)
-        if (!leaf.params.count("h") && leaf.params.count("_pos0"))
-            leaf.params["h"] = leaf.params["_pos0"];
-        if (!leaf.params.count("r") && leaf.params.count("_pos1"))
-            leaf.params["r"] = leaf.params["_pos1"];
+            if (Value v = m_interp->evaluate(*exprPtr); v.isNumber())
+                leaf.params[name] = v.asNumber();
+        // Positional args: h, r1, r2. The second one is r1, not r, so
+        // `cylinder(8, 5)` is a cone with the default r2 = 1. As r1/r2 they
+        // also take precedence over r/d, like the named ones do.
+        static constexpr std::pair<const char*, const char*> kPositional[] = {
+            {"_pos0", "h"}, {"_pos1", "r1"}, {"_pos2", "r2"}};
+        for (const auto& [pos, name] : kPositional)
+            if (auto it = leaf.params.find(pos); it != leaf.params.end())
+                leaf.params.try_emplace(name, double{it->second});
         // diameter → radius conversions: d/d1/d2 always win over r/r1/r2
         // when both are given (see the sphere case above for why).
         if (leaf.params.count("d"))

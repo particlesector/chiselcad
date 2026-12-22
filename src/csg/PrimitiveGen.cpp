@@ -193,11 +193,12 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
     // ------------------------------------------------------------------
     case CsgLeaf::Kind::Cylinder: {
         double h  = getParam(p, "h",  1.0);
-        double r  = getParam(p, "r", -1.0);  // -1 = not set
+        double r  = getParam(p, "r",  1.0);
         // r1/r2 each fall back to the plain r= if given, else independently
-        // default to 1.0 — r2 does NOT mirror r1 (confirmed against real
-        // OpenSCAD: cylinder(h=5, r1=5) tapers from r1=5 down to r2=1, not a
-        // uniform r=5 cylinder — see docs/roadmap.md v3.9).
+        // default to 1.0 (r's own default above) — r2 does NOT mirror r1
+        // (confirmed against real OpenSCAD: cylinder(h=5, r1=5) tapers from
+        // r1=5 down to r2=1, not a uniform r=5 cylinder — see
+        // docs/roadmap.md v3.9).
         //
         // When *both* r and r1 (or r and r2) are given — real OpenSCAD warns
         // "Cylinder parameters ambiguous" but still renders something, not
@@ -210,8 +211,8 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         // is what checking only `r >= 0.0` here used to produce regardless
         // of an explicit r1/r2 — issue #88's cylinder-tests.scad corpus
         // mismatch).
-        double r1 = p.count("r1") ? p.at("r1") : ((r >= 0.0) ? r : 1.0);
-        double r2 = p.count("r2") ? p.at("r2") : ((r >= 0.0) ? r : 1.0);
+        double r1 = getParam(p, "r1", r);
+        double r2 = getParam(p, "r2", r);
         // See the Cube case above: a non-finite height/radius (e.g.
         // `cylinder(h=10, r1=1, r2=1/0)`) renders as nothing in real
         // OpenSCAD. Without this check, an infinite r2 in particular used
@@ -219,6 +220,11 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         // degenerate cone collapsed to a point instead of empty/erroring —
         // a real (not just cosmetic) volume bug (issue #88).
         if (!std::isfinite(h) || !std::isfinite(r1) || !std::isfinite(r2))
+            return {};
+        // A negative radius also renders as nothing in OpenSCAD, but
+        // Manifold::Cylinder() takes a negative top radius to mean "same as
+        // the bottom one".
+        if (r1 < 0.0 || r2 < 0.0)
             return {};
         double fnOvr = getParam(p, "$fn", 0.0);
         double faOvr = getParam(p, "$fa", 0.0);

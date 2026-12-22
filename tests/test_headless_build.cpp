@@ -362,3 +362,18 @@ TEST_CASE("runBuild: intersection with an empty union is empty", "[headless][iss
 
     CHECK(result.triCount == 0);
 }
+
+TEST_CASE("runBuild: cylinder positional radii give the right volumes", "[headless][issue116]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("headless/cylinder_positional.scad"), {}, {}, cache);
+
+    REQUIRE(result.ok());
+    CHECK(result.volume == Approx(196.0 + 124.0 + 100.0 + 156.0 + 196.0).epsilon(1e-5));
+}
+
+TEST_CASE("runBuild: a cylinder with a negative radius is empty", "[headless][issue116]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("headless/cylinder_negative_radius.scad"), {}, {}, cache);
+
+    CHECK(result.triCount == 0);
+}

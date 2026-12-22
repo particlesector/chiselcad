@@ -173,11 +173,30 @@ TEST_CASE("CsgEval:cylinder bare positional height", "[csg]") {
     REQUIRE(leaf.params.at("h") == Approx(10.0));
 }
 
-TEST_CASE("CsgEval:cylinder positional height and radius", "[csg]") {
-    auto s = evaluate("cylinder(10, 5);");
-    const auto& leaf = asLeaf(s.roots[0]);
-    REQUIRE(leaf.params.at("h") == Approx(10.0));
-    REQUIRE(leaf.params.at("r") == Approx(5.0));
+// Positional order is h, r1, r2, center (issue #116; checked against OpenSCAD
+// 2021.01) — the second argument is the bottom radius only.
+TEST_CASE("CsgEval:cylinder positional radii are r1 and r2", "[csg][issue116]") {
+    auto two = asLeaf(evaluate("cylinder(10, 5);").roots[0]);
+    REQUIRE(two.params.at("h") == Approx(10.0));
+    REQUIRE(two.params.at("r1") == Approx(5.0));
+    REQUIRE(two.params.count("r") == 0);
+    REQUIRE(two.params.count("r2") == 0);
+
+    auto four = asLeaf(evaluate("cylinder(10, 5, 3, true);").roots[0]);
+    REQUIRE(four.params.at("h") == Approx(10.0));
+    REQUIRE(four.params.at("r1") == Approx(5.0));
+    REQUIRE(four.params.at("r2") == Approx(3.0));
+    REQUIRE(four.center);
+}
+
+TEST_CASE("CsgEval:cylinder ignores arguments that aren't numbers", "[csg][issue116]") {
+    auto a = asLeaf(evaluate("cylinder(8, undef, 3);").roots[0]);
+    REQUIRE(a.params.count("r1") == 0);
+    REQUIRE(a.params.at("r2") == Approx(3.0));
+
+    auto b = asLeaf(evaluate("cylinder(h=8, r=4, d=undef, r1=\"a\");").roots[0]);
+    REQUIRE(b.params.at("r") == Approx(4.0));
+    REQUIRE(b.params.count("r1") == 0);
 }
 
 TEST_CASE("CsgEval:cylinder diameter forms", "[csg]") {
