@@ -543,6 +543,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             case UnaryExpr::Op::Not:
                 return Value::fromBool(!bool(v));
             }
+            return Value::undef();
         }
 
         // ---- Ternary expression ----
@@ -744,7 +745,11 @@ Value Interpreter::evaluate(const ExprNode& expr) {
         }
 
         // ---- Call on an arbitrary expression's result (currying/IIFE) ----
-        else if constexpr (std::is_same_v<T, CallExpr>) {
+        else {
+            // Last alternative. Every branch above returns, so there's no
+            // fallback after the chain (MSVC rejects one as unreachable) —
+            // adding an ExprNode alternative without a branch fails here.
+            static_assert(std::is_same_v<T, CallExpr>, "unhandled ExprNode alternative");
             Value callee = evaluate(*node.callee);
 
             // Args are always evaluated, even for a non-function callee —
@@ -760,8 +765,6 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             if (!callee.isFunction()) return Value::undef();
             return callClosure(std::move(callee), orderedArgs, node.loc);
         }
-
-        return Value::undef();
     }, expr);
 }
 
