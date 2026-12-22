@@ -203,7 +203,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`
 - File I/O: `include <>`, `use <>` (via `SourceLoader`, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
-- Diagnostics: `echo()`, `assert()`
+- Diagnostics: `echo()`, `assert()` — as statements and as chained expressions (`assert(cond, msg) expr`)
 - Quality: `$fn`, `$fs`, `$fa` — both global (file-scope) and per-node overrides
 - Literals: numbers, strings, vectors `[x,y,z]`, `true`/`false`, `undef`
 - Comments: `//` and `/* */`
@@ -241,7 +241,14 @@ struct PrimitiveNode {
 
 A parallel `Expr` variant (`src/lang/Expr.h`) covers the expression
 sub-language: literals, binary/unary/ternary ops, indexing, function calls,
-vector literals, and `let` expressions.
+vector literals, and `let`/`assert`/`echo` expressions.
+
+`assert()` and `echo()` exist both as statements (`ModuleCallNode`) and as
+expressions (`AssertExpr`/`EchoExpr`). Both forms share one implementation in
+`Interpreter` (`runAssert()`/`runEcho()`), which owns the ordered echo log and
+the fatal-error state (`evalAbort()`). `CsgEvaluator` turns that state into a
+`Diagnostic` and stops the script, and moves the log into
+`CsgScene::echoMessages` when evaluation finishes.
 
 ### 5.3 Parser Error Strategy
 

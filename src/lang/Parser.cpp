@@ -1119,6 +1119,13 @@ ExprPtr Parser::parsePrimary() {
     }
     // Identifier — variable reference or function call
     if (check(TokenKind::Ident)) {
+        // assert(...)/echo(...) are prefix forms with a trailing body, not
+        // ordinary calls. Only the call shape is special, so a variable that
+        // happens to be named `echo` still works.
+        if (peek(1).kind == TokenKind::LParen) {
+            if (peek().text == "assert") return parsePrefixCallExpr<AssertExpr>();
+            if (peek().text == "echo")   return parsePrefixCallExpr<EchoExpr>();
+        }
         const Token& name_tok = advance();
         if (match(TokenKind::LParen)) {
             // Function call: name(arg, name=arg, ...)
@@ -1309,6 +1316,46 @@ ExprPtr Parser::parseLetExpr() {
     expect(TokenKind::RParen, "expected ')'");
 
     expr.body = parseExpr();
+    return makeExpr(std::move(expr));
+}
+
+// ---------------------------------------------------------------------------
+// parsePrefixCallExpr — `assert(args) [body]` / `echo(args) [body]`.
+//
+// The body is optional (`x = assert(c);`), so it's only parsed when the next
+// token can start an expression. `(`, `[` and `-` count as starting one:
+// `assert(c) [1, 2]` yields the vector rather than indexing assert's result,
+// and `assert(c) -x` yields -x (both checked against OpenSCAD 2021.01).
+// ---------------------------------------------------------------------------
+static bool startsExpression(TokenKind k) {
+    switch (k) {
+    case TokenKind::Number:
+    case TokenKind::String:
+    case TokenKind::True:
+    case TokenKind::False:
+    case TokenKind::Undef:
+    case TokenKind::Let:
+    case TokenKind::Function:
+    case TokenKind::LParen:
+    case TokenKind::LBracket:
+    case TokenKind::SpecialVar:
+    case TokenKind::Ident:
+    case TokenKind::Minus:
+    case TokenKind::Bang:
+        return true;
+    default:
+        return false;
+    }
+}
+
+template <typename Node>
+ExprPtr Parser::parsePrefixCallExpr() {
+    Node expr;
+    expr.loc = advance().loc; // consume 'assert'/'echo'
+    advance();                // consume '(' (already confirmed by the caller)
+    expr.args = parseCallArgs();
+    if (startsExpression(peek().kind))
+        expr.body = parseExpr();
     return makeExpr(std::move(expr));
 }
 
