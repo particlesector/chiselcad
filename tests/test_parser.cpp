@@ -1483,3 +1483,13 @@ TEST_CASE("Parser:a $special assignment inside a block is kept as a statement",
     REQUIRE(asAssign(children[2]).name == "$k");
     REQUIRE(r.assignments.empty()); // block-local, not file scope
 }
+
+TEST_CASE("Parser:an unclosed or modified bare block is an error", "[parser][issue132]") {
+    for (const char* src : {"{ cube(1);", "module m() { { cube(1); }", "#{ cube(1); }"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
+}

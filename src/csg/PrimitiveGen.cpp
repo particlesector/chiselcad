@@ -1,8 +1,10 @@
 #include "PrimitiveGen.h"
-#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <spdlog/spdlog.h>
 #include <vector>
 
 namespace chisel::csg {
@@ -106,41 +108,53 @@ double PrimitiveGen::getParam(const std::unordered_map<std::string, double>& p,
     return (it != p.end()) ? it->second : def;
 }
 
+// OpenSCAD raises any $fa or $fs below this to it.
+static constexpr double kMinResolution = 0.01;
+static constexpr double kPi = 3.14159265358979323846;
+
+// Converts a count to int without the undefined behavior of casting a NaN or
+// out-of-range value.
+static int toCount(double v) {
+    constexpr int kMax = std::numeric_limits<int>::max();
+    if (std::isnan(v))
+        return 0;
+    return v < kMax ? static_cast<int>(v) : kMax;
+}
+
 // Matches OpenSCAD's fn/fs/fa segment formula.
 // fn > 0 → use fn directly.
 // Otherwise: ceil(max(min(360/fa, 2π·r/fs), 5))
-//
-// faOverride/fsOverride are this leaf's own $fa=/$fs= arguments (0.0 meaning
-// "not given here" — matching fnOverride's existing convention), each
-// falling back independently to the global $fa/$fs when absent. Before this
-// fix, only a per-node $fn override was honored; $fa/$fs overrides were
-// silently ignored in favor of the global values, so e.g.
-// `sphere(5, $fa=40, $fs=0.3)` rendered at the *global* default resolution
-// instead of the coarser one it explicitly asked for — confirmed against
-// real OpenSCAD via volumetric corpus comparison (docs/roadmap.md v3.9).
-int PrimitiveGen::resolveSegments(double r, double fnOverride, double faOverride,
-                                   double fsOverride) const {
-    double fn = (fnOverride > 0.0) ? fnOverride : globalFn;
-    if (fn > 0.0) {
-        // A non-finite $fn (e.g. `$fn = 1/0`) can't be meaningfully rounded
-        // to a segment count: casting an out-of-range double to int is
-        // undefined behavior, and empirically this platform's cast yields
-        // INT_MAX (not INT_MIN, as `std::max(3, ...)` alone would need to
-        // safely clamp), silently building a huge/degenerate mesh instead
-        // of erroring. Real OpenSCAD's own equivalent clamps to the minimum
-        // of 3 sides here — confirmed against a live export:
-        // `cylinder($fn=1/0)` renders as a 3-sided prism (5 facets total).
-        if (!std::isfinite(fn))
-            return 3;
-        return std::max(3, static_cast<int>(std::round(fn)));
-    }
+int PrimitiveGen::resolveSegments(double r, double fn, double fa, double fs) {
+    // A non-finite $fn (e.g. `$fn = 1/0`) can't be meaningfully converted to
+    // a segment count: casting an out-of-range double to int is undefined
+    // behavior. Real OpenSCAD clamps to the minimum of 3 sides here —
+    // confirmed against a live export: `cylinder($fn=1/0)` renders as a
+    // 3-sided prism (5 facets total).
+    if (!std::isfinite(fn))
+        return 3;
+    if (fn > 0.0)
+        return std::max(3, toCount(fn)); // $fn = 6.7 gives 6 sides
 
-    double fa = (faOverride > 0.0) ? faOverride : globalFa;
-    double fs = (fsOverride > 0.0) ? fsOverride : globalFs;
-    double byAngle = (fa > 0.0) ? 360.0 / fa : 360.0;
-    double bySize  = (fs > 0.0 && r > 0.0) ? (2.0 * 3.14159265358979323846 * r / fs) : byAngle;
-    int segs = static_cast<int>(std::ceil(std::min(byAngle, bySize)));
-    return std::max(segs, 5);
+    const double byAngle = 360.0 / std::max(fa, kMinResolution);
+    const double bySize = r > 0.0 ? 2.0 * kPi * r / std::max(fs, kMinResolution) : byAngle;
+    return std::max(5, toCount(std::ceil(std::min(byAngle, bySize))));
+}
+
+// OpenSCAD 2021.01's Calc::get_helix_slices().
+int PrimitiveGen::resolveTwistSlices(double r, double height, double twist, double fn, double fa,
+                                     double fs) {
+    twist = std::fabs(twist);
+    const int minSlices = std::max(1, toCount(std::ceil(twist / 120.0)));
+    if (!std::isfinite(fn) || twist == 0.0)
+        return minSlices;
+    if (fn > 0.0)
+        return std::max(minSlices, toCount(std::ceil(twist / 360.0 * fn)));
+
+    // Length of the helix the farthest point travels.
+    const double arc = std::hypot(twist * kPi / 180.0 * r, height);
+    const double byAngle = std::ceil(twist / std::max(fa, kMinResolution));
+    const double bySize = std::ceil(arc / std::max(fs, kMinResolution));
+    return std::max(minSlices, toCount(std::min(byAngle, bySize)));
 }
 
 // ---------------------------------------------------------------------------
@@ -181,10 +195,10 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         // that is inside out and corrupts whatever it's combined with.
         if (!std::isfinite(r) || r <= 0.0)
             return {};
-        double fnOvr = getParam(p, "$fn", 0.0);
-        double faOvr = getParam(p, "$fa", 0.0);
-        double fsOvr = getParam(p, "$fs", 0.0);
-        int segs = resolveSegments(r, fnOvr, faOvr, fsOvr);
+        double fn = getParam(p, "$fn", globalFn);
+        double fa = getParam(p, "$fa", globalFa);
+        double fs = getParam(p, "$fs", globalFs);
+        int segs = resolveSegments(r, fn, fa, fs);
         if (useManifoldSphere)
             return manifold::Manifold::Sphere(static_cast<float>(r), segs);
         return makeUVSphere(static_cast<float>(r), segs);
@@ -228,10 +242,10 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         // the bottom one".
         if (r1 < 0.0 || r2 < 0.0)
             return {};
-        double fnOvr = getParam(p, "$fn", 0.0);
-        double faOvr = getParam(p, "$fa", 0.0);
-        double fsOvr = getParam(p, "$fs", 0.0);
-        int segs = resolveSegments(std::max(r1, r2), fnOvr, faOvr, fsOvr);
+        double fn = getParam(p, "$fn", globalFn);
+        double fa = getParam(p, "$fa", globalFa);
+        double fs = getParam(p, "$fs", globalFs);
+        int segs = resolveSegments(std::max(r1, r2), fn, fa, fs);
         return manifold::Manifold::Cylinder(
             static_cast<float>(h),
             static_cast<float>(r1),
@@ -332,10 +346,10 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
 
     case CsgLeaf::Kind::Circle2D: {
         double r    = getParam(p, "r", 1.0);
-        double fnOvr = getParam(p, "$fn", 0.0);
-        double faOvr = getParam(p, "$fa", 0.0);
-        double fsOvr = getParam(p, "$fs", 0.0);
-        int    segs  = resolveSegments(r, fnOvr, faOvr, fsOvr);
+        double fn = getParam(p, "$fn", globalFn);
+        double fa = getParam(p, "$fa", globalFa);
+        double fs = getParam(p, "$fs", globalFs);
+        int segs = resolveSegments(r, fn, fa, fs);
         return manifold::CrossSection::Circle(static_cast<float>(r), segs);
     }
 

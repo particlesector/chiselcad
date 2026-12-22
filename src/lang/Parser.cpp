@@ -1,6 +1,8 @@
 #include "Parser.h"
+
 #include <cassert>
 #include <cmath>
+#include <iterator>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -120,6 +122,16 @@ const Token& Parser::expect(TokenKind k, const char* msg) {
 // Top-level statement dispatch
 // ---------------------------------------------------------------------------
 void Parser::parseStatement(ParseResult& result) {
+    // A bare block: { ... }. It isn't a scope of its own, so its statements
+    // are simply file-scope ones.
+    if (match(TokenKind::LBrace)) {
+        while (!check(TokenKind::RBrace) && !atEnd())
+            parseStatement(result);
+        expect(TokenKind::RBrace, "expected '}' to close block");
+        match(TokenKind::Semicolon);
+        return;
+    }
+
     // Special variable assignment: $fn = 48;
     if (check(TokenKind::SpecialVar)) {
         parseSpecialVarAssignment(result);
@@ -504,10 +516,9 @@ AstNodePtr Parser::parseBoolean(TokenKind k) {
     // OpenSCAD, but minkowski() accepts a `convexity=` hint (upstream test
     // corpus: `minkowski(convexity=2) { ... }`) — like render()'s
     // convexity, a preview-only concept ChiselCAD always fully evaluates
-    // past, so parse and discard whatever's given rather than requiring an
-    // empty argument list outright.
-    std::unordered_map<std::string, ExprPtr> discardedParams;
-    parseParamList(discardedParams, {});
+    // past, so accept whatever's given rather than requiring an empty
+    // argument list outright.
+    parseParamList(node.args, {});
     expect(TokenKind::RParen, "expected ')' after boolean operator");
 
     node.children = parseBody();
@@ -533,41 +544,23 @@ AstNodePtr Parser::parseTransform(TokenKind k) {
 
     expect(TokenKind::LParen, "expected '(' after transform name");
 
+    // Every argument is optional: an empty list (e.g. mirror(), valid in
+    // OpenSCAD) leaves node.vec unset, so CsgEvaluator::makeMatrix falls back
+    // to each transform's own default. For rotate(), 'a' is the angle (scalar
+    // degrees, or a 3-element [x,y,z] Euler-angle vector) and 'v' the axis,
+    // only meaningful when 'a' is a scalar.
+    auto take = [&](const char* name) {
+        auto arg = node.args.extract(name);
+        return arg ? std::move(arg.mapped()) : ExprPtr{};
+    };
     if (node.kind == TransformNode::Kind::Rotate) {
-        // rotate(a) / rotate(a, v) / rotate(a=..., v=...) / rotate() — 'a'
-        // (angle: scalar degrees, or a 3-element [x,y,z] Euler-angle vector)
-        // and 'v' (axis vector, only meaningful when 'a' is a scalar) bind
-        // like any other named/positional OpenSCAD argument list, matching
-        // real OpenSCAD's Parameters::parse(arguments, {"a", "v"}). Both are
-        // optional: a bare rotate() is valid (identity — angle 0).
-        bool sawPositional = false;
-        while (!check(TokenKind::RParen) && !atEnd()) {
-            const size_t prevPos = m_pos; // guard against zero-progress infinite loops
-
-            if (peek(1).kind == TokenKind::Equals && isParamNameToken(peek())) {
-                std::string name = peek().text;
-                advance(); // name
-                advance(); // '='
-                if (name == "v") node.axis = parseExpr();
-                else             node.vec  = parseExpr(); // "a" (or any other name — discarded)
-            } else if (!sawPositional) {
-                node.vec = parseExpr();
-                sawPositional = true;
-            } else {
-                node.axis = parseExpr();
-            }
-
-            match(TokenKind::Comma);
-            if (m_pos == prevPos) break;
-        }
-    } else if (!check(TokenKind::RParen)) {
-        // translate([x,y,z]) / scale(...) / mirror([x,y,z]) / multmatrix(m)
-        // — a single positional argument. An empty argument list (e.g.
-        // mirror(), matching OpenSCAD) leaves node.vec unset, so
-        // CsgEvaluator::makeMatrix falls back to each transform's own
-        // OpenSCAD-documented default (translate: [0,0,0]; scale: [1,1,1];
-        // mirror: [1,0,0]).
-        node.vec = parseExpr(); // [x,y,z] literal, 4x4 matrix literal, or any expression yielding one
+        parseParamList(node.args, {"a", "v"});
+        node.vec = take("a");
+        node.axis = take("v");
+    } else {
+        const char* name = node.kind == TransformNode::Kind::Matrix ? "m" : "v";
+        parseParamList(node.args, {name});
+        node.vec = take(name);
     }
 
     expect(TokenKind::RParen, "expected ')' after transform argument");
@@ -579,7 +572,7 @@ AstNodePtr Parser::parseTransform(TokenKind k) {
 // ---------------------------------------------------------------------------
 // render() — groups children with no transform of its own. convexity (and
 // any other named args) are preview-only hints in OpenSCAD; ChiselCAD always
-// fully evaluates, so they're parsed and discarded.
+// fully evaluates, so only $-variables have an effect.
 // ---------------------------------------------------------------------------
 AstNodePtr Parser::parseRender() {
     const Token& kw = advance();
@@ -588,8 +581,7 @@ AstNodePtr Parser::parseRender() {
     node.kind = TransformNode::Kind::Identity;
 
     expect(TokenKind::LParen, "expected '(' after 'render'");
-    std::unordered_map<std::string, ExprPtr> discardedParams;
-    parseParamList(discardedParams, {});
+    parseParamList(node.args, {});
     expect(TokenKind::RParen, "expected ')' after 'render' arguments");
 
     node.children = parseBody();
@@ -612,13 +604,11 @@ AstNodePtr Parser::parseColor() {
     while (!check(TokenKind::RParen) && !atEnd()) {
         const size_t prevPos = m_pos; // guard against zero-progress infinite loops
 
-        // Special variable override: $fn = expr — color() has no use for
-        // special vars, but accept and discard them (consistent with
-        // parseParamList/parseExtrusionParams) rather than erroring.
+        // Special variable override: $fn = expr — for the children.
         if (check(TokenKind::SpecialVar)) {
-            advance();
+            const std::string name = advance().text;
             expect(TokenKind::Equals, "expected '=' after special variable");
-            parseExpr();
+            node.args[name] = parseExpr();
             match(TokenKind::Comma);
             continue;
         }
@@ -690,7 +680,10 @@ AstNodePtr Parser::parseFor(bool isIntersection) {
         const size_t prevPos = m_pos; // guard against zero-progress infinite loops
 
         ForClause clause;
-        clause.var = expect(TokenKind::Ident, "expected loop variable").text;
+        // `for ($i = ...)` is valid too, and lets children() see $i.
+        clause.var = check(TokenKind::SpecialVar)
+                         ? advance().text
+                         : expect(TokenKind::Ident, "expected loop variable").text;
         expect(TokenKind::Equals, "expected '=' after loop variable");
 
         clause.source = parseExpr();
@@ -1454,10 +1447,19 @@ AstNodePtr Parser::parseProjection() {
 // parseBraceBlock: statements up to (not including) the closing '}' — each
 // is either a geometry node or a local assignment (both come back from
 // parseNode(), which now handles `name = expr;` as well as geometry).
+//
+// A bare `{ ... }` among them isn't a scope of its own in OpenSCAD, nor a
+// child: its statements belong to the enclosing block.
 // ---------------------------------------------------------------------------
 std::vector<AstNodePtr> Parser::parseBraceBlock() {
     std::vector<AstNodePtr> children;
     while (!check(TokenKind::RBrace) && !atEnd()) {
+        if (match(TokenKind::LBrace)) {
+            auto inner = parseBraceBlock();
+            std::move(inner.begin(), inner.end(), std::back_inserter(children));
+            expect(TokenKind::RBrace, "expected '}' to close block");
+            continue;
+        }
         auto child = parseNode();
         if (child) {
             children.push_back(std::move(child));

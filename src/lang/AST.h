@@ -78,6 +78,10 @@ struct BooleanNode {
     enum class Op { Union, Difference, Intersection, Hull, Minkowski };
 
     Op op;
+    // Arguments given by name. Only the $-variables matter, and only for hull
+    // and minkowski: OpenSCAD's other booleans don't pass them to their
+    // children.
+    std::unordered_map<std::string, ExprPtr> args;
     std::vector<AstNodePtr> children;
     SourceLoc loc;
     uint8_t   modifiers = ModNone;
@@ -111,6 +115,9 @@ struct TransformNode {
     // nullptr when not given, in which case rotate()'s axis defaults to the
     // Z axis [0,0,1]. Unused for every other Kind.
     ExprPtr axis;
+    // The other arguments, by name. Only the $-variables matter: they're in
+    // effect for the children.
+    std::unordered_map<std::string, ExprPtr> args;
     std::vector<AstNodePtr> children;
     SourceLoc loc;
     uint8_t   modifiers = ModNone;
@@ -330,6 +337,8 @@ inline AstNodePtr makeLetNode(LetNode n) {
 struct ColorNode {
     ExprPtr colorExpr; // nullptr if omitted
     ExprPtr alphaExpr; // nullptr if no explicit alpha override
+    // $-variable arguments, by name: in effect for the children.
+    std::unordered_map<std::string, ExprPtr> args;
     std::vector<AstNodePtr> children;
     SourceLoc loc;
     uint8_t   modifiers = ModNone;

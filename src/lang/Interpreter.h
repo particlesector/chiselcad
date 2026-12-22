@@ -16,6 +16,9 @@ namespace chisel::lang {
 // `[start : step : end]`) — also used for assert() messages.
 std::string formatEchoValue(const Value& v);
 
+// The `==` operator.
+bool valuesEqual(const Value& a, const Value& b);
+
 // ---------------------------------------------------------------------------
 // Interpreter — evaluates ExprNode trees against a variable environment.
 // ---------------------------------------------------------------------------

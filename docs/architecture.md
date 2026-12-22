@@ -485,11 +485,11 @@ struct TessParams {
 
 > **Design note — `$fn`/`$fs`/`$fa` scoping:** In OpenSCAD these are *special variables*
 > that cascade lexically through the tree (a child can override them for its subtree,
-> e.g. `sphere($fn = 64)`). `TessParams` is resolved from file-scope (global)
-> values by default, but **per-node overrides are supported**: `PrimitiveGen`
-> checks each leaf's own `params` map for `$fn`/`$fs`/`$fa` and uses those in
-> preference to the global values when present. The tessellator interface
-> accepts `TessParams` by value, matching the original design intent above.
+> e.g. `sphere($fn = 64)`). `CsgEvaluator::storeResolution()` resolves the values in
+> effect for every round leaf, extrusion and offset — the node's own argument, else
+> the current environment, which holds anything set by an enclosing block, module
+> or call — and stores them in the node's `params`. `PrimitiveGen` and
+> `MeshEvaluator` read them from there.
 
 - **Cube:** 12 triangles (2 per face)
 - **Sphere:** UV sphere, segment count resolved from `TessParams`
