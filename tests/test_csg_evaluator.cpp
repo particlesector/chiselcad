@@ -3317,3 +3317,18 @@ TEST_CASE("CsgEval:a bare block belongs to the enclosing one", "[csg][issue132]"
     REQUIRE(d.roots.size() == 1);
     REQUIRE(asBool(d.roots[0]).children.size() == 3);
 }
+
+TEST_CASE("CsgEval:text() uses the $fn in effect", "[csg][issue131]") {
+    auto points = [](const std::string& src) {
+        auto s = evaluate(src);
+        REQUIRE(s.roots.size() == 1);
+        return asLeaf(s.roots[0]).polyPoints.size();
+    };
+    const auto six = points("text(\"O\", $fn = 6);");
+    REQUIRE(six != points("text(\"O\", $fn = 7);"));
+    CHECK(points("$fn = 6; text(\"O\");") == six);
+    CHECK(points("module m() { $fn = 6; text(\"O\"); } m();") == six);
+    CHECK(points("text(\"O\", $fn = 6.7);") == six); // rounds down, like circle()
+    CHECK(points("$fn = 6; text(\"O\", $fn = 0);") == points("text(\"O\");"));
+    CHECK(points("text(\"O\", $fn = 1/0);") == points("text(\"O\", $fn = 3);"));
+}

@@ -553,15 +553,23 @@ AstNodePtr Parser::parseTransform(TokenKind k) {
         auto arg = node.args.extract(name);
         return arg ? std::move(arg.mapped()) : ExprPtr{};
     };
+    bool surplus = false;
     if (node.kind == TransformNode::Kind::Rotate) {
-        parseParamList(node.args, {"a", "v"});
+        surplus = parseParamList(node.args, {"a", "v"});
         node.vec = take("a");
         node.axis = take("v");
     } else {
         const char* name = node.kind == TransformNode::Kind::Matrix ? "m" : "v";
-        parseParamList(node.args, {name});
+        surplus = parseParamList(node.args, {name});
         node.vec = take(name);
     }
+
+    if (surplus)
+        addWarning("Too many unnamed arguments supplied to " + kw.text + "()", kw.loc);
+    for (const auto& [name, value] : node.args)
+        if (name[0] != '$')
+            addWarning("variable " + name + " not specified as parameter of " + kw.text + "()",
+                       kw.loc);
 
     expect(TokenKind::RParen, "expected ')' after transform argument");
 
@@ -708,8 +716,9 @@ AstNodePtr Parser::parseFor(bool isIntersection) {
 // surround it, and an argument given twice takes the later value:
 // `cube(2, true)` is size=2, center=true, and `cylinder(h=8, 5)` is h=5.
 // Every value stays an expression, to be type-checked once it's evaluated.
+// Returns whether there were more positional arguments than names.
 // ---------------------------------------------------------------------------
-void Parser::parseParamList(std::unordered_map<std::string, ExprPtr>& params,
+bool Parser::parseParamList(std::unordered_map<std::string, ExprPtr>& params,
                             std::initializer_list<const char*> positionalNames) {
     std::size_t posIdx = 0;
 
@@ -725,7 +734,7 @@ void Parser::parseParamList(std::unordered_map<std::string, ExprPtr>& params,
             params[name] = parseExpr();
         } else {
             // Positional arguments beyond the declared ones are parsed and
-            // discarded.
+            // discarded; the caller may warn about them.
             auto expr = parseExpr();
             if (posIdx < positionalNames.size())
                 params[positionalNames.begin()[posIdx]] = std::move(expr);
@@ -735,6 +744,7 @@ void Parser::parseParamList(std::unordered_map<std::string, ExprPtr>& params,
         match(TokenKind::Comma);
         if (m_pos == prevPos) break; // no token consumed — stop to avoid infinite loop
     }
+    return posIdx > positionalNames.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -1500,6 +1510,10 @@ void Parser::synchronize() {
         if (k == TokenKind::RBrace || k == TokenKind::Semicolon) return;
         advance();
     }
+}
+
+void Parser::addWarning(const std::string& msg, SourceLoc loc) {
+    m_diags.push_back({DiagLevel::Warning, msg, loc, m_filePath});
 }
 
 void Parser::addError(const std::string& msg, SourceLoc loc) {

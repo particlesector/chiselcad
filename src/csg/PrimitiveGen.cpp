@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <limits>
 #include <spdlog/spdlog.h>
 #include <vector>
 
@@ -112,13 +111,13 @@ double PrimitiveGen::getParam(const std::unordered_map<std::string, double>& p,
 static constexpr double kMinResolution = 0.01;
 static constexpr double kPi = 3.14159265358979323846;
 
-// Converts a count to int without the undefined behavior of casting a NaN or
-// out-of-range value.
+// Converts a segment or slice count to int. The upper bound is far beyond any
+// useful resolution; it keeps e.g. a huge twist from exhausting memory.
 static int toCount(double v) {
-    constexpr int kMax = std::numeric_limits<int>::max();
+    constexpr int kMaxCount = 100'000;
     if (std::isnan(v))
         return 0;
-    return v < kMax ? static_cast<int>(v) : kMax;
+    return v < kMaxCount ? static_cast<int>(v) : kMaxCount;
 }
 
 // Matches OpenSCAD's fn/fs/fa segment formula.
