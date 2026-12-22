@@ -91,6 +91,9 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
     // in a file with no nodes to visit (e.g. a functions-only library).
     checkEvalAbort();
     scene.echoMessages = interp.takeEchoMessages();
+    for (auto& w : interp.takeWarnings())
+        scene.evalDiags.push_back({lang::DiagLevel::Warning, std::move(w.message), w.loc,
+                                   resolveFilePath(w.loc.fileId)});
 
     // '!' (root/show-only): if any node anywhere in the tree carried it,
     // discard everything else — the marked subtree(s) become the entire

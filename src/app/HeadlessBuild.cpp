@@ -129,7 +129,7 @@ BuildResult runBuild(const std::filesystem::path& path,
         d.message = msg;
         result.diags.push_back(std::move(d));
     }
-    // Forward assert() failures as Error diagnostics
+    // Forward assert() failures and other runtime errors and warnings
     for (auto& d : scene.evalDiags)
         result.diags.push_back(std::move(d));
 

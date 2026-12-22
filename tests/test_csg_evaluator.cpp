@@ -877,8 +877,9 @@ TEST_CASE("CsgEval:for restores outer variable after loop", "[csg]") {
 }
 
 TEST_CASE("CsgEval:for empty range yields no geometry", "[csg]") {
-    // [5:3] with positive step — no iterations
-    auto s = evaluate("for (i = [5:3]) sphere(r=1);");
+    // Positive step past the end — no iterations. The step must be explicit:
+    // [5:3] would have its bounds swapped.
+    auto s = evaluate("for (i = [5:1:3]) sphere(r=1);");
     REQUIRE(s.roots.empty());
 }
 
@@ -913,7 +914,7 @@ TEST_CASE("CsgEval:intersection_for combines iterations with Intersection, not U
 }
 
 TEST_CASE("CsgEval:intersection_for empty range yields no geometry", "[csg][bugfix]") {
-    auto s = evaluate("intersection_for(i = [5:3]) sphere(r=1);");
+    auto s = evaluate("intersection_for(i = [5:1:3]) sphere(r=1);");
     REQUIRE(s.roots.empty());
 }
 
@@ -2944,4 +2945,45 @@ TEST_CASE("CsgEval:for over a string visits characters, and over undef nothing",
     REQUIRE(echoesOf("for (c = 5) echo(c);") == Echoes{"ECHO: 5"});
     REQUIRE(echoesOf("echo([for (c = \"ab\") c], [each \"ab\"], [each undef]);") ==
             Echoes{"ECHO: [\"a\", \"b\"], [\"a\", \"b\"], []"});
+}
+
+TEST_CASE("CsgEval:a range without a step swaps reversed bounds and warns", "[csg][issue119]") {
+    using Echoes = std::vector<std::string>;
+    REQUIRE(echoesOf("for (i = [2:0]) echo(i);") == Echoes{"ECHO: 0", "ECHO: 1", "ECHO: 2"});
+    REQUIRE(echoesOf("r = [3:0]; echo(r, r.begin, r.end, r[0]);") ==
+            Echoes{"ECHO: [0 : 1 : 3], 0, 3, 0"});
+    REQUIRE(echoesOf("echo([for (i = [1:0]) i], [1.5:1], [3:0] == [0:3]);") ==
+            Echoes{"ECHO: [0, 1], [1 : 1 : 1.5], true"});
+    auto s = evaluate("module m() children([1:0]); m() { cube(1); cube(2); }");
+    REQUIRE(s.roots.size() == 1);
+    REQUIRE(asBool(s.roots[0]).children.size() == 2);
+
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+    REQUIRE(s.evalDiags[0].message.find("begin value greater") != std::string::npos);
+    REQUIRE(s.evalDiags[0].loc.col == 20); // the range itself
+}
+
+TEST_CASE("CsgEval:a reversed range warns once per place in the source", "[csg][issue119]") {
+    REQUIRE(evaluate("for (i = [0:9]) for (j = [1:0]) cube(1);").evalDiags.size() == 1);
+    REQUIRE(evaluate("a = [1:0]; b = [1:0];").evalDiags.size() == 2);
+}
+
+TEST_CASE("CsgEval:ranges that are not swapped", "[csg][issue119]") {
+    using Echoes = std::vector<std::string>;
+    const char* unswapped[] = {
+        "for (i = [3:1:0]) echo(i);",  "for (i = [0:-1:3]) echo(i);",
+        "for (i = [5:1/0]) echo(i);",  "for (i = [0:0:3]) echo(i);",
+        "for (i = [5:\"a\"]) echo(i);", "for (i = [undef:3]) echo(i);",
+        "for (i = [1:undef:3]) echo(i);", "for (i = [0:1/0]) echo(i);",
+        "for (i = [0:0/0]) echo(i);",  "for (i = [0:0/0:3]) echo(i);",
+    };
+    for (const char* src : unswapped) {
+        REQUIRE(echoesOf(src).empty());
+        REQUIRE(evaluate(src).evalDiags.empty());
+    }
+    REQUIRE(echoesOf("for (i = [2:-1:0]) echo(i);") == Echoes{"ECHO: 2", "ECHO: 1", "ECHO: 0"});
+    REQUIRE(echoesOf("for (i = [3:3]) echo(i);") == Echoes{"ECHO: 3"});
+    REQUIRE(echoesOf("echo([0:\"a\"], [0:1/0]);") == Echoes{"ECHO: undef, [0 : 1 : inf]"});
+    REQUIRE(echoesOf("for (i = [0:1/0:3]) echo(i);") == Echoes{"ECHO: 0"});
 }

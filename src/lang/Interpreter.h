@@ -109,6 +109,14 @@ public:
     // (`x = echo("hi") 1;`) run in loadAssignments(), before a scene exists.
     std::vector<std::string> takeEchoMessages() { return std::exchange(m_echoMessages, {}); }
 
+    // A non-fatal problem found while evaluating an expression.
+    struct Warning {
+        SourceLoc   loc;
+        std::string message;
+    };
+    // Moves out every warning so far; held here for the same reason as above.
+    std::vector<Warning> takeWarnings() { return std::exchange(m_warnings, {}); }
+
     // Convenience: evaluate and coerce to double (undef → 0.0).
     double evalNumber(const ExprNode& expr);
 
@@ -292,6 +300,10 @@ private:
                         bool skipInnermost = false);
 
     std::vector<std::string> m_echoMessages; // see takeEchoMessages()
+
+    // Logs a warning, once per source location. See takeWarnings().
+    void                 warn(const SourceLoc& loc, std::string msg);
+    std::vector<Warning> m_warnings;
 
     // Active named-call frames, outermost first (m_callStack.back() is the
     // innermost/most-recently-entered call) — pushed just before a named

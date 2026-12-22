@@ -407,6 +407,14 @@ void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc
 // ---------------------------------------------------------------------------
 // echo() / assert() — shared by the statement and expression forms
 // ---------------------------------------------------------------------------
+void Interpreter::warn(const SourceLoc& loc, std::string msg) {
+    // Once per place in the source, however often a loop or function gets there.
+    const bool seen =
+        std::any_of(m_warnings.begin(), m_warnings.end(),
+                    [&](const Warning& w) { return w.loc == loc && w.message == msg; });
+    if (!seen) m_warnings.push_back({loc, std::move(msg)});
+}
+
 template <typename Arg>
 void Interpreter::runEcho(const std::vector<Arg>& args) {
     std::string msg   = "ECHO:";
@@ -743,10 +751,21 @@ Value Interpreter::evaluate(const ExprNode& expr) {
 
         // ---- Range literal: [start:end] / [start:step:end] ----
         else if constexpr (std::is_same_v<T, RangeLit>) {
-            double start = evalNumber(*node.start);
-            double step  = node.step ? evalNumber(*node.step) : 1.0;
-            double end   = evalNumber(*node.end);
-            return Value::fromRange(start, step, end);
+            const Value start = evaluate(*node.start);
+            const Value step  = node.step ? evaluate(*node.step) : Value::fromNumber(1.0);
+            const Value end   = evaluate(*node.end);
+            if (!start.isNumber() || !step.isNumber() || !end.isNumber()) return Value::undef();
+
+            // OpenSCAD swaps the bounds of [3:0], but only when no step is
+            // written: [3:1:0] is empty.
+            double lo = start.asNumber();
+            double hi = end.asNumber();
+            if (!node.step && lo > hi) {
+                std::swap(lo, hi);
+                warn(node.loc, "DEPRECATED: Using ranges of the form [begin:end] with begin "
+                               "value greater than the end value is deprecated");
+            }
+            return Value::fromRange(lo, step.asNumber(), hi);
         }
 
         // ---- List comprehension: [for (var = source) body] ----
@@ -900,11 +919,13 @@ std::array<double, 3> Interpreter::evalVec3(const ExprNode& expr) {
 // step > 0 counts up while v <= end (with a small epsilon so a step that
 // lands numerically just short of end due to float error still includes
 // it); step < 0 counts down while v >= end. A step of exactly 0 denotes an
-// empty range (not an infinite loop).
+// empty range (not an infinite loop), and so does a bound that isn't finite:
+// OpenSCAD refuses to iterate those ("too many elements").
 // ---------------------------------------------------------------------------
 std::vector<Value> Interpreter::expandRange(double start, double step, double end) const {
     std::vector<Value> values;
-    if (step == 0.0) return values;
+    if (step == 0.0 || std::isnan(step) || !std::isfinite(start) || !std::isfinite(end))
+        return values;
     if (step > 0.0)
         for (double v = start; v <= end + 1e-10 && static_cast<int>(values.size()) < kMaxRangeCount; v += step)
             values.push_back(Value::fromNumber(v));
