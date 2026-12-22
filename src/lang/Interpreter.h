@@ -1,7 +1,9 @@
 #pragma once
 #include "AST.h"
 #include "Expr.h"
+#include "Scope.h"
 #include "Value.h"
+
 #include <array>
 #include <optional>
 #include <string>
@@ -16,56 +18,82 @@ namespace chisel::lang {
 // `[start : step : end]`) — also used for assert() messages.
 std::string formatEchoValue(const Value& v);
 
-// The `==` operator.
-bool valuesEqual(const Value& a, const Value& b);
-
 // ---------------------------------------------------------------------------
-// Interpreter — evaluates ExprNode trees against a variable environment.
+// Interpreter — evaluates ExprNode trees in the current scope.
 // ---------------------------------------------------------------------------
 class Interpreter {
 public:
-    // Populate the environment from variable assignments.
-    void loadAssignments(const ParseResult& result);
+  Interpreter();
 
-    // Runs all of one scope's assignments, given in source order, in the
-    // current environment. A name assigned more than once is evaluated once:
-    // at its first position, with its last value. Shared by file scope
-    // (loadAssignments) and blocks (CsgEvaluator::enterBlock).
-    void runAssignments(const std::vector<const AssignStmt*>& stmts);
+  // Runs the file-scope assignments.
+  void loadAssignments(const ParseResult& result);
 
-    // Register user-defined functions (non-owning pointers into result).
-    // result must outlive this interpreter instance.
-    void loadFunctions(const ParseResult& result);
+  // Runs all of one scope's assignments, given in source order, in the
+  // current scope. A name assigned more than once is evaluated once:
+  // at its first position, with its last value. Shared by file scope
+  // (loadAssignments) and blocks (CsgEvaluator::enterBlock).
+  void runAssignments(const std::vector<const AssignStmt*>& stmts);
 
-    // Register a single function definition (non-owning pointer — def must
-    // outlive this interpreter instance) — used for a *local* function
-    // definition nested inside a module body (see LocalFunctionDefStmt in
-    // AST.h), as opposed to loadFunctions()'s file-scope batch.
-    void registerFunction(const FunctionDef& def) { m_funcDefs[def.name] = &def; }
+  // Register user-defined functions (non-owning pointers into result).
+  // result must outlive this interpreter instance.
+  void loadFunctions(const ParseResult& result);
 
-    // Fine-grained lookup/restore for a single function-def entry, paired
-    // with registerFunction() above: CsgEvaluator saves lookupFunctionDef's
-    // result for just the handful of names a module body locally redefines
-    // (not a full-map copy, since only those specific names are ever
-    // touched), then calls setFunctionDef() to put each one back once the
-    // module call returns.
-    const FunctionDef* lookupFunctionDef(const std::string& name) const {
-        auto it = m_funcDefs.find(name);
-        return it != m_funcDefs.end() ? it->second : nullptr;
-    }
-    void setFunctionDef(const std::string& name, const FunctionDef* def) {
-        if (def) m_funcDefs[name] = def;
-        else     m_funcDefs.erase(name);
-    }
+  // Defines a function or module in the current scope, replacing any earlier
+  // one of that name. def must outlive this interpreter instance.
+  void defineFunction(const FunctionDef& def) { defs().functions[def.name] = &def; }
+  void defineModule(const ModuleDef& def) { defs().modules[def.name] = &def; }
 
-    // Evaluate an expression to a Value.
-    Value evaluate(const ExprNode& expr);
+  // A definition, and the scope it's written in: where to start a call.
+  template <typename Def>
+  struct Definition {
+      const Def* def = nullptr; // null if there's none of that name
+      ScopePtr scope;
+  };
+  Definition<ModuleDef> findModule(const std::string& name) const;
 
-    // One entry of a call chain — see m_callStack and EvalAbort::stack below.
-    struct CallFrame {
-        std::string name;
-        SourceLoc   loc;
-    };
+  // Keeps a scope current for its own lifetime, and then goes back to the
+  // previous one and to the $-variables as they were.
+  class [[nodiscard]] ScopeGuard {
+    public:
+      ScopeGuard(Interpreter& interp, ScopePtr scope);
+      ~ScopeGuard();
+      ScopeGuard(const ScopeGuard&) = delete;
+      ScopeGuard& operator=(const ScopeGuard&) = delete;
+
+      // The position in the $-variable log at which this scope started:
+      // see specialsSince().
+      std::size_t mark() const { return m_mark; }
+
+    private:
+      Interpreter& m_interp;
+      ScopePtr m_previous;
+      std::size_t m_mark;
+      std::size_t m_previousMark;
+  };
+
+  // Starts a new scope inside the current one (a block, a let), or inside
+  // the given one (a call, with the scope of the definition: the callee
+  // doesn't see its caller's variables, only its $-variables).
+  ScopeGuard enterScope() { return enterCallScope(m_scope); }
+  ScopeGuard enterCallScope(const ScopePtr& definedIn) {
+      return ScopeGuard(*this, std::make_shared<Scope>(definedIn));
+  }
+  // Goes back into an existing scope, for a module's children.
+  ScopeGuard reenterScope(const ScopePtr& scope) { return ScopeGuard(*this, scope); }
+  const ScopePtr& currentScope() const { return m_scope; }
+
+  // The $-variables set since a mark and still in effect, each once, with
+  // the value it had before then (undef if none).
+  std::vector<std::pair<std::string, Value>> specialsSince(std::size_t mark) const;
+
+  // Evaluate an expression to a Value.
+  Value evaluate(const ExprNode& expr);
+
+  // One entry of a call chain — see m_callStack and EvalAbort::stack below.
+  struct CallFrame {
+      std::string name;
+      SourceLoc loc;
+  };
 
     // Why evaluation was abandoned. Both kinds are fatal in real OpenSCAD, as
     // opposed to every *other* Interpreter failure mode, which degrades
@@ -132,28 +160,16 @@ public:
     // Evaluate a VectorLit and return the first three elements as doubles.
     std::array<double, 3> evalVec3(const ExprNode& expr);
 
-    // For-loop / module call variable binding.
+    // Reads a variable visible from the current scope; undef if there's none.
     Value       getVar(const std::string& name) const;
+    // Sets a variable in the current scope, hiding any of that name in the
+    // scopes around it.
     void        setVar(const std::string& name, Value val);
 
-    // Binds `name` in the current scope to the evaluated result of valueExpr
-    // — used everywhere a real assignment happens (global `x = expr;`, local
-    // block assignments, `let(x = expr, ...)` bindings), as opposed to
-    // setVar's other callers (module/function parameter binding, for-loop
-    // variables) which must NOT get the special case below. When valueExpr
-    // is directly a function literal (`f = function(n) ... f(n-1) ...;`),
-    // this also records the closure's own name (ClosureEnv::selfName) so
-    // callClosure can bind it for the literal's body to call itself by that
-    // name — mirroring OpenSCAD's function-literal recursion. Restricting
-    // this to a literal directly on the right-hand side (checked via the AST
-    // node type, not the runtime Value) keeps it safe: the closure was just
-    // constructed by this same evaluate() call, so nothing else can be
-    // aliasing it yet. A plain copy (`g = f;`) does not re-trigger this —
-    // renaming a closure that's already shared with other bindings would
-    // rebind `name` in their calls too. Note this stores only a name string,
-    // not a Value referencing the closure itself: the latter would be a
-    // shared_ptr<ClosureEnv> cycle back into its own vars map, which
-    // shared_ptr can never collect.
+    // Sets `name` in the current scope to the value of valueExpr. A function
+    // literal directly on the right-hand side also takes the name, for error
+    // messages. It can call itself by that name because it's looked up in the
+    // scope the literal shares.
     void assignVar(const std::string& name, const ExprNode& valueExpr);
 
     // Expands a range's [start:step:end] bounds into the concrete sequence
@@ -174,40 +190,6 @@ public:
     // value unchanged. Shared by CsgEvaluator::evalFor, `each` and
     // ListCompExpr below.
     std::vector<Value> iterationValues(const Value& v) const;
-
-    // Environment snapshot/restore for scoping.
-    std::unordered_map<std::string, Value> snapshotEnv() const { return m_env; }
-    void restoreEnv(std::unordered_map<std::string, Value> env) { m_env = std::move(env); }
-
-    // Begin a fresh call scope for a *named* module/function call (as
-    // opposed to a closure call, which already gets this right via its own
-    // captured ClosureEnv — see callClosure). Matches OpenSCAD: a callee
-    // never sees the caller's ordinary local variables (module/function
-    // parameters, let-bindings, etc.) — only its own parameters, top-level
-    // globals, and $-prefixed special variables, which are dynamically
-    // scoped and do inherit down the whole call chain (verified against a
-    // live OpenSCAD 2021.01 binary via variable-scope-tests.scad: a plain
-    // variable set in one module is undef in a module it calls, but a $fn
-    // override passed at the outermost call is still visible many calls
-    // deep). Swaps m_env to (global env) + (current $-vars) and returns the
-    // caller's full env for restoreEnv() to reinstate afterward.
-    //
-    // Caveat: "global env" here means the env as of loadAssignments()'s
-    // return, so this is exact for top-level module/function definitions
-    // (the common case) but only an approximation for a definition nested
-    // inside another module's body (see the new LocalModuleDefStmt/
-    // LocalFunctionDefStmt in AST.h) — such a nested definition's true
-    // lexical parent is its enclosing call's scope, not the file's global
-    // scope, which this doesn't currently reconstruct.
-    std::unordered_map<std::string, Value> beginCallScope();
-
-    // Same env swap as beginCallScope(), for the tail-call trampoline in
-    // evalFunctionBody(): each hop discards the previous hop's scope rather
-    // than restoring it (only the *outermost* call's pre-call env, saved
-    // once by beginCallScope() at the trampoline's entry point, ever gets
-    // restored — see evalFunctionBody()), so there's no caller env worth
-    // paying to copy and return here.
-    void beginTailCallScope();
 
     // Module-call-name stack backing parent_module()/$parent_modules. Module
     // calls are evaluated by CsgEvaluator, not here, so CsgEvaluator pushes/
@@ -233,220 +215,227 @@ public:
     }
 
 private:
-    std::unordered_map<std::string, Value>             m_env;
-    // Snapshot of m_env taken at the end of loadAssignments() — the file's
-    // top-level variables, before any call has added its own locals on top.
-    // Backs beginCallScope()'s "globals are visible, callers' locals aren't"
-    // rule.
-    std::unordered_map<std::string, Value>             m_globalEnv;
-    std::unordered_map<std::string, const FunctionDef*> m_funcDefs;
-    std::vector<std::string>                           m_moduleNameStack;
+  // Declared before every member that can hold a closure, so that it's
+  // destroyed last.
+  std::unique_ptr<CapturedScopes> m_captured = std::make_unique<CapturedScopes>();
 
-    // $vpr/$vpt/$vpd defaults match OpenSCAD's own defaults for a file with
-    // no camera() statement and no GUI camera attached, so headless
-    // evaluation reads sane numbers rather than undef.
-    std::array<double, 3> m_vpr{55.0, 0.0, 25.0};
-    std::array<double, 3> m_vpt{0.0, 0.0, 0.0};
-    double                m_vpd = 140.0;
-    double                m_vpf = 22.5;
+  ScopePtr m_fileScope;
+  ScopePtr m_scope; // the current one
 
-    // Guards against unbounded recursion in user-defined functions (e.g. a
-    // missing base case) blowing the native call stack. Silent cap, no
-    // diagnostic, matching the existing `for`-loop kMaxIter convention.
-    //
-    // Kept conservative rather than generous: each recursive evaluate() call
-    // carries several locals (snapshotEnv's unordered_map copy, arg vectors,
-    // Value copies), and the smallest stack we need to fit under is MSVC's
-    // default 1 MiB thread stack (Windows CI build has no custom /STACK).
-    //
-    // Re-measured for issue #83 (previous cap: 200) by driving unguarded
-    // recursion (via a scratch copy of this file with kMaxCallDepth raised
-    // to a no-op-large value) inside a pthread with an explicit 1 MiB stack,
-    // GCC 13 -O3 -DNDEBUG, catching the resulting SIGSEGV to binary-search
-    // the deepest surviving call. Two shapes were measured since per-call
-    // frame cost varies a lot by body: a bare numeric recursion
-    // (`f(n) = n<=0 ? 0 : f(n-1)`) survived to ~1180, while the heavier,
-    // more representative "recursive list-building" idiom this issue calls
-    // out (`f(n) = n<=0 ? [] : concat([n], f(n-1))`) only survived to ~680.
-    // 300 keeps a >2x margin under that worse-case measurement — deeper
-    // than the old 200, without eating into the safety margin the original
-    // conservative choice was protecting — while leaving headroom for
-    // MSVC's likely-larger per-frame footprint, which this pass could not
-    // measure directly (no Windows toolchain available).
-    //
-    // This only needs to cover genuinely *non-tail* recursion now — see
-    // evalFunctionBody()/kMaxTailHops below for tail calls, which OpenSCAD's
-    // own tail-recursion-tests.scad (fetched directly from openscad/openscad
-    // to confirm, since it isn't in this repo) needs at depths from 2,000 to
-    // 50,000 that no native-stack cap could satisfy. Checked against that
-    // same file: its one genuinely non-tail-recursive case (`f3a`, `a + f3a
-    // (a - 1)` — the recursive call is an operand of `+`, not the whole tail
-    // expression) only goes to depth 100, well inside this cap either way.
-    static constexpr int kMaxCallDepth = 300;
-    int m_callDepth = 0;
+  // The $-variables. They're dynamically scoped: a callee sees those of its
+  // callers, so there's one set of current values. Each change is logged
+  // with the value it replaced, for ScopeGuard to undo.
+  std::unordered_map<std::string, Value> m_specials;
+  std::vector<std::pair<std::string, std::optional<Value>>> m_specialsLog;
+  std::size_t m_specialsMark = 0; // where the current scope's changes start
 
-    // Bounds evalFunctionBody()'s tail-call trampoline — see its own comment
-    // for why a tail hop needs a completely different (much larger) budget
-    // than kMaxCallDepth above: each hop is a plain loop iteration, not a
-    // new native stack frame, so it costs no stack regardless of how large
-    // this is. Matches real OpenSCAD's own tail-call iteration cap exactly
-    // (`recursion_depth`'s 1,000,000 in FunctionCall::evaluate, upstream
-    // src/core/Expression.cc) rather than picking an arbitrary round number
-    // — confirmed empirically fast enough in practice (a few hundred ms) to
-    // still terminate an unconditionally-recursive tail call like
-    // `function f() = f();` promptly.
-    static constexpr int kMaxTailHops = 1'000'000;
+  Scope::Defs& defs();
+  // The variable of that name visible from the current scope, or null.
+  const Value* findVar(const std::string& name) const;
+  Definition<FunctionDef> findFunction(const std::string& name) const;
+  void setSpecial(const std::string& name, Value val);
+  // Replaces the current scope with a new one inside `parent`.
+  void replaceScope(const ScopePtr& parent);
 
-    // Backing state for evalAbort() above. Never cleared automatically, since
-    // an Interpreter is constructed fresh per build/evaluation (see
-    // HeadlessBuild.cpp/CsgEvaluator.cpp) rather than reused across scripts.
-    std::optional<EvalAbort> m_abort;
+  std::vector<std::string> m_moduleNameStack;
 
-    // Records a recursion abort at one of the three guard trip sites.
-    // skipInnermost drops m_callStack.back() from the captured chain — see
-    // m_callStack below for when that's needed.
-    void abortRecursion(const std::string& fnName, const SourceLoc& loc,
-                        bool skipInnermost = false);
+  // $vpr/$vpt/$vpd defaults match OpenSCAD's own defaults for a file with
+  // no camera() statement and no GUI camera attached, so headless
+  // evaluation reads sane numbers rather than undef.
+  std::array<double, 3> m_vpr{55.0, 0.0, 25.0};
+  std::array<double, 3> m_vpt{0.0, 0.0, 0.0};
+  double m_vpd = 140.0;
+  double m_vpf = 22.5;
 
-    std::vector<std::string> m_echoMessages; // see takeEchoMessages()
+  // Guards against unbounded recursion in user-defined functions (e.g. a
+  // missing base case) blowing the native call stack. Silent cap, no
+  // diagnostic, matching the existing `for`-loop kMaxIter convention.
+  //
+  // Kept conservative rather than generous: each recursive evaluate() call
+  // carries several locals (arg vectors,
+  // Value copies), and the smallest stack we need to fit under is MSVC's
+  // default 1 MiB thread stack (Windows CI build has no custom /STACK).
+  //
+  // Re-measured for issue #83 (previous cap: 200) by driving unguarded
+  // recursion (via a scratch copy of this file with kMaxCallDepth raised
+  // to a no-op-large value) inside a pthread with an explicit 1 MiB stack,
+  // GCC 13 -O3 -DNDEBUG, catching the resulting SIGSEGV to binary-search
+  // the deepest surviving call. Two shapes were measured since per-call
+  // frame cost varies a lot by body: a bare numeric recursion
+  // (`f(n) = n<=0 ? 0 : f(n-1)`) survived to ~1180, while the heavier,
+  // more representative "recursive list-building" idiom this issue calls
+  // out (`f(n) = n<=0 ? [] : concat([n], f(n-1))`) only survived to ~680.
+  // 300 keeps a >2x margin under that worse-case measurement — deeper
+  // than the old 200, without eating into the safety margin the original
+  // conservative choice was protecting — while leaving headroom for
+  // MSVC's likely-larger per-frame footprint, which this pass could not
+  // measure directly (no Windows toolchain available).
+  //
+  // This only needs to cover genuinely *non-tail* recursion now — see
+  // evalFunctionBody()/kMaxTailHops below for tail calls, which OpenSCAD's
+  // own tail-recursion-tests.scad (fetched directly from openscad/openscad
+  // to confirm, since it isn't in this repo) needs at depths from 2,000 to
+  // 50,000 that no native-stack cap could satisfy. Checked against that
+  // same file: its one genuinely non-tail-recursive case (`f3a`, `a + f3a
+  // (a - 1)` — the recursive call is an operand of `+`, not the whole tail
+  // expression) only goes to depth 100, well inside this cap either way.
+  static constexpr int kMaxCallDepth = 300;
+  int m_callDepth = 0;
 
-    // Logs a warning, once per source location. See takeWarnings().
-    void                 warn(const SourceLoc& loc, std::string msg);
-    std::vector<Warning> m_warnings;
+  // Bounds evalFunctionBody()'s tail-call trampoline — see its own comment
+  // for why a tail hop needs a completely different (much larger) budget
+  // than kMaxCallDepth above: each hop is a plain loop iteration, not a
+  // new native stack frame, so it costs no stack regardless of how large
+  // this is. Matches real OpenSCAD's own tail-call iteration cap exactly
+  // (`recursion_depth`'s 1,000,000 in FunctionCall::evaluate, upstream
+  // src/core/Expression.cc) rather than picking an arbitrary round number
+  // — confirmed empirically fast enough in practice (a few hundred ms) to
+  // still terminate an unconditionally-recursive tail call like
+  // `function f() = f();` promptly.
+  static constexpr int kMaxTailHops = 1'000'000;
 
-    // Active named-call frames, outermost first (m_callStack.back() is the
-    // innermost/most-recently-entered call) — pushed just before a named
-    // function/closure call's body starts evaluating and popped right after
-    // it returns, in evaluate()'s FunctionCall case and in callClosure().
-    // Copied into EvalAbort::stack (innermost first, i.e. reversed) at each
-    // of the three recursion-abort trip sites: as a whole, for the
-    // ordinary evaluate()/callClosure() kMaxCallDepth checks (nothing's been
-    // pushed yet for the call that's about to be refused); with its own
-    // back() dropped, for evalFunctionBody()'s kMaxTailHops check (that
-    // back() *is* the frame currently tail-hopping — already represented by
-    // EvalAbort::functionName/loc — so including it too would duplicate the
-    // trace's first line).
-    std::vector<CallFrame> m_callStack;
+  // Backing state for evalAbort() above. Never cleared automatically, since
+  // an Interpreter is constructed fresh per build/evaluation (see
+  // HeadlessBuild.cpp/CsgEvaluator.cpp) rather than reused across scripts.
+  std::optional<EvalAbort> m_abort;
 
-    // Guards against a nested list comprehension's element count multiplying
-    // out of control — each individual range is already capped at
-    // kMaxRangeCount, but that cap is per-range, so
-    // `[for (i=[0:9999]) [for (j=[0:9999]) i+j]]` would otherwise allocate
-    // ~1e8 Values despite neither range exceeding its own cap. m_listCompBudget
-    // is shared across an entire (possibly nested) comprehension expression —
-    // reset only when the outermost one starts (m_listCompDepth == 0) — and
-    // decremented per element actually produced by collectListCompBody, so
-    // the total across all nesting levels of one expression is bounded.
-    static constexpr long long kMaxListCompElements = 1'000'000;
-    long long m_listCompBudget = 0;
-    int       m_listCompDepth  = 0;
+  // Records a recursion abort at one of the three guard trip sites.
+  // skipInnermost drops m_callStack.back() from the captured chain — see
+  // m_callStack below for when that's needed.
+  void abortRecursion(const std::string& fnName, const SourceLoc& loc, bool skipInnermost = false);
 
-    Value callBuiltin(const std::string& name,
-                      const std::vector<Value>& args) const;
+  std::vector<std::string> m_echoMessages; // see takeEchoMessages()
 
-    // Invokes a closure Value (see Value::Tag::Function): binds fnVal's
-    // params against orderedArgs the same way a named FunctionDef call does
-    // (see bindOrderedArgs), but starting from the closure's *captured*
-    // environment rather than the caller's — a function literal sees the
-    // scope where `function(...) ...` was written, not the scope it's
-    // called from. Takes fnVal by value, not by reference: the caller's
-    // reference is typically an element inside m_env (e.g. a FunctionCall
-    // looks the callee up via m_env.find), and this function reassigns
-    // m_env wholesale as its first step (to switch to the closure's own
-    // captured scope) — a reference into the old map would dangle the
-    // moment that happens.
-    //
-    // callLoc is the *call* expression's own location (FunctionCall::loc or
-    // CallExpr::loc at each of this function's two call sites) — deliberately
-    // not fnVal.closure->def->loc (the closure literal's definition site):
-    // a recursion abort's TRACE line for this frame must name where this
-    // particular call was textually made, the same as the sibling
-    // FunctionDef call path a few lines up in evaluate() (which pushes its
-    // own node.loc, not the callee's def->loc either), not the one fixed
-    // location every call of the same closure would otherwise share.
-    Value callClosure(Value fnVal, const std::vector<std::pair<std::string, Value>>& orderedArgs,
-                       const SourceLoc& callLoc);
+  // Logs a warning, once per source location. See takeWarnings().
+  void warn(const SourceLoc& loc, std::string msg);
+  std::vector<Warning> m_warnings;
 
-    // Evaluates a *named* user function's body, trampolining through any
-    // call in tail position instead of recursing — the fix for issue #83's
-    // real gap: OpenSCAD's own tail-recursion-tests.scad expects tail-
-    // recursive functions to reach depths (2,000-50,000) no reasonable
-    // native-stack cap could ever survive, because real OpenSCAD doesn't
-    // recurse for these either (see FunctionCall::evaluate's trampoline loop
-    // in openscad/openscad's src/core/Expression.cc, confirmed by reading
-    // it directly — this mirrors that design, not a guess).
-    //
-    // "Tail position" here means: the entire value of the function body,
-    // reachable by unwrapping only the chosen branch of a ternary and the
-    // body of a let, assert or echo (matching upstream — e.g.
-    // tail-recursion-tests.scad's ftail_mixed). Once unwrapping bottoms out
-    // at a FunctionCall naming another (or the same) m_funcDefs entry, that
-    // call is resolved and looped into directly: no new evaluate() stack
-    // frame, so m_callDepth is never touched by a tail hop — only
-    // kMaxTailHops bounds an unconditionally-recursive tail call (e.g.
-    // `function f() = f();`) from looping forever. Anything else — a
-    // variable bound to a function-literal value (which takes priority per
-    // FunctionCall's own evaluate() case), a builtin, or any other
-    // expression shape — isn't tail-simplifiable, so the
-    // loop stops and defers to one ordinary (real, kMaxCallDepth-guarded)
-    // evaluate() call, matching this function's pre-trampoline behavior
-    // exactly for every case that isn't a bare tail call.
-    Value evalFunctionBody(const ExprNode& body);
+  // Active named-call frames, outermost first (m_callStack.back() is the
+  // innermost/most-recently-entered call) — pushed just before a named
+  // function/closure call's body starts evaluating and popped right after
+  // it returns, in evaluate()'s FunctionCall case and in callClosure().
+  // Copied into EvalAbort::stack (innermost first, i.e. reversed) at each
+  // of the three recursion-abort trip sites: as a whole, for the
+  // ordinary evaluate()/callClosure() kMaxCallDepth checks (nothing's been
+  // pushed yet for the call that's about to be refused); with its own
+  // back() dropped, for evalFunctionBody()'s kMaxTailHops check (that
+  // back() *is* the frame currently tail-hopping — already represented by
+  // EvalAbort::functionName/loc — so including it too would duplicate the
+  // trace's first line).
+  std::vector<CallFrame> m_callStack;
 
-    // Binds `params` in the current environment by replaying orderedArgs
-    // (pairs of arg-name/value in original call-site textual order; an
-    // empty name means positional) in that order — a positional arg
-    // advances an unconditional left-to-right counter that does NOT skip
-    // slots already targeted by a named arg, and a named arg binds directly
-    // by name, so whichever (named or positional) comes later in the call
-    // wins for that slot. This mirrors OpenSCAD's actual argument-binding
-    // rule (confirmed against OpenSCAD's own arg-permutations.scad test).
-    // A named arg that matches neither a declared parameter nor a
-    // $-prefixed special variable is discarded, not bound — an unmatched
-    // ordinary named arg must NOT leak into the callee's local scope, since
-    // that scope is just the caller's env snapshot-and-restore, and setting
-    // it there would shadow an unrelated same-named variable from the
-    // enclosing scope for the duration of the call (e.g. `x = 100;
-    // function f(a) = x; f(a=1, x=5)` must still see the outer `x = 100`,
-    // not silently pick up `x=5`). $-prefixed names are the one deliberate
-    // exception: those are genuinely dynamically-scoped special-variable
-    // overrides, valid on any call regardless of whether the callee
-    // declares a same-named parameter. Params untouched by any arg fall
-    // back to their default expression, or undef.
-    template <typename Param>
-    void bindOrderedArgs(const std::vector<Param>& params,
-                          const std::vector<std::pair<std::string, Value>>& orderedArgs) {
-        auto isDeclaredParam = [&](const std::string& name) {
-            for (const auto& p : params)
-                if (p.name == name) return true;
-            return false;
-        };
-        std::size_t posIdx = 0;
-        std::unordered_set<std::string> namedBound;
-        for (const auto& [name, value] : orderedArgs) {
-            if (name.empty()) {
-                if (posIdx < params.size())
-                    setVar(params[posIdx].name, value);
-                ++posIdx;
-            } else if (name[0] == '$') {
-                setVar(name, value);
-            } else if (isDeclaredParam(name)) {
-                setVar(name, value);
-                namedBound.insert(name);
-            }
-            // else: unmatched ordinary named arg — discarded (see comment above).
-        }
-        for (std::size_t i = 0; i < params.size(); ++i) {
-            const auto& param = params[i];
-            bool bound = (i < posIdx) || namedBound.count(param.name) != 0;
-            if (!bound) {
-                if (param.defaultVal)
-                    setVar(param.name, evaluate(*param.defaultVal));
-                else
-                    setVar(param.name, Value::undef());
-            }
-        }
-    }
+  // Guards against a nested list comprehension's element count multiplying
+  // out of control — each individual range is already capped at
+  // kMaxRangeCount, but that cap is per-range, so
+  // `[for (i=[0:9999]) [for (j=[0:9999]) i+j]]` would otherwise allocate
+  // ~1e8 Values despite neither range exceeding its own cap. m_listCompBudget
+  // is shared across an entire (possibly nested) comprehension expression —
+  // reset only when the outermost one starts (m_listCompDepth == 0) — and
+  // decremented per element actually produced by collectListCompBody, so
+  // the total across all nesting levels of one expression is bounded.
+  static constexpr long long kMaxListCompElements = 1'000'000;
+  long long m_listCompBudget = 0;
+  int m_listCompDepth = 0;
+
+  Value callBuiltin(const std::string& name, const std::vector<Value>& args) const;
+
+  // Invokes a closure Value (see Value::Tag::Function): binds fnVal's
+  // params against orderedArgs the same way a named FunctionDef call does
+  // (see bindOrderedArgs), in a new scope inside the one where
+  // `function(...) ...` was written. Takes fnVal by value: the caller's
+  // reference is typically to a variable, which might not outlive the call.
+  //
+  // callLoc is the *call* expression's own location (FunctionCall::loc or
+  // CallExpr::loc at each of this function's two call sites) — deliberately
+  // not fnVal.closure->def->loc (the closure literal's definition site):
+  // a recursion abort's TRACE line for this frame must name where this
+  // particular call was textually made, the same as the sibling
+  // FunctionDef call path a few lines up in evaluate() (which pushes its
+  // own node.loc, not the callee's def->loc either), not the one fixed
+  // location every call of the same closure would otherwise share.
+  Value callClosure(Value fnVal, const std::vector<std::pair<std::string, Value>>& orderedArgs,
+                    const SourceLoc& callLoc);
+
+  // Evaluates a *named* user function's body, trampolining through any
+  // call in tail position instead of recursing — the fix for issue #83's
+  // real gap: OpenSCAD's own tail-recursion-tests.scad expects tail-
+  // recursive functions to reach depths (2,000-50,000) no reasonable
+  // native-stack cap could ever survive, because real OpenSCAD doesn't
+  // recurse for these either (see FunctionCall::evaluate's trampoline loop
+  // in openscad/openscad's src/core/Expression.cc, confirmed by reading
+  // it directly — this mirrors that design, not a guess).
+  //
+  // "Tail position" here means: the entire value of the function body,
+  // reachable by unwrapping only the chosen branch of a ternary and the
+  // body of a let, assert or echo (matching upstream — e.g.
+  // tail-recursion-tests.scad's ftail_mixed). Once unwrapping bottoms out
+  // at a FunctionCall naming a user-defined function, that
+  // call is resolved and looped into directly: no new evaluate() stack
+  // frame, so m_callDepth is never touched by a tail hop — only
+  // kMaxTailHops bounds an unconditionally-recursive tail call (e.g.
+  // `function f() = f();`) from looping forever. Anything else — a
+  // variable bound to a function-literal value (which takes priority per
+  // FunctionCall's own evaluate() case), a builtin, or any other
+  // expression shape — isn't tail-simplifiable, so the
+  // loop stops and defers to one ordinary (real, kMaxCallDepth-guarded)
+  // evaluate() call, matching this function's pre-trampoline behavior
+  // exactly for every case that isn't a bare tail call.
+  Value evalFunctionBody(const ExprNode& body);
+
+  // Binds `params` in the current scope by replaying orderedArgs
+  // (pairs of arg-name/value in original call-site textual order; an
+  // empty name means positional) in that order — a positional arg
+  // advances an unconditional left-to-right counter that does NOT skip
+  // slots already targeted by a named arg, and a named arg binds directly
+  // by name, so whichever (named or positional) comes later in the call
+  // wins for that slot. This mirrors OpenSCAD's actual argument-binding
+  // rule (confirmed against OpenSCAD's own arg-permutations.scad test).
+  // A named arg that matches neither a declared parameter nor a
+  // $-prefixed special variable is discarded, not bound — an unmatched
+  // ordinary named arg must NOT leak into the callee's scope, where it
+  // would hide an unrelated same-named variable from the enclosing scope
+  // for the duration of the call (e.g. `x = 100;
+  // function f(a) = x; f(a=1, x=5)` must still see the outer `x = 100`,
+  // not silently pick up `x=5`). $-prefixed names are the one deliberate
+  // exception: those are genuinely dynamically-scoped special-variable
+  // overrides, valid on any call regardless of whether the callee
+  // declares a same-named parameter. Params untouched by any arg fall
+  // back to their default expression, or undef.
+  template <typename Param>
+  void bindOrderedArgs(const std::vector<Param>& params,
+                       const std::vector<std::pair<std::string, Value>>& orderedArgs) {
+      auto isDeclaredParam = [&](const std::string& name) {
+          for (const auto& p : params)
+              if (p.name == name)
+                  return true;
+          return false;
+      };
+      std::size_t posIdx = 0;
+      std::unordered_set<std::string> namedBound;
+      for (const auto& [name, value] : orderedArgs) {
+          if (name.empty()) {
+              if (posIdx < params.size())
+                  setVar(params[posIdx].name, value);
+              ++posIdx;
+          } else if (name[0] == '$') {
+              setVar(name, value);
+          } else if (isDeclaredParam(name)) {
+              setVar(name, value);
+              namedBound.insert(name);
+          }
+          // else: unmatched ordinary named arg — discarded (see comment above).
+      }
+      for (std::size_t i = 0; i < params.size(); ++i) {
+          const auto& param = params[i];
+          bool bound = (i < posIdx) || namedBound.count(param.name) != 0;
+          if (!bound) {
+              if (param.defaultVal)
+                  setVar(param.name, evaluate(*param.defaultVal));
+              else
+                  setVar(param.name, Value::undef());
+          }
+      }
+  }
 
     // Appends v's per-iteration values (see iterationValues()) onto out —
     // used by `each` in both a plain list literal and a list-comprehension

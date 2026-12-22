@@ -52,30 +52,22 @@ class CsgEvaluator {
   private:
     chisel::lang::Interpreter* m_interp = nullptr; // non-owning, set during evaluate()
 
-    // Module definitions indexed by name — populated at evaluate() entry.
-    std::unordered_map<std::string, const chisel::lang::ModuleDef*> m_moduleDefs;
-
-    using Env = std::unordered_map<std::string, chisel::lang::Value>;
     using Specials = std::vector<std::pair<std::string, chisel::lang::Value>>;
 
     // Stack frame for children() access inside module bodies: the child
     // statements from the call site (without assignments and definitions,
     // which aren't children: $children doesn't count them and children(i)
-    // can't pick them), plus the variable environment to evaluate them in —
-    // the *caller's*, with the block's own assignments applied, rather than
-    // the callee's parameter bindings.
-    //
-    // Both point at evalModuleCall's locals, which are declared before
-    // this frame is pushed and not touched again until after the matching
-    // pop — their lifetime strictly encloses the frame's time on the stack, so
-    // a pointer avoids an env-map copy on every module call (only
-    // children(), when actually invoked, pays for a copy).
-    // callerEnv is the caller's environment without those assignments (the
-    // same as env if there are none).
+    // can't pick them), plus what's needed to evaluate them there.
     struct ChildrenFrame {
         std::vector<const chisel::lang::AstNode*> children;
-        const Env* env;
-        const Env* callerEnv;
+        // The caller's scope, or the child block's own one inside it if the
+        // block has any assignments.
+        chisel::lang::ScopePtr scope;
+        // The $-variables assigned in the child block.
+        Specials specials;
+        // Where the callee's changes to the $-variables start: see
+        // Interpreter::specialsSince().
+        std::size_t mark = 0;
     };
     // Each user module call pushes its children; evalChildren pops/re-pushes for nesting.
     std::vector<ChildrenFrame> m_childrenStack;
@@ -153,8 +145,8 @@ class CsgEvaluator {
     // Enters a block: runs every assignment written directly in it, before
     // any of its other statements (see Interpreter::runAssignments for the
     // order). Call it once the block's scope is set up, and before visiting
-    // its statements with evalNode(), which skips assignments. The caller
-    // restores the environment afterwards.
+    // its statements with evalNode(), which skips assignments. Its
+    // variables go away with the scope.
     //
     // `specials` are the $-variables given as arguments to the call the block
     // belongs to. They're in effect for the whole block, even if it assigns
@@ -163,20 +155,15 @@ class CsgEvaluator {
                     const Specials& specials = {});
 
     // Evaluates the $-variables among a call's arguments, in the current
-    // environment and without binding them. Args is any container of
+    // scope and without binding them. Args is any container of
     // (name, ExprPtr) pairs.
     template <typename Args>
     Specials evalSpecials(const Args& args) const;
 
     // Stores the $fn, $fs and $fa in effect for a node into its params: the
-    // node's own arguments if given, else the current environment's.
+    // node's own arguments if given, else the current ones.
     void storeResolution(std::unordered_map<std::string, double>& params,
                          const Specials& specials) const;
-
-    // Returns the environment for a module call's child block: the current
-    // (caller's) one plus the block's own assignments, which run here.
-    // nullopt if the block has none, so its environment is the caller's.
-    std::optional<Env> childBlockEnv(const std::vector<chisel::lang::AstNodePtr>& stmts);
 
     // Returns the node's geometry, or nullptr if it has none. `instantiated`,
     // if given, tells apart the two kinds of nullptr: true for a geometry

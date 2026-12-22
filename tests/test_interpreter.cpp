@@ -1743,3 +1743,80 @@ TEST_CASE("Interp:the first abort wins over any later one", "[interp][issue109]"
     REQUIRE(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::AssertFailed);
     REQUIRE(ctx.interp.evalAbort()->message == "\"first\"");
 }
+
+// ---------------------------------------------------------------------------
+// Scope lifetime: closures share their scope, which must not leak (issue #136)
+// ---------------------------------------------------------------------------
+TEST_CASE("Interpreter:scopes with function literals are freed", "[interpreter][issue136]") {
+    for (const char* src :
+         {"f = function(n) n == 0 ? 0 : f(n - 1); a = f(3);",
+          "f = let(a = 1) function() a;", // stored outside the scope it's written in
+          "function make(x) = function() x; a = make(1); b = [make(2), [a]];",
+          "h = [for (i = [0:3]) let(g = function() i) [g, g]];",
+          "a = function() b; b = function() a;"}) {
+        INFO(src);
+        std::weak_ptr<Scope> file;
+        {
+            Interpreter interp = loadEnv(src);
+            file = interp.currentScope();
+            CHECK_FALSE(file.expired());
+        }
+        CHECK(file.expired());
+    }
+}
+
+TEST_CASE("Interpreter:a left scope is freed along with its closures", "[interpreter][issue136]") {
+    // Within one build, not just at the end of it: a function may make
+    // closures any number of times.
+    auto isFreed = [](const char* src) {
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        const auto parsed = parser.parse();
+        Interpreter interp;
+        std::weak_ptr<Scope> weak;
+        {
+            const auto guard = interp.enterScope();
+            weak = interp.currentScope();
+            interp.loadAssignments(parsed);
+        }
+        return weak.expired();
+    };
+    CHECK(isFreed("x = 1;"));
+    CHECK(isFreed("f = function(n) n == 0 ? 0 : f(n - 1);"));
+    CHECK(isFreed("f = function() g; g = f; h = function() f;"));
+}
+
+TEST_CASE("Interpreter:a long chain of closures is freed without recursion",
+          "[interpreter][issue136]") {
+    Lexer lexer("function f(n, k) = n == 0 ? 1 : f(n - 1, function() k); a = f(200000, 0);");
+    Parser parser(lexer.tokenize());
+    const auto parsed = parser.parse();
+    Interpreter interp;
+    interp.loadFunctions(parsed);
+    interp.loadAssignments(parsed);
+    CHECK(interp.getVar("a").asNumber() == 1.0);
+}
+
+TEST_CASE("Interpreter:leaving a scope restores the $-variables", "[interpreter][issue136]") {
+    Interpreter interp;
+    interp.setVar("$a", Value::fromNumber(1));
+    {
+        const auto outer = interp.enterScope();
+        interp.setVar("$a", Value::fromNumber(2));
+        interp.setVar("$a", Value::fromNumber(3));
+        {
+            const auto inner = interp.enterScope();
+            interp.setVar("$a", Value::fromNumber(4));
+            interp.setVar("$b", Value::fromNumber(5));
+            const auto changed = interp.specialsSince(outer.mark());
+            REQUIRE(changed.size() == 2);
+            CHECK(changed[0].first == "$a");
+            CHECK(changed[0].second.asNumber() == 1.0);
+            CHECK(changed[1].first == "$b");
+            CHECK(changed[1].second.isUndef());
+        }
+        CHECK(interp.getVar("$a").asNumber() == 3.0);
+        CHECK(interp.getVar("$b").isUndef());
+    }
+    CHECK(interp.getVar("$a").asNumber() == 1.0);
+}

@@ -205,10 +205,6 @@ static bool valEqRec(const Value& a, const Value& b) {
     return a.isUndef(); // both Undef, since tags already matched
 }
 
-bool valuesEqual(const Value& a, const Value& b) {
-    return valEqRec(a, b);
-}
-
 // ---------------------------------------------------------------------------
 // Arithmetic on Values, matching OpenSCAD 2021.01 except where noted: vectors
 // nest to any depth for the element-wise operations, and an operand of the
@@ -342,13 +338,14 @@ static Value negate(const Value& v) {
 // ---------------------------------------------------------------------------
 // Environment loading
 // ---------------------------------------------------------------------------
+Interpreter::Interpreter() : m_fileScope(std::make_shared<Scope>(nullptr)), m_scope(m_fileScope) {}
+
 void Interpreter::loadAssignments(const ParseResult& result) {
     std::vector<const AssignStmt*> stmts;
     stmts.reserve(result.assignments.size());
     for (const auto& stmt : result.assignments)
         stmts.push_back(&stmt);
     runAssignments(stmts);
-    m_globalEnv = m_env;
 }
 
 void Interpreter::runAssignments(const std::vector<const AssignStmt*>& stmts) {
@@ -385,23 +382,104 @@ void Interpreter::runAssignments(const std::vector<const AssignStmt*>& stmts) {
 
 void Interpreter::loadFunctions(const ParseResult& result) {
     for (const auto& def : result.functionDefs)
-        m_funcDefs[def.name] = &def;
+        defineFunction(def);
 }
 
-std::unordered_map<std::string, Value> Interpreter::beginCallScope() {
-    auto saved = m_env;
-    std::unordered_map<std::string, Value> fresh = m_globalEnv;
-    for (const auto& [k, v] : m_env)
-        if (!k.empty() && k[0] == '$') fresh[k] = v; // dynamic scoping: most recent caller's $-value wins
-    m_env = std::move(fresh);
-    return saved;
+// ---------------------------------------------------------------------------
+// Scopes
+// ---------------------------------------------------------------------------
+static bool isSpecial(const std::string& name) {
+    return !name.empty() && name[0] == '$';
 }
 
-void Interpreter::beginTailCallScope() {
-    std::unordered_map<std::string, Value> fresh = m_globalEnv;
-    for (const auto& [k, v] : m_env)
-        if (!k.empty() && k[0] == '$') fresh[k] = v;
-    m_env = std::move(fresh);
+Interpreter::ScopeGuard::ScopeGuard(Interpreter& interp, ScopePtr scope)
+    : m_interp(interp), m_previous(std::exchange(interp.m_scope, std::move(scope))),
+      m_mark(interp.m_specialsLog.size()),
+      m_previousMark(std::exchange(interp.m_specialsMark, m_mark)) {}
+
+Interpreter::ScopeGuard::~ScopeGuard() {
+    auto& log = m_interp.m_specialsLog;
+    while (log.size() > m_mark) {
+        auto& [name, previous] = log.back();
+        if (previous)
+            m_interp.m_specials[name] = std::move(*previous);
+        else
+            m_interp.m_specials.erase(name);
+        log.pop_back();
+    }
+    m_interp.m_specialsMark = m_previousMark;
+    CapturedScopes::reclaim(std::exchange(m_interp.m_scope, std::move(m_previous)));
+}
+
+void Interpreter::replaceScope(const ScopePtr& parent) {
+    CapturedScopes::reclaim(std::exchange(m_scope, std::make_shared<Scope>(parent)));
+}
+
+Scope::Defs& Interpreter::defs() {
+    if (!m_scope->defs)
+        m_scope->defs = std::make_unique<Scope::Defs>();
+    return *m_scope->defs;
+}
+
+Interpreter::Definition<ModuleDef> Interpreter::findModule(const std::string& name) const {
+    for (const ScopePtr* scope = &m_scope; *scope; scope = &(*scope)->parent) {
+        if (!(*scope)->defs)
+            continue;
+        const auto& modules = (*scope)->defs->modules;
+        if (auto it = modules.find(name); it != modules.end())
+            return {it->second, *scope};
+    }
+    return {};
+}
+
+Interpreter::Definition<FunctionDef> Interpreter::findFunction(const std::string& name) const {
+    for (const ScopePtr* scope = &m_scope; *scope; scope = &(*scope)->parent) {
+        if (!(*scope)->defs)
+            continue;
+        const auto& functions = (*scope)->defs->functions;
+        if (auto it = functions.find(name); it != functions.end())
+            return {it->second, *scope};
+    }
+    return {};
+}
+
+const Value* Interpreter::findVar(const std::string& name) const {
+    if (isSpecial(name)) {
+        const auto it = m_specials.find(name);
+        return it != m_specials.end() ? &it->second : nullptr;
+    }
+    for (const Scope* scope = m_scope.get(); scope; scope = scope->parent.get())
+        if (auto it = scope->vars.find(name); it != scope->vars.end())
+            return &it->second;
+    return nullptr;
+}
+
+void Interpreter::setSpecial(const std::string& name, Value val) {
+    auto it = m_specials.find(name);
+    // Only a scope's first change needs logging. That also keeps the log
+    // short in a long chain of tail calls, which all share one ScopeGuard.
+    const bool logged =
+        std::any_of(m_specialsLog.begin() + static_cast<std::ptrdiff_t>(m_specialsMark),
+                    m_specialsLog.end(), [&](const auto& change) { return change.first == name; });
+    if (!logged)
+        m_specialsLog.emplace_back(name, it != m_specials.end() ? std::optional<Value>(it->second)
+                                                                : std::nullopt);
+    if (it != m_specials.end())
+        it->second = std::move(val);
+    else
+        m_specials.emplace(name, std::move(val));
+}
+
+std::vector<std::pair<std::string, Value>> Interpreter::specialsSince(std::size_t mark) const {
+    std::vector<std::pair<std::string, Value>> out;
+    for (std::size_t i = mark; i < m_specialsLog.size(); ++i) {
+        const auto& [name, previous] = m_specialsLog[i];
+        const bool seen = std::any_of(out.begin(), out.end(),
+                                      [&, &n = name](const auto& s) { return s.first == n; });
+        if (!seen)
+            out.emplace_back(name, previous.value_or(Value::undef()));
+    }
+    return out;
 }
 
 void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc,
@@ -493,6 +571,9 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             continue;
         }
         if (auto* let = std::get_if<LetExpr>(body)) {
+            // Closures may still refer to the current scope, so the bindings
+            // get their own. The caller's ScopeGuard cleans up.
+            m_scope = std::make_shared<Scope>(m_scope);
             for (const auto& [name, valExpr] : let->bindings)
                 assignVar(name, *valExpr);
             body = let->body.get();
@@ -514,10 +595,12 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             // over a same-named `function` def (matches the ordinary
             // FunctionCall case in evaluate()) and isn't tail-hoppable here
             // — deferred to the terminal evaluate() call below instead.
-            auto varIt = m_env.find(call->name);
-            bool isClosureVar = varIt != m_env.end() && varIt->second.isFunction();
-            auto fit = isClosureVar ? m_funcDefs.end() : m_funcDefs.find(call->name);
-            if (fit == m_funcDefs.end()) break;
+            const Value* var = findVar(call->name);
+            if (var && var->isFunction())
+                break;
+            const auto fn = findFunction(call->name);
+            if (!fn.def)
+                break;
 
             if (hop >= kMaxTailHops) {
                 // m_callStack.back() is this same tail-hopping call — see
@@ -531,10 +614,11 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             for (const auto& arg : call->args)
                 orderedArgs.push_back({arg.name, evaluate(*arg.value)});
 
-            const FunctionDef& def = *fit->second;
-            beginTailCallScope();
-            bindOrderedArgs(def.params, orderedArgs);
-            body = def.body.get();
+            // Drops the previous hop's scope, so that a long chain of hops
+            // doesn't accumulate any.
+            replaceScope(fn.scope);
+            bindOrderedArgs(fn.def->params, orderedArgs);
+            body = fn.def->body.get();
             continue;
         }
         break;
@@ -577,8 +661,8 @@ Value Interpreter::evaluate(const ExprNode& expr) {
 
         // ---- Variable reference ----
         else if constexpr (std::is_same_v<T, VarRef>) {
-            auto it = m_env.find(node.name);
-            if (it != m_env.end()) return it->second;
+            if (const Value* var = findVar(node.name))
+                return *var;
             // Predefined constants/special vars — checked only once the
             // environment lookup misses, so a user assignment of the same
             // name (e.g. `PI = 3;`) still wins, matching OpenSCAD (these
@@ -742,12 +826,10 @@ Value Interpreter::evaluate(const ExprNode& expr) {
 
         // ---- Let expression: let(x = expr, ...) body ----
         else if constexpr (std::is_same_v<T, LetExpr>) {
-            auto savedEnv = snapshotEnv();
+            const auto scope = enterScope();
             for (const auto& [name, valExpr] : node.bindings)
                 assignVar(name, *valExpr);
-            Value result = evaluate(*node.body);
-            restoreEnv(std::move(savedEnv));
-            return result;
+            return evaluate(*node.body);
         }
 
         // ---- assert(cond, msg) body / echo(args...) body ----
@@ -793,14 +875,19 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             if (isOutermost) m_listCompBudget = kMaxListCompElements;
             ++m_listCompDepth;
 
-            auto savedEnv = snapshotEnv();
+            const ScopePtr outer = m_scope;
+            const auto scope = enterScope();
             std::vector<Value> out;
             for (const Value& v : values) {
                 if (m_listCompBudget <= 0) break;
+                // Function literals made in one iteration keep that
+                // iteration's variable. (In OpenSCAD 2021.01 they all end up
+                // with the last one, which is of no use to anyone.)
+                if (m_scope->captured)
+                    replaceScope(outer);
                 setVar(node.var, v);
                 collectListCompBody(*node.body, out);
             }
-            restoreEnv(std::move(savedEnv));
 
             --m_listCompDepth;
             return Value::fromVec(std::move(out));
@@ -808,9 +895,10 @@ Value Interpreter::evaluate(const ExprNode& expr) {
 
         // ---- Function literal: function(params) expr ----
         else if constexpr (std::is_same_v<T, FunctionLit>) {
-            auto env  = std::make_shared<ClosureEnv>();
-            env->def  = &node;
-            env->vars = m_env; // capture the defining scope by value
+            m_captured->add(m_scope);
+            auto env = std::make_shared<ClosureEnv>();
+            env->def = &node;
+            env->scope = m_scope;
             return Value::fromClosure(std::move(env));
         }
 
@@ -832,13 +920,12 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             // OpenSCAD: once `f = function(x) x*2;` exists, `f(3)` calls
             // that closure even if a builtin or `function f(...)` also
             // exists under that name.
-            auto varIt = m_env.find(node.name);
-            if (varIt != m_env.end() && varIt->second.isFunction())
-                return callClosure(varIt->second, orderedArgs, node.loc);
+            const Value* var = findVar(node.name);
+            if (var && var->isFunction())
+                return callClosure(*var, orderedArgs, node.loc);
 
             // Try user-defined function first
-            auto fit = m_funcDefs.find(node.name);
-            if (fit != m_funcDefs.end()) {
+            if (const auto fn = findFunction(node.name); fn.def) {
                 if (m_callDepth >= kMaxCallDepth) {
                     // Nothing's been pushed for this (refused) call yet, so
                     // the whole current stack is "outer" frames.
@@ -846,17 +933,14 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                     return Value::undef();
                 }
 
-                const FunctionDef& def = *fit->second;
-                auto savedEnv = beginCallScope();
-
-                bindOrderedArgs(def.params, orderedArgs);
+                const auto scope = enterCallScope(fn.scope);
+                bindOrderedArgs(fn.def->params, orderedArgs);
 
                 ++m_callDepth;
                 m_callStack.push_back({node.name, node.loc});
-                Value result = evalFunctionBody(*def.body);
+                Value result = evalFunctionBody(*fn.def->body);
                 m_callStack.pop_back();
                 --m_callDepth;
-                restoreEnv(std::move(savedEnv));
                 return result;
             }
 
@@ -1007,19 +1091,22 @@ void Interpreter::collectListCompBody(const ListCompBody& body, std::vector<Valu
 // getVar / setVar
 // ---------------------------------------------------------------------------
 Value Interpreter::getVar(const std::string& name) const {
-    auto it = m_env.find(name);
-    return it != m_env.end() ? it->second : Value::undef();
+    const Value* var = findVar(name);
+    return var ? *var : Value::undef();
 }
 
 void Interpreter::setVar(const std::string& name, Value val) {
-    m_env[name] = std::move(val);
+    if (isSpecial(name))
+        setSpecial(name, std::move(val));
+    else
+        m_scope->vars[name] = std::move(val);
 }
 
 void Interpreter::assignVar(const std::string& name, const ExprNode& valueExpr) {
     Value v = evaluate(valueExpr);
     if (v.isFunction() && v.closure && std::holds_alternative<FunctionLit>(valueExpr))
-        v.closure->selfName = name; // let `name(...)` recurse from within its own body (see callClosure)
-    m_env[name] = std::move(v);
+        v.closure->name = name;
+    setVar(name, std::move(v));
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,30 +1116,21 @@ Value Interpreter::callClosure(Value fnVal,
                                 const std::vector<std::pair<std::string, Value>>& orderedArgs,
                                 const SourceLoc& callLoc) {
     if (!fnVal.closure || !fnVal.closure->def) return Value::undef();
-    std::string selfName =
-        fnVal.closure->selfName.empty() ? "function" : fnVal.closure->selfName;
+    const std::string name = fnVal.closure->name.empty() ? "function" : fnVal.closure->name;
     if (m_callDepth >= kMaxCallDepth) {
-        abortRecursion(selfName, callLoc);
+        abortRecursion(name, callLoc);
         return Value::undef();
     }
     const FunctionLit& def = *fnVal.closure->def;
 
-    auto savedEnv = snapshotEnv();
-    m_env = fnVal.closure->vars; // lexical scope: where the literal was written, not where it's called
-    // Rebind the closure's own name (if any) fresh for this call only — never
-    // stored back into fnVal.closure->vars itself, which would recreate the
-    // shared_ptr<ClosureEnv> cycle assignVar's comment warns about.
-    if (!fnVal.closure->selfName.empty())
-        m_env[fnVal.closure->selfName] = fnVal;
-
+    const auto scope = enterCallScope(fnVal.closure->scope);
     bindOrderedArgs(def.params, orderedArgs);
 
     ++m_callDepth;
-    m_callStack.push_back({selfName, callLoc});
+    m_callStack.push_back({name, callLoc});
     Value result = evaluate(*def.body);
     m_callStack.pop_back();
     --m_callDepth;
-    restoreEnv(std::move(savedEnv));
     return result;
 }
 

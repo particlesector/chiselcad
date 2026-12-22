@@ -78,6 +78,7 @@ set(CHISELCAD_CORE_SOURCES
     src/lang/Lexer.cpp
     src/lang/Parser.cpp
     src/lang/Interpreter.cpp
+    src/lang/Scope.cpp
     src/lang/SourceLoader.cpp
 
     # CSG / meshing

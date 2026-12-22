@@ -399,19 +399,29 @@ each node's resolved params and transform into a string
 (`src/csg/MeshEvaluator.cpp`'s key-building helpers) rather than a
 precomputed bottom-up hash.
 
-**Known scoping limitation:** the `Interpreter`'s variable environment is a
-single flat map, not a real lexical scope stack. Every block-producing
-`evalXxx()` (boolean/transform/if/for/extrusion/offset/projection/color)
-now snapshots it before evaluating its children and restores it after,
-so a local assignment inside a block doesn't leak past it. Within the block,
+**Scopes:** `Scope` (`src/lang/Scope.h`) holds the variables and definitions
+of a file, block or call, and links to the scope it's written in. Names are
+looked up along those links, so a function or module sees what surrounds its
+definition, never its caller's variables. `Interpreter::enterScope()` and
+`enterCallScope()` return a guard that ends the scope again. Within a block,
 `CsgEvaluator::enterBlock()` runs all of its assignments before any other
 statement, using the same rule as file scope (`Interpreter::runAssignments()`):
 a repeated name keeps its first position but takes its last value. The
 assignments in a block passed to a user module run once per call, before the
-module's body, and aren't counted as children. What snapshot/restore doesn't
-fix: unbound function/module parameters can still resolve to a same-named
-caller variable instead of `undef`, since it's still one flat map rather
-than a real scope chain (tracked in GitHub Issues).
+module's body, and aren't counted as children.
+
+`$` variables are dynamically scoped: a callee, and a module's `children()`,
+see those set by whoever is currently calling them. The `Interpreter` keeps one
+set of current values and a log of changes, which the scope guard undoes.
+
+A function literal shares its scope instead of copying it, so it sees variables
+assigned after it. When it's also stored in that scope, the two form a
+`shared_ptr` cycle. `CapturedScopes` breaks simple cycles as soon as the scope
+ends, and any others when the `Interpreter` is destroyed.
+
+Known differences from OpenSCAD 2021.01: a parameter's default value can see
+the other parameters, and function literals made in a list comprehension keep
+their own iteration's variable instead of sharing the last one.
 
 ---
 
