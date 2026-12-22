@@ -1065,10 +1065,10 @@ TEST_CASE("CsgEval:module-local variable assignment does not leak past the modul
           "[csg][bugfix]") {
     auto s = evaluate("module box() { d = 42; cube(d); }"
                       "box();"
-                      "sphere(r=d);" // 'd' is undef here -> coerces to 0
+                      "sphere(r=d);" // 'd' is undef here -> no radius given
     );
     REQUIRE(s.roots.size() == 2);
-    REQUIRE(asLeaf(s.roots[1]).params.at("r") == Approx(0.0));
+    REQUIRE(asLeaf(s.roots[1]).params.count("r") == 0);
 }
 
 TEST_CASE("CsgEval:module-local assignment can re-derive from an earlier module parameter",
@@ -1082,10 +1082,10 @@ TEST_CASE("CsgEval:module-local assignment can re-derive from an earlier module 
 TEST_CASE("CsgEval:local assignment inside a transform block does not leak to sibling statements",
           "[csg][bugfix]") {
     auto s = evaluate("translate([1,0,0]) { x = 5; cube(x); }"
-                      "sphere(r=x);" // 'x' undef outside the block -> 0
+                      "sphere(r=x);" // 'x' undef outside the block -> no radius given
     );
     REQUIRE(s.roots.size() == 2);
-    REQUIRE(asLeaf(s.roots[1]).params.at("r") == Approx(0.0));
+    REQUIRE(asLeaf(s.roots[1]).params.count("r") == 0);
 }
 
 TEST_CASE("CsgEval:local assignment inside an if-block is scoped to that block", "[csg][bugfix]") {
@@ -1093,7 +1093,7 @@ TEST_CASE("CsgEval:local assignment inside an if-block is scoped to that block",
                       "sphere(r=y);");
     REQUIRE(s.roots.size() == 2);
     REQUIRE(asLeaf(s.roots[0]).params.at("x") == Approx(7.0));
-    REQUIRE(asLeaf(s.roots[1]).params.at("r") == Approx(0.0));
+    REQUIRE(asLeaf(s.roots[1]).params.count("r") == 0);
 }
 
 TEST_CASE("CsgEval:local assignment inside a for-body does not leak past the loop",
@@ -1155,8 +1155,8 @@ TEST_CASE("CsgEval:unbound module parameter is undef, not the caller's/global sa
                       "module ball(r) { sphere(r=r); }"
                       "ball();");
     REQUIRE(s.roots.size() == 1);
-    // undef coerces to 0, not the enclosing global r = 42.
-    REQUIRE(asLeaf(s.roots[0]).params.at("r") == Approx(0.0));
+    // undef counts as not given, rather than being the enclosing global r = 42.
+    REQUIRE(asLeaf(s.roots[0]).params.count("r") == 0);
 }
 
 TEST_CASE("CsgEval:parent_module(1) returns the immediate caller's module name", "[csg][v35][bugfix]") {
@@ -2830,4 +2830,65 @@ TEST_CASE("CsgEval:intersection and children() with nothing to instantiate",
     CHECK(rootCount("", " if (false) cube(1);") == 0);
     CHECK(rootCount("[0]", ";") == 0);
     CHECK(rootCount("[5, 6]", " cube(1);") == 0);
+}
+
+// ---------------------------------------------------------------------------
+// center / size arguments of cube(), square() and cylinder() (issue #122) —
+// expected results checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:center is evaluated like any other argument", "[csg][issue122]") {
+    for (const char* src :
+         {"c = true; cube(2, center=c);", "c = true; cube(2, c);", "c = true; cube([1, 2, 3], c);",
+          "cube(2, center=!false);", "c = true; cube(center=c, 2);", "c = true; square(2, center=c);",
+          "c = true; square([1, 2], c);", "c = true; cylinder(8, r=5, center=c);",
+          "c = true; cylinder(8, 5, 3, c);",
+          "module b(center=false) { cube(2, center=center); } b(center=true);"}) {
+        INFO(src);
+        REQUIRE(asLeaf(evaluate(src).roots[0]).center);
+    }
+}
+
+TEST_CASE("CsgEval:only true in center's own position centers", "[csg][issue122]") {
+    for (const char* src :
+         {"cube(2);", "cube(2, center=1);", "cube(2, center=\"a\");", "cube(2, center=undef);",
+          "cube(true);", "cube(2, false, true);", "cube(2, true, center=false);", "square(true, 2);",
+          "cylinder(8, 5, true);", "cylinder(8, true, 3);", "cylinder(8, 5, 3, false, true);"}) {
+        INFO(src);
+        REQUIRE_FALSE(asLeaf(evaluate(src).roots[0]).center);
+    }
+}
+
+TEST_CASE("CsgEval:a non-number still takes up its positional slot", "[csg][issue122]") {
+    for (const char* src : {"cylinder(6, [1, 2], 3);", "cylinder(6, true, 3);"}) {
+        INFO(src);
+        auto leaf = asLeaf(evaluate(src).roots[0]);
+        REQUIRE(leaf.params.at("h") == Approx(6.0));
+        REQUIRE(leaf.params.count("r1") == 0);
+        REQUIRE(leaf.params.at("r2") == Approx(3.0));
+    }
+}
+
+TEST_CASE("CsgEval:size takes a number or a vector of the right length", "[csg][issue122]") {
+    auto cube = [](const std::string& size) {
+        auto p = asLeaf(evaluate("v = [1, 2, 3]; cube(" + size + ");").roots[0]).params;
+        return std::vector<double>{p.at("x"), p.at("y"), p.at("z")};
+    };
+    using V = std::vector<double>;
+    CHECK(cube("2") == V{2, 2, 2});
+    CHECK(cube("v") == V{1, 2, 3});
+    CHECK(cube("[for (i = v) i * 2]") == V{2, 4, 6});
+    CHECK(cube("v[1]") == V{2, 2, 2});
+    // Anything else is ignored as a whole.
+    CHECK(cube("[5, 6]") == V{1, 1, 1});
+    CHECK(cube("[5, undef, 6]") == V{1, 1, 1});
+    CHECK(cube("undef") == V{1, 1, 1});
+
+    auto square = asLeaf(evaluate("v = [4, 5]; square(v);").roots[0]).params;
+    CHECK(square.at("sx") == Approx(4.0));
+    CHECK(square.at("sy") == Approx(5.0));
+}
+
+TEST_CASE("CsgEval:an undef radius falls back to the default", "[csg][issue122]") {
+    CHECK(asLeaf(evaluate("sphere(undef);").roots[0]).params.count("r") == 0);
+    CHECK(asLeaf(evaluate("circle(r=2, d=undef);").roots[0]).params.at("r") == Approx(2.0));
 }

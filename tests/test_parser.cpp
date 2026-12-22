@@ -5,6 +5,9 @@
 #include "lang/AST.h"
 #include "lang/Interpreter.h"
 
+#include <set>
+#include <string>
+
 using namespace chisel::lang;
 using Catch::Approx;
 
@@ -82,31 +85,39 @@ TEST_CASE("Parser:cube with vector size", "[parser]") {
     REQUIRE(r.roots.size() == 1);
     auto& p = asPrim(r.roots[0]);
     REQUIRE(p.kind == PrimitiveNode::Kind::Cube);
-    REQUIRE(paramVal(p, "x") == Approx(10.0));
-    REQUIRE(paramVal(p, "y") == Approx(20.0));
-    REQUIRE(paramVal(p, "z") == Approx(30.0));
-    REQUIRE(p.center == false);
+    REQUIRE(p.params.size() == 1);
+    Interpreter interp;
+    const Value size = interp.evaluate(*p.params.at("size"));
+    REQUIRE(size.isVector());
+    REQUIRE(size.asVec().size() == 3);
+    REQUIRE(size.asVec()[2].asNumber() == Approx(30.0));
 }
 
-TEST_CASE("Parser:cube centered", "[parser]") {
-    auto r = parse("cube([10, 10, 10], center = true);");
-    REQUIRE(asPrim(r.roots[0]).center == true);
+// Positional arguments are stored under the declared parameter's name, by
+// position alone (issue #122).
+TEST_CASE("Parser:primitive positional args map to declared names", "[parser][issue122]") {
+    auto keys = [](const char* src) {
+        std::set<std::string> out;
+        auto r = parse(src);
+        for (const auto& param : asPrim(r.roots[0]).params)
+            out.insert(param.first);
+        return out;
+    };
+    using Keys = std::set<std::string>;
+    CHECK(keys("cube([1, 2, 3], c);") == Keys{"size", "center"});
+    CHECK(keys("cube(true);") == Keys{"size"});
+    CHECK(keys("square(2, true);") == Keys{"size", "center"});
+    CHECK(keys("cylinder(6, [1, 2], true, c);") == Keys{"h", "r1", "r2", "center"});
+    CHECK(keys("sphere(3, true);") == Keys{"r"});
+    CHECK(keys("circle($fn = 5, 3);") == Keys{"$fn", "r"});
+    CHECK(keys("polygon([[0, 0], [1, 0], [0, 1]], $fn = 3);") == Keys{"points", "$fn"});
 }
 
-TEST_CASE("Parser:cube centered via positional bool", "[parser]") {
-    // cube(size, center) — OpenSCAD's positional form (issue #88's
-    // ifelse-tests.scad corpus mismatch used this exact shape). A bare
-    // `true`/`false` positional arg used to fall into the generic
-    // `_posN` bucket, which no CsgEvaluator case reads, so the cube came
-    // out uncentered.
-    auto r1 = parse("cube(2, true);");
-    REQUIRE(asPrim(r1.roots[0]).center == true);
-
-    auto r2 = parse("cube(2, false);");
-    REQUIRE(asPrim(r2.roots[0]).center == false);
-
-    auto r3 = parse("square(2, true);");
-    REQUIRE(asPrim(r3.roots[0]).center == true);
+TEST_CASE("Parser:an argument given twice takes the later value", "[parser][issue122]") {
+    auto a = parse("cylinder(h = 8, 5);");
+    REQUIRE(paramVal(asPrim(a.roots[0]), "h") == Approx(5.0));
+    auto b = parse("cylinder(5, h = 8);");
+    REQUIRE(paramVal(asPrim(b.roots[0]), "h") == Approx(8.0));
 }
 
 TEST_CASE("Parser:sphere with r", "[parser]") {
@@ -141,7 +152,7 @@ TEST_CASE("Parser:cylinder r1 r2 cone", "[parser]") {
 
 TEST_CASE("Parser:cylinder centered", "[parser]") {
     auto r = parse("cylinder(h = 10, r = 5, center = true);");
-    REQUIRE(asPrim(r.roots[0]).center == true);
+    REQUIRE(asPrim(r.roots[0]).params.count("center") == 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -892,9 +903,7 @@ TEST_CASE("Parser:square positional vector", "[parser]") {
     REQUIRE(r.roots.size() == 1);
     const auto& p = asPrim(r.roots[0]);
     REQUIRE(p.kind == PrimitiveNode::Kind::Square2D);
-    // Positional [10,5] → x=10, y=5
-    REQUIRE(paramVal(p, "x") == Approx(10.0));
-    REQUIRE(paramVal(p, "y") == Approx(5.0));
+    REQUIRE(p.params.count("size") == 1);
 }
 
 TEST_CASE("Parser:square named size scalar", "[parser]") {
@@ -917,15 +926,15 @@ TEST_CASE("Parser:circle positional radius", "[parser]") {
     auto r = parse("circle(3);");
     const auto& p = asPrim(r.roots[0]);
     REQUIRE(p.kind == PrimitiveNode::Kind::Circle2D);
-    REQUIRE(paramVal(p, "_pos0") == Approx(3.0));
+    REQUIRE(paramVal(p, "r") == Approx(3.0));
 }
 
 TEST_CASE("Parser:multiple positional args indexed distinctly", "[parser]") {
     auto r = parse("cylinder(10, 5);");
     const auto& p = asPrim(r.roots[0]);
     REQUIRE(p.kind == PrimitiveNode::Kind::Cylinder);
-    REQUIRE(paramVal(p, "_pos0") == Approx(10.0));
-    REQUIRE(paramVal(p, "_pos1") == Approx(5.0));
+    REQUIRE(paramVal(p, "h") == Approx(10.0));
+    REQUIRE(paramVal(p, "r1") == Approx(5.0));
 }
 
 TEST_CASE("Parser:polygon with points", "[parser]") {
@@ -1279,7 +1288,7 @@ TEST_CASE("Parser:builtin primitive name usable as a top-level variable", "[pars
     Interpreter interp;
     interp.loadAssignments(r);
     REQUIRE(interp.getVar("cube").asNumber() == Approx(5.0));
-    REQUIRE(interp.evalNumber(*p.params.at("_pos0")) == Approx(5.0));
+    REQUIRE(interp.evalNumber(*p.params.at("r")) == Approx(5.0));
 }
 
 TEST_CASE("Parser:builtin transform name usable as a variable, still callable as a transform", "[parser]") {

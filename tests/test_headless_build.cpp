@@ -377,3 +377,11 @@ TEST_CASE("runBuild: a cylinder with a negative radius is empty", "[headless][is
 
     CHECK(result.triCount == 0);
 }
+
+TEST_CASE("runBuild: center from a variable places the shape", "[headless][issue122]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("headless/center_from_variable.scad"), {}, {}, cache);
+
+    REQUIRE(result.ok());
+    CHECK(result.volume == Approx(24.0 + 150.0).epsilon(1e-5));
+}

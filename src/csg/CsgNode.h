@@ -46,8 +46,8 @@ struct CsgLeaf {
 
     Kind kind = Kind::Cube;
     // Named params carried forward from the parser ("r", "h", "r1", "r2",
-    // "$fn", "$fs", "$fa", "x"/"y"/"z" for cube size, "_pos0" for sphere(5),
-    // "sx"/"sy" for square, etc.)
+    // "$fn", "$fs", "$fa", "x"/"y"/"z" for cube size, "sx"/"sy" for square,
+    // etc.)
     std::unordered_map<std::string, double> params;
     bool center = false;
     glm::mat4 transform{1.0f}; // accumulated model-to-world matrix
