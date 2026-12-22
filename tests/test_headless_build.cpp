@@ -347,3 +347,11 @@ TEST_CASE("buildResultToJson surfaces diagnostics for a failed build", "[headles
     CHECK(firstDiag.contains("message"));
     CHECK(firstDiag.contains("line"));
 }
+
+TEST_CASE("runBuild: echo/assert children reach the mesh", "[headless][issue113]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("headless/echo_assert_children.scad"), {}, {}, cache);
+
+    REQUIRE(result.ok());
+    CHECK(result.volume == Approx(2.0 * 3.0 * 4.0).margin(1e-6));
+}

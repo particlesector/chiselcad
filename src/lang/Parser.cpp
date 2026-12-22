@@ -1454,7 +1454,7 @@ AstNodePtr Parser::parseModuleCall() {
     }
     expect(TokenKind::RParen, "expected ')' after module arguments");
 
-    // Optional children body (not yet used by the evaluator)
+    // Optional children body
     if (check(TokenKind::LBrace) || (!check(TokenKind::Semicolon) && !atEnd() && peek().kind != TokenKind::RBrace)) {
         node.children = parseBody();
     } else {

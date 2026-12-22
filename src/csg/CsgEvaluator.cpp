@@ -12,6 +12,7 @@
 #include "util/PathUtf8.h"
 #include "util/ResourcePaths.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -166,6 +167,10 @@ void CsgEvaluator::checkEvalAbort() {
     if (m_scene) m_scene->evalDiags.push_back(std::move(d));
 }
 
+static bool isEchoOrAssert(const ModuleCallNode& call) {
+    return call.name == "echo" || call.name == "assert";
+}
+
 // ---------------------------------------------------------------------------
 // Node dispatch
 // ---------------------------------------------------------------------------
@@ -202,7 +207,8 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
             else if constexpr (std::is_same_v<T, ForNode>)
                 return evalFor(n, xform, color);
             else if constexpr (std::is_same_v<T, ModuleCallNode>)
-                return evalModuleCall(n, xform, color);
+                return isEchoOrAssert(n) ? evalEchoOrAssert(n, xform, color)
+                                         : evalModuleCall(n, xform, color);
             else if constexpr (std::is_same_v<T, ExtrusionNode>)
                 return evalExtrusion(n, xform, color);
             else if constexpr (std::is_same_v<T, LetNode>)
@@ -441,9 +447,10 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     return makeLeaf(std::move(leaf));
 }
 
-// A child statement that isn't actually a geometry statement at all —
-// echo()/assert(), a local `x = expr;` assignment, or a local module/
-// function definition — always evaluates to nullptr, same as a genuine
+// A child statement that isn't actually a geometry statement at all — an
+// echo()/assert() with no geometry statement of its own inside, a local
+// `x = expr;` assignment, or a local module/function definition — always
+// evaluates to nullptr, same as a genuine
 // empty-geometry result (e.g. a bare `render();`/`minkowski();` with no
 // body). intersection() (see evalBoolean below) needs to tell these apart:
 // "intersected with nothing" must make the whole intersection empty, but a
@@ -451,12 +458,20 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
 // own corpus test: "Non-geometry (echo) statement as first child should be
 // ignored") must simply be skipped, not treated as an empty operand.
 static bool isNonGeometricStatement(const AstNode& node) {
+    // '*': skipped as if it weren't written at all, so `echo("x") *cube(1);`
+    // contains no geometry statement either.
+    if (astModifiers(node) & ModDisable)
+        return true;
     if (std::holds_alternative<AssignStmt>(node) ||
         std::holds_alternative<LocalModuleDefStmt>(node) ||
         std::holds_alternative<LocalFunctionDefStmt>(node))
         return true;
     if (const auto* call = std::get_if<ModuleCallNode>(&node))
-        return call->name == "echo" || call->name == "assert";
+        // `echo("x") cube(1);` is geometry; `echo("x");`, `echo("x") {}` and
+        // `echo("x") echo("y");` aren't (checked against OpenSCAD 2021.01).
+        return isEchoOrAssert(*call) &&
+               std::all_of(call->children.begin(), call->children.end(),
+                           [](const AstNodePtr& c) { return isNonGeometricStatement(*c); });
     return false;
 }
 
@@ -513,7 +528,7 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
             bnode.children.push_back(std::move(c));
         } else if (bnode.op == CsgBoolean::Op::Intersection &&
                    !isNonGeometricStatement(*child) &&
-                   !(astModifiers(*child) & (ModDisable | ModBackground))) {
+                   !(astModifiers(*child) & ModBackground)) {
             // A '*'-disabled or '%'-backgrounded child also evaluates to
             // nullptr here, same as genuinely empty geometry, but for an
             // unrelated reason: it was deliberately excluded from the main
@@ -728,12 +743,18 @@ glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
 CsgNodePtr CsgEvaluator::evalIf(const IfNode& node, const glm::mat4& xform,
                                 const ColorAttr& color) {
     const bool cond = bool(m_interp->evaluate(*node.condition));
-    const auto& branch = cond ? node.thenChildren : node.elseChildren;
+    return evalChildGroup(cond ? node.thenChildren : node.elseChildren, xform, color);
+}
 
+// ---------------------------------------------------------------------------
+// Child group — a block's children as one implicit union, in their own scope
+// ---------------------------------------------------------------------------
+CsgNodePtr CsgEvaluator::evalChildGroup(const std::vector<AstNodePtr>& nodes,
+                                        const glm::mat4& xform, const ColorAttr& color) {
     std::vector<CsgNodePtr> children;
-    children.reserve(branch.size());
+    children.reserve(nodes.size());
     auto savedEnv = m_interp->snapshotEnv();
-    for (const auto& child : branch) {
+    for (const auto& child : nodes) {
         if (auto c = evalNode(*child, xform, color))
             children.push_back(std::move(c));
     }
@@ -840,36 +861,40 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
 }
 
 // ---------------------------------------------------------------------------
+// echo(...) / assert(cond [, msg]) statements, with optional children
+//
+// The children run after the echo/assert itself, as a plain group:
+// `assert(x > 0) cube(x);` renders the cube, or nothing on failure.
+//
+// Separate from evalModuleCall() to keep that function's much larger stack
+// frame out of the way: a recursive module may put several guards on every
+// level, and kMaxModuleDepth only counts the module calls.
+// ---------------------------------------------------------------------------
+CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm::mat4& xform,
+                                          const ColorAttr& color) {
+    CtxScope ctxScope(m_ctxStack, call);
+    if (call.name == "echo")
+        m_interp->runEcho(call.args);
+    else
+        m_interp->runAssert(call.args, call.loc);
+    // Checked here, rather than left to evalNode(), so that this call is
+    // still on m_ctxStack and gets its own TRACE line.
+    checkEvalAbort();
+    return m_aborted ? nullptr : evalChildGroup(call.children, xform, color);
+}
+
+// ---------------------------------------------------------------------------
 // Module call — bind args, evaluate body, restore environment
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::mat4& xform,
                                         const ColorAttr& color) {
-    // Pushed for every call this function handles (children(), echo, every
-    // other builtin, every user module) and popped on any return path via
-    // RAII — see m_ctxStack's own comment.
-    m_ctxStack.push_back({call.name, call.loc});
-    struct CtxPopper {
-        std::vector<CallCtxFrame>& stack;
-        ~CtxPopper() { stack.pop_back(); }
-    } ctxPopper{m_ctxStack};
+    // Covers every call this function handles (children(), every other
+    // builtin, every user module).
+    CtxScope ctxScope(m_ctxStack, call);
 
     // ---- Built-in: children() ----
     if (call.name == "children")
         return evalChildren(call, xform, color);
-
-    // ---- Built-in: echo(...) / assert(cond [, msg]) ----
-    // checkEvalAbort() is called here, rather than left to evalNode(), so
-    // that this call is still on m_ctxStack and gets its own TRACE line.
-    if (call.name == "echo") {
-        m_interp->runEcho(call.args);
-        checkEvalAbort();
-        return nullptr;
-    }
-    if (call.name == "assert") {
-        m_interp->runAssert(call.args, call.loc);
-        checkEvalAbort();
-        return nullptr;
-    }
 
     // ---- Built-in: import(file) ----
     if (call.name == "import")

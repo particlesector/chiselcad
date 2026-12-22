@@ -74,9 +74,9 @@ class CsgEvaluator {
     std::vector<ChildrenFrame> m_childrenStack;
 
     // One entry of the module/builtin-call chain currently active — pushed
-    // at the top of evalModuleCall() for *every* call (children(), echo,
-    // assert, every other builtin, and every user module), popped when it
-    // returns. Lets checkEvalAbort() name the enclosing construct(s)
+    // at the top of evalEchoOrAssert()/evalModuleCall() for *every* call
+    // (children(), echo, assert, every other builtin, and every user
+    // module), popped when it returns. Lets checkEvalAbort() name the enclosing construct(s)
     // (e.g. "echo", or a user module several calls deep) in a recursion
     // abort's TRACE lines the same way Interpreter::m_callStack names the
     // enclosing function call(s) — see that member's own comment.
@@ -85,6 +85,18 @@ class CsgEvaluator {
         chisel::lang::SourceLoc loc;
     };
     std::vector<CallCtxFrame> m_ctxStack;
+
+    // Keeps one call on m_ctxStack for the lifetime of the scope.
+    struct CtxScope {
+        std::vector<CallCtxFrame>& stack;
+        CtxScope(std::vector<CallCtxFrame>& s, const chisel::lang::ModuleCallNode& call)
+            : stack(s) {
+            stack.push_back({call.name, call.loc});
+        }
+        ~CtxScope() { stack.pop_back(); }
+        CtxScope(const CtxScope&) = delete;
+        CtxScope& operator=(const CtxScope&) = delete;
+    };
 
     // Non-owning pointer to the scene being built — valid during evaluate().
     CsgScene* m_scene = nullptr;
@@ -141,8 +153,15 @@ class CsgEvaluator {
                              const ColorAttr& color);
     CsgNodePtr evalIf(const chisel::lang::IfNode& n, const glm::mat4& xform,
                       const ColorAttr& color);
+    // Evaluates nodes in a child scope and unions whatever geometry they
+    // produce (nullptr if none) — used for if/else branches and for the
+    // children of echo()/assert().
+    CsgNodePtr evalChildGroup(const std::vector<chisel::lang::AstNodePtr>& nodes,
+                              const glm::mat4& xform, const ColorAttr& color);
     CsgNodePtr evalFor(const chisel::lang::ForNode& n, const glm::mat4& xform,
                        const ColorAttr& color);
+    CsgNodePtr evalEchoOrAssert(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
+                                const ColorAttr& color);
     CsgNodePtr evalModuleCall(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
                               const ColorAttr& color);
     CsgNodePtr evalChildren(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
