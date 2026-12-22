@@ -23,6 +23,8 @@ struct TernaryExpr;
 struct IndexExpr;
 struct MemberExpr;
 struct LetExpr;
+struct AssertExpr;
+struct EchoExpr;
 struct FunctionCall;
 struct CallExpr;
 struct RangeLit;
@@ -31,7 +33,8 @@ struct FunctionLit;
 
 using ExprNode = std::variant<NumberLit, BoolLit, UndefLit, StringLit, VectorLit, VarRef,
                                BinaryExpr, UnaryExpr, TernaryExpr, IndexExpr, MemberExpr,
-                               LetExpr, FunctionCall, CallExpr, RangeLit, ListCompExpr, FunctionLit>;
+                               LetExpr, AssertExpr, EchoExpr, FunctionCall, CallExpr, RangeLit,
+                               ListCompExpr, FunctionLit>;
 using ExprPtr  = std::unique_ptr<ExprNode>;
 
 template<typename T>
@@ -137,6 +140,24 @@ struct LetExpr {
 struct FunctionArg {
     std::string name;  // empty = positional
     ExprPtr     value;
+};
+
+// assert(condition [, message]) [body] — OpenSCAD 2019.05+. Evaluates to
+// `body` when the condition holds; otherwise aborts the whole script (see
+// Interpreter::EvalAbort). `body` extends as far right as it can, like let()'s.
+// It's nullptr when omitted (`x = assert(c);`), and the result is then undef.
+struct AssertExpr {
+    std::vector<FunctionArg> args;
+    ExprPtr                  body;
+    SourceLoc                loc;
+};
+
+// echo(args...) [body] — logs its arguments, then evaluates to `body`. Same
+// grammar as AssertExpr, including the optional body.
+struct EchoExpr {
+    std::vector<FunctionArg> args;
+    ExprPtr                  body;
+    SourceLoc                loc;
 };
 
 struct FunctionCall {

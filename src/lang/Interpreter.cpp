@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <string_view>
 
 static constexpr double kPi      = 3.14159265358979323846;
 static constexpr double kDeg2Rad = kPi / 180.0;
@@ -111,10 +112,8 @@ std::string utf8CharAt(const std::string& s, std::size_t codepointIdx) {
 // top-level string (str()'s caller special-cases that: a bare string arg is
 // appended verbatim/unquoted, but a string nested inside a vector — handled
 // here — is quoted, matching OpenSCAD: str("hi") == "hi" but
-// str([1,"hi"]) == "[1, \"hi\"]"). Also backs echo()/assert() message
-// formatting via CsgEvaluator::formatValue, which mirrors this same shape at
-// the CSG-evaluator layer (duplicated rather than shared because Interpreter
-// has no dependency on CsgEvaluator).
+// str([1,"hi"]) == "[1, \"hi\"]"). formatEchoValue() below is the echo()/
+// assert() counterpart.
 static std::string formatValueRec(const Value& v) {
     if (v.isNumber()) {
         double n = v.asNumber();
@@ -154,6 +153,33 @@ static std::string formatValueRec(const Value& v) {
         return s + ")";
     }
     return "undef";
+}
+
+// Same shape as formatValueRec(), except that integral numbers of 1e15 and
+// beyond print in %g form (1e+15), as real OpenSCAD's echo() does.
+std::string formatEchoValue(const Value& v) {
+    if (v.isNumber()) {
+        const double n = v.asNumber();
+        if (std::isfinite(n) && std::abs(n) >= 1e15) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%g", n);
+            return buf;
+        }
+        return formatValueRec(v);
+    }
+    if (v.isVector()) {
+        std::string s = "[";
+        for (std::size_t i = 0; i < v.asVec().size(); ++i) {
+            if (i > 0) s += ", ";
+            s += formatEchoValue(v.asVec()[i]);
+        }
+        return s + "]";
+    }
+    if (v.isRange())
+        return "[" + formatEchoValue(Value::fromNumber(v.rangeStart)) + " : " +
+               formatEchoValue(Value::fromNumber(v.rangeStep)) + " : " +
+               formatEchoValue(Value::fromNumber(v.rangeEnd)) + "]";
+    return formatValueRec(v);
 }
 
 // Structural equality used by the `==`/`!=` fallback for non-numeric,
@@ -236,10 +262,82 @@ void Interpreter::beginTailCallScope() {
     m_env = std::move(fresh);
 }
 
+void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc,
+                                 bool skipInnermost) {
+    if (m_abort) return;
+    EvalAbort abort;
+    abort.kind         = EvalAbort::Kind::Recursion;
+    abort.loc          = loc;
+    abort.functionName = fnName;
+    abort.stack.assign(m_callStack.rbegin() + (skipInnermost ? 1 : 0), m_callStack.rend());
+    m_abort = std::move(abort);
+}
+
+// ---------------------------------------------------------------------------
+// echo() / assert() — shared by the statement and expression forms
+// ---------------------------------------------------------------------------
+template <typename Arg>
+void Interpreter::runEcho(const std::vector<Arg>& args) {
+    std::string msg   = "ECHO:";
+    bool        first = true;
+    for (const auto& arg : args) {
+        Value v = evaluate(*arg.value);
+        // An abort mid-argument suppresses this echo entirely (matches real
+        // OpenSCAD: `echo(crash())` never prints anything, since evaluating
+        // the argument never completes).
+        if (m_abort) return;
+        msg += first ? " " : ", ";
+        first = false;
+        if (!arg.name.empty()) msg += arg.name + " = ";
+        msg += formatEchoValue(v);
+    }
+    // Also reached with no arguments at all, possibly after an earlier abort.
+    if (!m_abort) m_echoMessages.push_back(std::move(msg));
+}
+
+template <typename Arg>
+bool Interpreter::runAssert(const std::vector<Arg>& args, const SourceLoc& loc) {
+    Value                condition;
+    std::optional<Value> message;
+    std::size_t          posIdx = 0;
+    // Same binding rule as bindOrderedArgs(): a named argument doesn't use up
+    // a positional slot, and the later argument wins when two target one slot.
+    for (const auto& arg : args) {
+        Value v = evaluate(*arg.value);
+        if (m_abort) return false;
+        std::string_view slot = arg.name;
+        if (slot.empty()) {
+            slot = posIdx == 0 ? "condition" : posIdx == 1 ? "message" : "";
+            ++posIdx;
+        }
+        if (slot == "condition")
+            condition = std::move(v);
+        else if (slot == "message")
+            message = std::move(v);
+    }
+    if (m_abort) return false;
+    if (bool(condition)) return true;
+
+    EvalAbort abort;
+    abort.kind = EvalAbort::Kind::AssertFailed;
+    abort.loc  = loc;
+    if (message) abort.message = formatEchoValue(*message);
+    m_abort = std::move(abort);
+    return false;
+}
+
+template void Interpreter::runEcho(const std::vector<FunctionArg>&);
+template void Interpreter::runEcho(const std::vector<ModuleArg>&);
+template bool Interpreter::runAssert(const std::vector<FunctionArg>&, const SourceLoc&);
+template bool Interpreter::runAssert(const std::vector<ModuleArg>&, const SourceLoc&);
+
 Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
     const ExprNode* body = &startBody;
 
     for (int hop = 0; ; ++hop) {
+        // Without this, an aborted condition reads as undef/false and could
+        // keep hopping down the else branch for kMaxTailHops iterations.
+        if (m_abort) return Value::undef();
         if (auto* t = std::get_if<TernaryExpr>(body)) {
             body = (bool(evaluate(*t->condition)) ? t->then : t->else_).get();
             continue;
@@ -248,6 +346,17 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             for (const auto& [name, valExpr] : let->bindings)
                 assignVar(name, *valExpr);
             body = let->body.get();
+            continue;
+        }
+        if (auto* asrt = std::get_if<AssertExpr>(body)) {
+            if (!runAssert(asrt->args, asrt->loc) || !asrt->body) return Value::undef();
+            body = asrt->body.get();
+            continue;
+        }
+        if (auto* echo = std::get_if<EchoExpr>(body)) {
+            runEcho(echo->args);
+            if (!echo->body) return Value::undef();
+            body = echo->body.get();
             continue;
         }
         if (auto* call = std::get_if<FunctionCall>(body)) {
@@ -261,12 +370,9 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             if (fit == m_funcDefs.end()) break;
 
             if (hop >= kMaxTailHops) {
-                m_recursionAborted    = true;
-                m_recursionAbortedFnName = call->name;
-                m_recursionAbortedLoc    = call->loc;
-                // m_callStack.back() is this same tail-hopping call, already
-                // captured above — see m_callStack's own comment.
-                m_recursionAbortedStack.assign(m_callStack.rbegin() + 1, m_callStack.rend());
+                // m_callStack.back() is this same tail-hopping call — see
+                // m_callStack's own comment.
+                abortRecursion(call->name, call->loc, /*skipInnermost=*/true);
                 return Value::undef();
             }
 
@@ -291,7 +397,7 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
 // evaluate — dispatch on ExprNode variant
 // ---------------------------------------------------------------------------
 Value Interpreter::evaluate(const ExprNode& expr) {
-    if (m_recursionAborted) return Value::undef();
+    if (m_abort) return Value::undef();
     return std::visit([&](const auto& node) -> Value {
         using T = std::decay_t<decltype(node)>;
 
@@ -528,6 +634,16 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             return result;
         }
 
+        // ---- assert(cond, msg) body / echo(args...) body ----
+        else if constexpr (std::is_same_v<T, AssertExpr>) {
+            if (!runAssert(node.args, node.loc) || !node.body) return Value::undef();
+            return evaluate(*node.body);
+        }
+        else if constexpr (std::is_same_v<T, EchoExpr>) {
+            runEcho(node.args);
+            return node.body ? evaluate(*node.body) : Value::undef();
+        }
+
         // ---- Range literal: [start:end] / [start:step:end] ----
         else if constexpr (std::is_same_v<T, RangeLit>) {
             double start = evalNumber(*node.start);
@@ -597,12 +713,9 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             auto fit = m_funcDefs.find(node.name);
             if (fit != m_funcDefs.end()) {
                 if (m_callDepth >= kMaxCallDepth) {
-                    m_recursionAborted       = true;
-                    m_recursionAbortedFnName = node.name;
-                    m_recursionAbortedLoc    = node.loc;
                     // Nothing's been pushed for this (refused) call yet, so
                     // the whole current stack is "outer" frames.
-                    m_recursionAbortedStack.assign(m_callStack.rbegin(), m_callStack.rend());
+                    abortRecursion(node.name, node.loc);
                     return Value::undef();
                 }
 
@@ -784,10 +897,7 @@ Value Interpreter::callClosure(Value fnVal,
     std::string selfName =
         fnVal.closure->selfName.empty() ? "function" : fnVal.closure->selfName;
     if (m_callDepth >= kMaxCallDepth) {
-        m_recursionAborted       = true;
-        m_recursionAbortedFnName = selfName;
-        m_recursionAbortedLoc    = callLoc;
-        m_recursionAbortedStack.assign(m_callStack.rbegin(), m_callStack.rend());
+        abortRecursion(selfName, callLoc);
         return Value::undef();
     }
     const FunctionLit& def = *fnVal.closure->def;

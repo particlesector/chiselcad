@@ -556,7 +556,7 @@ TEST_CASE("Interp:non-tail recursion (f3a shape) is unaffected by the trampoline
     REQUIRE(ctx.interp.evalNumber(call) == Approx(5050.0));
 }
 
-TEST_CASE("Interp:recursionAborted() is set once an unconditional tail call exhausts kMaxTailHops",
+TEST_CASE("Interp:evalAbort() is set once an unconditional tail call exhausts kMaxTailHops",
           "[interp][bugfix]") {
     // Matches upstream recursion-test-function.scad's `function crash() =
     // crash();` — a bare tail self-call with no base case ever hits
@@ -565,11 +565,12 @@ TEST_CASE("Interp:recursionAborted() is set once an unconditional tail call exha
     ExprNode call = makeCall("crash", {});
     Value r = ctx.interp.evaluate(call);
     REQUIRE(r.isUndef());
-    REQUIRE(ctx.interp.recursionAborted());
-    REQUIRE(ctx.interp.recursionAbortedFunctionName() == "crash");
+    REQUIRE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Recursion);
+    REQUIRE(ctx.interp.evalAbort()->functionName == "crash");
 }
 
-TEST_CASE("Interp:recursionAborted() is also set by callClosure()'s kMaxCallDepth guard",
+TEST_CASE("Interp:evalAbort() is also set by callClosure()'s kMaxCallDepth guard",
           "[interp][bugfix]") {
     // A closure bound to a variable name never goes through
     // evalFunctionBody()'s trampoline (only named m_funcDefs entries do —
@@ -580,8 +581,9 @@ TEST_CASE("Interp:recursionAborted() is also set by callClosure()'s kMaxCallDept
     ExprNode call = makeCall("f", {0.0});
     Value r = ctx.interp.evaluate(call);
     REQUIRE(r.isUndef());
-    REQUIRE(ctx.interp.recursionAborted());
-    REQUIRE(ctx.interp.recursionAbortedFunctionName() == "f");
+    REQUIRE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Recursion);
+    REQUIRE(ctx.interp.evalAbort()->functionName == "f");
 }
 
 // ---------------------------------------------------------------------------
@@ -1512,4 +1514,116 @@ TEST_CASE("Interp:version returns a [major,minor,patch] vector matching version_
     REQUIRE(v.asVec()[0].asNumber() == Approx(2019.0));
     REQUIRE(v.asVec()[1].asNumber() == Approx(5.0));
     REQUIRE(v.asVec()[2].asNumber() == Approx(0.0));
+}
+
+// ---------------------------------------------------------------------------
+// assert()/echo() as chainable expressions (issue #109). Expected values and
+// echo order were checked against a live OpenSCAD 2021.01 binary.
+// ---------------------------------------------------------------------------
+using EchoLog = std::vector<std::string>;
+
+TEST_CASE("Interp:passing assert expression evaluates to its body", "[interp][issue109]") {
+    auto ctx = loadEnvWithFuncs("function f(x) = assert(x > 0, \"must be positive\") x * 2;"
+                                "a = f(3); b = assert(true) 1 + 2 * 3; c = assert(true);"
+                                "d = (assert(true) [1, 2])[1];");
+    REQUIRE_FALSE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.getVar("a").asNumber() == Approx(6.0));
+    REQUIRE(ctx.interp.getVar("b").asNumber() == Approx(7.0));
+    REQUIRE(ctx.interp.getVar("c").isUndef());
+    REQUIRE(ctx.interp.getVar("d").asNumber() == Approx(2.0));
+}
+
+TEST_CASE("Interp:failing assert expression aborts with its message", "[interp][issue109]") {
+    auto ctx = loadEnvWithFuncs("function f(x) = assert(x > 0, \"must be positive\") x * 2;\n"
+                                "a = f(-1); b = echo(\"unreachable\") 1;");
+    REQUIRE(ctx.interp.evalAbort());
+    const auto& abort = *ctx.interp.evalAbort();
+    REQUIRE(abort.kind == Interpreter::EvalAbort::Kind::AssertFailed);
+    REQUIRE(abort.message == "\"must be positive\"");
+    REQUIRE(abort.loc.line == 0);
+    REQUIRE(ctx.interp.getVar("a").isUndef());
+    REQUIRE(ctx.interp.takeEchoMessages().empty());
+}
+
+TEST_CASE("Interp:assert binds condition/message by name and by position", "[interp][issue109]") {
+    auto messageOf = [](std::string_view src) {
+        auto ctx = loadEnvWithFuncs(src);
+        return ctx.interp.evalAbort() ? ctx.interp.evalAbort()->message : std::string("passed");
+    };
+    REQUIRE(messageOf("a = assert(message = \"m\", condition = false) 1;") == "\"m\"");
+    REQUIRE(messageOf("a = assert(message = \"m\", condition = true) 1;") == "passed");
+    REQUIRE(messageOf("a = assert(message = \"m\", false) 1;") == "\"m\"");
+    REQUIRE(messageOf("a = assert(1, 2, condition = false) 1;") == "2");
+    REQUIRE(messageOf("a = assert(false) 1;") == "");
+    REQUIRE(messageOf("a = assert(true, \"m\", \"extra\") 1;") == "passed");
+    // No condition at all is a failure, not a vacuous pass.
+    REQUIRE(messageOf("a = assert() 1;") == "");
+}
+
+TEST_CASE("Interp:assert evaluates its message even when the condition holds",
+          "[interp][issue109]") {
+    auto ctx = loadEnvWithFuncs("a = assert(true, echo(\"msg evaluated\") \"m\") 1;");
+    REQUIRE_FALSE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.takeEchoMessages() == EchoLog{"ECHO: \"msg evaluated\""});
+}
+
+TEST_CASE("Interp:echo expression logs before evaluating its body", "[interp][issue109]") {
+    auto ctx = loadEnvWithFuncs("a = echo(\"outer\", n = 3) echo([1, \"s\"]) 5; b = echo();");
+    REQUIRE(ctx.interp.getVar("a").asNumber() == Approx(5.0));
+    REQUIRE(ctx.interp.getVar("b").isUndef());
+    REQUIRE(ctx.interp.takeEchoMessages() ==
+            EchoLog{"ECHO: \"outer\", n = 3", "ECHO: [1, \"s\"]", "ECHO:"});
+    REQUIRE(ctx.interp.takeEchoMessages().empty()); // taking drains the log
+}
+
+TEST_CASE("Interp:echo prints nothing when one of its arguments aborts", "[interp][issue109]") {
+    auto ctx = loadEnvWithFuncs("a = echo(\"x\", assert(false) 1) 2;");
+    REQUIRE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.takeEchoMessages().empty());
+}
+
+TEST_CASE("Interp:short-circuited and untaken assert/echo never run", "[interp][issue109]") {
+    auto ctx = loadEnvWithFuncs("a = false && (assert(false) true);"
+                                "b = true || (echo(\"no\") true);"
+                                "c = true ? 1 : assert(false) echo(\"no\") 2;");
+    REQUIRE_FALSE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.takeEchoMessages().empty());
+    REQUIRE(ctx.interp.getVar("c").asNumber() == Approx(1.0));
+}
+
+TEST_CASE("Interp:assert/echo work in list comprehensions, closures and let",
+          "[interp][issue109]") {
+    auto ctx = loadEnvWithFuncs("a = [for (i = [0:2]) echo(i) i * 2];"
+                                "g = function(x) assert(x > 0, x) x + 1;"
+                                "b = let(k = 2) assert(k == 2) g(k);"
+                                "c = g(0);");
+    REQUIRE(ctx.interp.getVar("a").asVec().size() == 3);
+    REQUIRE(ctx.interp.getVar("a").asVec()[2].asNumber() == Approx(4.0));
+    REQUIRE(ctx.interp.getVar("b").asNumber() == Approx(3.0));
+    REQUIRE(ctx.interp.takeEchoMessages() == EchoLog{"ECHO: 0", "ECHO: 1", "ECHO: 2"});
+    REQUIRE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.evalAbort()->message == "0");
+}
+
+TEST_CASE("Interp:assert/echo keep a call in tail position", "[interp][issue109]") {
+    // 50,000 calls is far beyond kMaxCallDepth, so this only works if
+    // evalFunctionBody() looks through both forms.
+    auto ctx = loadEnvWithFuncs("function f(n) = assert(n >= 0) n == 0 ? \"done\" : f(n - 1);"
+                                "function g(n) = echo(n) n == 0 ? \"done\" : g(n - 1);"
+                                "a = f(50000); b = g(1000);");
+    REQUIRE_FALSE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.getVar("a").asString() == "done");
+    REQUIRE(ctx.interp.getVar("b").asString() == "done");
+    REQUIRE(ctx.interp.takeEchoMessages().size() == 1001);
+}
+
+TEST_CASE("Interp:the first abort wins over any later one", "[interp][issue109]") {
+    // The aborted condition reads as undef (false), selecting the endlessly
+    // tail-recursive else branch. That must stop at once and still report the
+    // assert, not run on to a "recursion detected" abort.
+    auto ctx = loadEnvWithFuncs("function f(n) = (assert(false, \"first\") true) ? 0 : f(n);"
+                                "a = f(1); b = assert(false, \"second\") 1;");
+    REQUIRE(ctx.interp.evalAbort());
+    REQUIRE(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::AssertFailed);
+    REQUIRE(ctx.interp.evalAbort()->message == "\"first\"");
 }

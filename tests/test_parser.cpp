@@ -1410,3 +1410,59 @@ TEST_CASE("Parser:$special = expr accepted as a named function-call argument", "
     REQUIRE(fc.args.size() == 2);
     REQUIRE(fc.args[0].name == "$fn");
 }
+
+// ---------------------------------------------------------------------------
+// assert()/echo() as chainable expressions (issue #109)
+// ---------------------------------------------------------------------------
+TEST_CASE("Parser:assert(...) expression takes everything to its right as its body",
+          "[parser][issue109]") {
+    auto r = parse("function f(x) = assert(x > 0, \"must be positive\") x * 2 + 1;");
+    REQUIRE(r.functionDefs.size() == 1);
+    auto& a = std::get<AssertExpr>(*r.functionDefs[0].body);
+    REQUIRE(a.args.size() == 2);
+    REQUIRE(a.body);
+    REQUIRE(std::get<BinaryExpr>(*a.body).op == BinaryExpr::Op::Add);
+}
+
+TEST_CASE("Parser:echo(...) expression keeps argument names and chains", "[parser][issue109]") {
+    auto r = parse("y = echo(\"v\", n = 3) assert(true) let(a = 1) a ? 2 : 3;");
+    REQUIRE(r.assignments.size() == 1);
+    auto& e = std::get<EchoExpr>(*r.assignments[0].value);
+    REQUIRE(e.args.size() == 2);
+    REQUIRE(e.args[0].name.empty());
+    REQUIRE(e.args[1].name == "n");
+    auto& a = std::get<AssertExpr>(*e.body);
+    auto& l = std::get<LetExpr>(*a.body);
+    REQUIRE(std::holds_alternative<TernaryExpr>(*l.body));
+}
+
+TEST_CASE("Parser:assert/echo expression body is optional", "[parser][issue109]") {
+    auto r = parse("a = assert(true); b = [echo(1), 2]; c = true ? assert(true) : (echo(2));");
+    REQUIRE(r.assignments.size() == 3);
+    REQUIRE_FALSE(std::get<AssertExpr>(*r.assignments[0].value).body);
+    auto& vec = std::get<VectorLit>(*r.assignments[1].value);
+    REQUIRE(vec.elements.size() == 2);
+    REQUIRE_FALSE(std::get<EchoExpr>(*vec.elements[0].value).body);
+    auto& t = std::get<TernaryExpr>(*r.assignments[2].value);
+    REQUIRE_FALSE(std::get<AssertExpr>(*t.then).body);
+    REQUIRE_FALSE(std::get<EchoExpr>(*t.else_).body);
+}
+
+TEST_CASE("Parser:a bracket, paren or minus after assert(...) starts its body",
+          "[parser][issue109]") {
+    auto r = parse("a = assert(true)[1, 2]; b = assert(true)(7); c = assert(true) -4;");
+    REQUIRE(r.assignments.size() == 3);
+    auto body = [&](std::size_t i) -> const ExprNode& {
+        return *std::get<AssertExpr>(*r.assignments[i].value).body;
+    };
+    REQUIRE(std::holds_alternative<VectorLit>(body(0)));
+    REQUIRE(std::holds_alternative<NumberLit>(body(1)));
+    REQUIRE(std::holds_alternative<UnaryExpr>(body(2)));
+}
+
+TEST_CASE("Parser:statement-form echo/assert still parse as module calls", "[parser][issue109]") {
+    auto r = parse("echo(\"a\"); assert(true, \"b\");");
+    REQUIRE(r.roots.size() == 2);
+    REQUIRE(asModuleCall(r.roots[0]).name == "echo");
+    REQUIRE(asModuleCall(r.roots[1]).name == "assert");
+}

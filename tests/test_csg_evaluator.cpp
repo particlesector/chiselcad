@@ -2572,3 +2572,107 @@ TEST_CASE("CsgEval:recursion-detected abort TRACE lines cover the closure call-f
     REQUIRE(msg.find("TRACE: called by 'echo' in file closure_recursion.scad, line 3") !=
             std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// assert()/echo() as chainable expressions (issue #109)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:failing assert expression in an assignment aborts the script",
+          "[csg][issue109]") {
+    // Previously `x = assert(false);` silently evaluated to undef.
+    auto s = evaluate("x = assert(false, \"boom\"); echo(\"after\"); cube(1);");
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].level == DiagLevel::Error);
+    REQUIRE(s.evalDiags[0].message == "assert failed: \"boom\"");
+    REQUIRE(s.echoMessages.empty());
+    REQUIRE(s.roots.empty());
+}
+
+TEST_CASE("CsgEval:an abort in an assignment is reported even with no geometry",
+          "[csg][issue109]") {
+    // There's no node for evalNode() to visit here, so nothing used to check.
+    auto s = evaluate("x = assert(false, \"boom\") 1;");
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message == "assert failed: \"boom\"");
+
+    auto r = evaluate("function f(n) = 1 + f(n); x = f(1);");
+    REQUIRE(r.evalDiags.size() == 1);
+    REQUIRE(r.evalDiags[0].message.find("Recursion detected") != std::string::npos);
+}
+
+TEST_CASE("CsgEval:assert expression in a node's argument drops that node and the rest",
+          "[csg][issue109]") {
+    auto s = evaluate("cube(1); echo(\"before\"); sphere(assert(false, \"r\") 1);"
+                      "echo(\"after\"); cube(2);");
+    REQUIRE(s.roots.size() == 1); // geometry from before the abort is kept
+    REQUIRE(s.echoMessages == std::vector<std::string>{"ECHO: \"before\""});
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message == "assert failed: \"r\"");
+}
+
+TEST_CASE("CsgEval:an aborted builtin argument reports only the abort", "[csg][issue109]") {
+    // The aborted argument reads as undef, which would otherwise also trigger
+    // each builtin's own "must be a string/vector" error.
+    for (const char* src : {"text(assert(false, \"boom\") \"t\");",
+                            "import(assert(false, \"boom\") \"f.stl\");",
+                            "polyhedron(points = assert(false, \"boom\") [], faces = []);"}) {
+        INFO(src);
+        auto s = evaluate(src);
+        REQUIRE(s.evalDiags.size() == 1);
+        REQUIRE(s.evalDiags[0].message == "assert failed: \"boom\"");
+    }
+}
+
+TEST_CASE("CsgEval:expression and statement echoes share one ordered log", "[csg][issue109]") {
+    // Top-level assignments all run first, then statements in order.
+    auto s = evaluate("a = echo(\"A\") 1; echo(\"stmt\", a); b = echo(\"B\") 2;"
+                      "cube(echo(\"arg\") 3); echo(\"end\");");
+    REQUIRE(s.echoMessages == std::vector<std::string>{"ECHO: \"A\"", "ECHO: \"B\"",
+                                                       "ECHO: \"stmt\", 1", "ECHO: \"arg\"",
+                                                       "ECHO: \"end\""});
+    REQUIRE(s.roots.size() == 1);
+}
+
+TEST_CASE("CsgEval:node arguments are evaluated exactly once", "[csg][issue109]") {
+    for (const char* src :
+         {"cube(echo(1) 3);", "cube(size = echo(1) [1, 2, 3]);", "sphere(d = echo(1) 2);",
+          "cylinder(h = 1, d1 = echo(1) 2, r2 = 1);", "square(echo(1) 2);", "circle(echo(1) 2);",
+          "polygon(echo(1) [[0, 0], [1, 0], [0, 1]]);", "translate(echo(1) [1, 2, 3]) cube(1);",
+          "rotate(echo(1) 30) cube(1);", "rotate(a = 30, v = echo(1) [1, 0, 0]) cube(1);",
+          "scale(echo(1) 2) cube(1);", "mirror(echo(1) [1, 0, 0]) cube(1);",
+          "color(echo(1) \"red\") cube(1);", "resize(echo(1) [1, 2, 3]) cube(1);",
+          "linear_extrude(height = echo(1) 2) square(1);",
+          "rotate_extrude(angle = echo(1) 90) translate([2, 0]) square(1);",
+          "offset(r = echo(1) 1) square(1);", "projection(cut = echo(1) true) cube(1);",
+          "text(echo(1) \"a\");", "if (echo(1) true) cube(1);", "for (i = echo(1) [1, 2]) cube(i);",
+          "module m(p) { cube(p); cube(p); } m(echo(1) 1);",
+          "module m(p = echo(1) 1) { cube(p); cube(p); } m();"}) {
+        INFO(src);
+        auto s = evaluate(src);
+        CHECK(s.echoMessages.size() == 1);
+        CHECK(s.evalDiags.empty());
+        CHECK(s.roots.size() == 1);
+    }
+}
+
+TEST_CASE("CsgEval:statement assert accepts named arguments in any order", "[csg][issue109]") {
+    // Arguments used to be read by position, so this tested the message.
+    auto s = evaluate("assert(message = \"m\", condition = false); cube(1);");
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message == "assert failed: \"m\"");
+    REQUIRE(s.roots.empty());
+
+    auto ok = evaluate("assert(message = undef, condition = true); cube(1);");
+    REQUIRE(ok.evalDiags.empty());
+    REQUIRE(ok.roots.size() == 1);
+}
+
+TEST_CASE("CsgEval:assert expression failing in a used library names the library file",
+          "[csg][issue109]") {
+    auto s = evaluateFile(fixture("eval_diag/assert_expr_main.scad"));
+    REQUIRE(s.evalDiags.size() == 1);
+    REQUIRE(s.evalDiags[0].message == "assert failed: \"size must be positive\"");
+    REQUIRE(std::filesystem::path(s.evalDiags[0].filePath) ==
+            fixture("eval_diag/assert_expr_lib.scad"));
+    REQUIRE(s.evalDiags[0].loc.line == 1);
+    REQUIRE(s.roots.size() == 1); // cube(checked(2)) succeeded before the abort
+}

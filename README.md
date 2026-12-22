@@ -22,8 +22,7 @@ literals, 2D extrusion, `color()`/`offset()`/`projection()`, and file I/O
 (`include`/`use`/`import`/`surface`/`text`). See
 [Supported Language](#supported-language) below for the full breakdown and
 the repo's [open issues](https://github.com/particlesector/chiselcad/issues)
-for the small number of constructs still missing — mainly `assert()`/
-`echo()` used as chained expressions inside function bodies, and
+for the small number of constructs still missing — mainly
 multi-variable/C-style list comprehensions.
 
 Correctness has been validated against real OpenSCAD both by source audit
@@ -80,14 +79,14 @@ difference() {
 | Built-ins | full math set, string/vector helpers (`concat`, `str`, `len`, `lookup`, `rands`, ...) |
 | 2D → 3D | `linear_extrude`, `rotate_extrude` (including nested extrusion), `offset()`, `projection()` |
 | File I/O | `include <>`, `use <>` (per-file diagnostics), `import()` (STL, OFF, 3MF, AMF, DXF, SVG), `surface()` (`.dat` or `.png`) |
-| Diagnostics | `echo()`, `assert()` (statement form only — not yet as chained expressions) |
+| Diagnostics | `echo()`, `assert()` (as statements and as chained expressions) |
 | Quality | `$fn`, `$fs`, `$fa`, `$vpr`/`$vpt`/`$vpd`/`$vpf` (global and per-node) |
 | Export | Binary STL |
 
 The OpenSCAD language and CSG engine are feature-complete and validated
 against real OpenSCAD, both by source audit and by diffing output against a
-live OpenSCAD binary on its own test corpus. What's left — `assert()`/
-`echo()` as expressions, multi-variable list comprehensions, non-STL
+live OpenSCAD binary on its own test corpus. What's left —
+multi-variable list comprehensions, non-STL
 export, and a few other known gaps — is tracked as
 [GitHub issues](https://github.com/particlesector/chiselcad/issues).
 

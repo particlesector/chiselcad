@@ -3,12 +3,18 @@
 #include "Expr.h"
 #include "Value.h"
 #include <array>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace chisel::lang {
+
+// Formats a value the way echo() prints it (strings quoted, ranges spelled
+// `[start : step : end]`) — also used for assert() messages.
+std::string formatEchoValue(const Value& v);
 
 // ---------------------------------------------------------------------------
 // Interpreter — evaluates ExprNode trees against a variable environment.
@@ -46,39 +52,62 @@ public:
     // Evaluate an expression to a Value.
     Value evaluate(const ExprNode& expr);
 
-    // Set once a recursion guard (kMaxCallDepth or evalFunctionBody's
-    // kMaxTailHops) trips — matches real OpenSCAD's fatal "Recursion
-    // detected calling function 'X'" behavior (verified against a live
-    // OpenSCAD 2021.01 binary and openscad/openscad's own
-    // FunctionCall::evaluate), as opposed to every *other* Interpreter
-    // failure mode, which degrades gracefully to undef and keeps going.
-    // Once set, evaluate() itself short-circuits to undef immediately (see
-    // its first line) rather than doing any further work.
-    //
-    // Interpreter has no notion of "abort the whole script" on its own —
-    // that's CsgEvaluator's m_aborted, already used for a failed top-level
-    // assert() — so the caller driving evaluation (CsgEvaluator) is
-    // expected to check this after every expression it evaluates directly
-    // and fold it into that same mechanism. See CsgEvaluator::
-    // checkRecursionAbort().
-    bool recursionAborted() const { return m_recursionAborted; }
-    const std::string& recursionAbortedFunctionName() const { return m_recursionAbortedFnName; }
-    SourceLoc recursionAbortedLoc() const { return m_recursionAbortedLoc; }
-
-    // One entry of the call chain leading to a recursion-detected abort —
-    // see m_callStack and recursionAbortedStack() below.
+    // One entry of a call chain — see m_callStack and EvalAbort::stack below.
     struct CallFrame {
         std::string name;
         SourceLoc   loc;
     };
 
-    // The call chain *above* the abort site, innermost first, captured at
-    // the moment recursionAborted() was set — used to build OpenSCAD's
-    // "TRACE: called by 'X' in file F, line L" lines (one per frame; the
-    // abort site itself, matching recursionAbortedFunctionName()/
-    // recursionAbortedLoc(), is the implicit first TRACE line and isn't
-    // repeated in this list — see CsgEvaluator::checkRecursionAbort()).
-    const std::vector<CallFrame>& recursionAbortedStack() const { return m_recursionAbortedStack; }
+    // Why evaluation was abandoned. Both kinds are fatal in real OpenSCAD, as
+    // opposed to every *other* Interpreter failure mode, which degrades
+    // gracefully to undef and keeps going:
+    //  - Recursion: a recursion guard (kMaxCallDepth or evalFunctionBody's
+    //    kMaxTailHops) tripped — "Recursion detected calling function 'X'",
+    //    verified against a live OpenSCAD 2021.01 binary and
+    //    openscad/openscad's own FunctionCall::evaluate.
+    //  - AssertFailed: an assert() failed, in statement or expression form.
+    struct EvalAbort {
+        enum class Kind { Recursion, AssertFailed };
+        Kind        kind = Kind::Recursion;
+        SourceLoc   loc;
+        std::string functionName; // Recursion: the function being called
+        std::string message;      // AssertFailed: the formatted message, if any
+        // Recursion: the call chain *above* the abort site, innermost first —
+        // used to build OpenSCAD's "TRACE: called by 'X' in file F, line L"
+        // lines (one per frame; the abort site itself, functionName/loc, is
+        // the implicit first TRACE line and isn't repeated in this list — see
+        // CsgEvaluator::checkEvalAbort()).
+        std::vector<CallFrame> stack;
+    };
+
+    // Set by the first fatal error and never overwritten by a later one. Once
+    // set, evaluate() short-circuits to undef immediately (see its first
+    // line) rather than doing any further work.
+    //
+    // Interpreter has no notion of "abort the whole script" on its own —
+    // that's CsgEvaluator's m_aborted — so the caller driving evaluation is
+    // expected to check this after every expression it evaluates directly.
+    // See CsgEvaluator::checkEvalAbort().
+    const std::optional<EvalAbort>& evalAbort() const { return m_abort; }
+
+    // Shared implementation of echo() and assert() in both statement form
+    // (ModuleArg, from CsgEvaluator) and expression form (FunctionArg).
+    //
+    // runEcho evaluates the arguments and logs one "ECHO: ..." line, or
+    // nothing if evaluating an argument aborted.
+    template <typename Arg>
+    void runEcho(const std::vector<Arg>& args);
+    // runAssert returns true if the script may continue; otherwise evalAbort()
+    // is set. Arguments bind as assert(condition, message), by position or by
+    // name. The message is evaluated even when the condition holds, and a
+    // missing condition fails, both matching OpenSCAD 2021.01.
+    template <typename Arg>
+    bool runAssert(const std::vector<Arg>& args, const SourceLoc& loc);
+
+    // Moves out every echo() line logged so far, in execution order. The log
+    // lives here rather than in CsgEvaluator because top-level assignments
+    // (`x = echo("hi") 1;`) run in loadAssignments(), before a scene exists.
+    std::vector<std::string> takeEchoMessages() { return std::exchange(m_echoMessages, {}); }
 
     // Convenience: evaluate and coerce to double (undef → 0.0).
     double evalNumber(const ExprNode& expr);
@@ -262,29 +291,31 @@ private:
     // `function f() = f();` promptly.
     static constexpr int kMaxTailHops = 1'000'000;
 
-    // Backing state for recursionAborted()/recursionAbortedFunctionName()/
-    // recursionAbortedLoc() above — set at the two recursion-guard trip
-    // sites (kMaxCallDepth in evaluate()'s FunctionCall case and callClosure(),
-    // kMaxTailHops in evalFunctionBody()), never cleared automatically since
+    // Backing state for evalAbort() above. Never cleared automatically, since
     // an Interpreter is constructed fresh per build/evaluation (see
     // HeadlessBuild.cpp/CsgEvaluator.cpp) rather than reused across scripts.
-    bool        m_recursionAborted = false;
-    std::string m_recursionAbortedFnName;
-    SourceLoc   m_recursionAbortedLoc;
-    std::vector<CallFrame> m_recursionAbortedStack;
+    std::optional<EvalAbort> m_abort;
+
+    // Records a recursion abort at one of the three guard trip sites.
+    // skipInnermost drops m_callStack.back() from the captured chain — see
+    // m_callStack below for when that's needed.
+    void abortRecursion(const std::string& fnName, const SourceLoc& loc,
+                        bool skipInnermost = false);
+
+    std::vector<std::string> m_echoMessages; // see takeEchoMessages()
 
     // Active named-call frames, outermost first (m_callStack.back() is the
     // innermost/most-recently-entered call) — pushed just before a named
     // function/closure call's body starts evaluating and popped right after
     // it returns, in evaluate()'s FunctionCall case and in callClosure().
-    // Copied into m_recursionAbortedStack (innermost first, i.e. reversed)
-    // at each of the three recursion-abort trip sites: as a whole, for the
+    // Copied into EvalAbort::stack (innermost first, i.e. reversed) at each
+    // of the three recursion-abort trip sites: as a whole, for the
     // ordinary evaluate()/callClosure() kMaxCallDepth checks (nothing's been
     // pushed yet for the call that's about to be refused); with its own
     // back() dropped, for evalFunctionBody()'s kMaxTailHops check (that
     // back() *is* the frame currently tail-hopping — already represented by
-    // recursionAbortedFnName()/recursionAbortedLoc() — so including it too
-    // would duplicate the trace's first line).
+    // EvalAbort::functionName/loc — so including it too would duplicate the
+    // trace's first line).
     std::vector<CallFrame> m_callStack;
 
     // Guards against a nested list comprehension's element count multiplying
@@ -337,19 +368,16 @@ private:
     //
     // "Tail position" here means: the entire value of the function body,
     // reachable by unwrapping only the chosen branch of a ternary and the
-    // body of a let (ChiselCAD's grammar has no assert()/echo()-as-
-    // expression forms to unwrap, unlike upstream — a tail call wrapped in
-    // one of those, e.g. tail-recursion-tests.scad's ftail_mixed, still
-    // falls back to ordinary recursion, or fails to parse at all if
-    // ChiselCAD doesn't support that form yet). Once unwrapping bottoms out
+    // body of a let, assert or echo (matching upstream — e.g.
+    // tail-recursion-tests.scad's ftail_mixed). Once unwrapping bottoms out
     // at a FunctionCall naming another (or the same) m_funcDefs entry, that
     // call is resolved and looped into directly: no new evaluate() stack
     // frame, so m_callDepth is never touched by a tail hop — only
     // kMaxTailHops bounds an unconditionally-recursive tail call (e.g.
     // `function f() = f();`) from looping forever. Anything else — a
     // variable bound to a function-literal value (which takes priority per
-    // FunctionCall's own evaluate() case), a builtin, or any non-Ternary/
-    // Let/FunctionCall expression shape — isn't tail-simplifiable, so the
+    // FunctionCall's own evaluate() case), a builtin, or any other
+    // expression shape — isn't tail-simplifiable, so the
     // loop stops and defers to one ordinary (real, kMaxCallDepth-guarded)
     // evaluate() call, matching this function's pre-trampoline behavior
     // exactly for every case that isn't a bare tail call.

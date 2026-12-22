@@ -76,7 +76,7 @@ class CsgEvaluator {
     // One entry of the module/builtin-call chain currently active — pushed
     // at the top of evalModuleCall() for *every* call (children(), echo,
     // assert, every other builtin, and every user module), popped when it
-    // returns. Lets checkRecursionAbort() name the enclosing construct(s)
+    // returns. Lets checkEvalAbort() name the enclosing construct(s)
     // (e.g. "echo", or a user module several calls deep) in a recursion
     // abort's TRACE lines the same way Interpreter::m_callStack names the
     // enclosing function call(s) — see that member's own comment.
@@ -118,20 +118,14 @@ class CsgEvaluator {
     // this" semantics for `!`.
     std::vector<CsgNodePtr> m_rootOnlyNodes;
 
-    // Folds a freshly-detected Interpreter::recursionAborted() (see its own
-    // comment — set when a function-call recursion guard trips, matching
-    // real OpenSCAD's fatal "Recursion detected calling function 'X'") into
-    // this evaluator's own m_aborted, the same way a failed top-level
-    // assert() already does: pushes one Error diagnostic and halts the rest
-    // of the script. A no-op once m_aborted is already true (from this or
-    // any other cause), so it's safe to call liberally after any expression
-    // evaluation — called at evalNode()'s top for the general case (every
-    // statement funnels through there) and additionally right after
-    // echo()/assert()'s own argument evaluation below, since those two
-    // produce a visible side effect (an echo message / a diagnostic) in the
-    // same statement that could otherwise fire using the aborted undef
-    // result before the *next* evalNode() call ever gets a chance to check.
-    void checkRecursionAbort();
+    // Folds a freshly-raised Interpreter::evalAbort() (a failed assert(), or
+    // a tripped recursion guard) into this evaluator's own m_aborted: pushes
+    // one Error diagnostic and halts the rest of the script. A no-op once
+    // m_aborted is already true, so it's safe to call liberally after any
+    // expression evaluation — called around every evalNode(), once more at
+    // the end of evaluate() for scripts with no nodes at all, and wherever a
+    // diagnostic is about to be built from a possibly-aborted value.
+    void checkEvalAbort();
 
     // Appends " in file X, line Y" to msg for loc, if loc's file is known
     // — see definition.
@@ -190,8 +184,6 @@ class CsgEvaluator {
 
     glm::mat4 makeMatrix(const chisel::lang::TransformNode& t) const;
     bool resolveColor(const chisel::lang::Value& c, glm::vec4& out) const;
-
-    static std::string formatValue(const chisel::lang::Value& v);
 };
 
 } // namespace chisel::csg

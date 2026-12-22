@@ -78,6 +78,8 @@ private:
     ExprPtr parsePostfix();     // handles postfix [idx] after primary
     ExprPtr parsePrimary();
     ExprPtr parseLetExpr();
+    template <typename Node>
+    ExprPtr parsePrefixCallExpr();          // assert(args) [body] / echo(args) [body]
     ExprPtr parseFunctionLit();             // function(params) expr — a function-literal value
     VectorElem parseVectorElem();           // one list element: expr, or `each expr`
     ExprPtr parseListComp(SourceLoc loc);   // [for (var = source) body]

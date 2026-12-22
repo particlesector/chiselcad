@@ -83,6 +83,11 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
         if (auto node = evalNode(*root, identity, noColor))
             scene.roots.push_back(std::move(node));
     }
+    // evalNode() reports an abort raised while evaluating a node, but an
+    // abort raised earlier, by a top-level assignment, would go unreported
+    // in a file with no nodes to visit (e.g. a functions-only library).
+    checkEvalAbort();
+    scene.echoMessages = interp.takeEchoMessages();
 
     // '!' (root/show-only): if any node anywhere in the tree carried it,
     // discard everything else — the marked subtree(s) become the entire
@@ -106,7 +111,7 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
 // Appends " in file X, line Y" to msg for loc, if loc's file is known —
 // bare filename (not the full resolved path), 1-based line number (loc.line
 // is 0-based internally) — matching OpenSCAD's exact wording. Shared by the
-// ERROR line and every TRACE line checkRecursionAbort() builds below.
+// ERROR line and every TRACE line checkEvalAbort() builds below.
 void CsgEvaluator::appendFileLine(std::string& msg, const lang::SourceLoc& loc) const {
     std::string fp = resolveFilePath(loc.fileId);
     if (!fp.empty())
@@ -114,13 +119,25 @@ void CsgEvaluator::appendFileLine(std::string& msg, const lang::SourceLoc& loc) 
                std::to_string(loc.line + 1);
 }
 
-void CsgEvaluator::checkRecursionAbort() {
-    if (m_aborted || !m_interp || !m_interp->recursionAborted()) return;
+void CsgEvaluator::checkEvalAbort() {
+    if (m_aborted || !m_interp || !m_interp->evalAbort()) return;
+    const Interpreter::EvalAbort& abort = *m_interp->evalAbort();
+    m_aborted = true;
+
     lang::Diagnostic d;
     d.level = lang::DiagLevel::Error;
-    d.loc = m_interp->recursionAbortedLoc();
+    d.loc = abort.loc;
     d.filePath = resolveFilePath(d.loc.fileId);
-    d.message = "Recursion detected calling function '" + m_interp->recursionAbortedFunctionName() + "'";
+
+    if (abort.kind == Interpreter::EvalAbort::Kind::AssertFailed) {
+        d.message = "assert failed";
+        if (!abort.message.empty())
+            d.message += ": " + abort.message;
+        if (m_scene) m_scene->evalDiags.push_back(std::move(d));
+        return;
+    }
+
+    d.message = "Recursion detected calling function '" + abort.functionName + "'";
     appendFileLine(d.message, d.loc);
 
     // TRACE lines: real OpenSCAD's own diagnostic is this ERROR line
@@ -133,21 +150,20 @@ void CsgEvaluator::checkRecursionAbort() {
     // itself (OpenSCAD's exception is caught by the very call frame that
     // detected the recursion, which reports its own current call again) —
     // then each enclosing Interpreter-level function/closure call
-    // (Interpreter::recursionAbortedStack()), then each enclosing
+    // (EvalAbort::stack), then each enclosing
     // CsgEvaluator-level module/builtin call (m_ctxStack — e.g. "echo", or a
     // user module several calls deep), both innermost to outermost.
     auto appendTrace = [&](const std::string& name, const lang::SourceLoc& loc) {
         d.message += "\nTRACE: called by '" + name + "'";
         appendFileLine(d.message, loc);
     };
-    appendTrace(m_interp->recursionAbortedFunctionName(), m_interp->recursionAbortedLoc());
-    for (const auto& frame : m_interp->recursionAbortedStack())
+    appendTrace(abort.functionName, abort.loc);
+    for (const auto& frame : abort.stack)
         appendTrace(frame.name, frame.loc);
     for (auto it = m_ctxStack.rbegin(); it != m_ctxStack.rend(); ++it)
         appendTrace(it->name, it->loc);
 
     if (m_scene) m_scene->evalDiags.push_back(std::move(d));
-    m_aborted = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,13 +171,13 @@ void CsgEvaluator::checkRecursionAbort() {
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
                                   const ColorAttr& color) {
-    // A failed assert() (or a hard recursion-detected abort — see
-    // checkRecursionAbort()) aborts the rest of the script (OpenSCAD
+    // A failed assert() or a recursion-detected abort (see
+    // checkEvalAbort()) aborts the rest of the script (OpenSCAD
     // semantics): every remaining statement anywhere in the tree —
     // siblings, later module-body statements, later for-loop iterations,
     // etc. — funnels through this function, so bailing out here halts all
     // of them without needing a check in each individual loop.
-    checkRecursionAbort();
+    checkEvalAbort();
     if (m_aborted)
         return nullptr;
 
@@ -217,22 +233,17 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
         },
         node);
 
-    // A recursion abort discovered anywhere during this node's own
+    // An abort discovered anywhere during this node's own
     // evaluation — not just a nested child statement, but this node's own
     // parameter/argument evaluation (e.g. evalPrimitive's `cube(crash())`,
     // evalTransform's matrix params, a module call's own args) — must
     // discard whatever `result` was just built rather than let it become
     // part of the scene. Real OpenSCAD's exception-based unwind means the
     // triggering statement never produces geometry at all, not even a
-    // degenerate leaf built from the resulting undef param; without this,
-    // only echo()/assert() (which have their own inline checks, needed
-    // separately since they push a side effect — an echo message or
-    // diagnostic — *during* evalModuleCall, before this point ever runs)
-    // got that right, and everything else funneling through evalNode
-    // (primitives, transforms, booleans, module calls, ...) would still
-    // contribute one partially-evaluated node before the *next* evalNode()
-    // call caught the abort.
-    checkRecursionAbort();
+    // degenerate leaf built from the resulting undef param. Without
+    // this, the node would still contribute one partially-evaluated result
+    // before the *next* evalNode() call caught the abort.
+    checkEvalAbort();
     if (m_aborted)
         return nullptr;
 
@@ -829,60 +840,6 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
 }
 
 // ---------------------------------------------------------------------------
-// formatValue — convert a Value to a human-readable string (for echo/assert)
-// ---------------------------------------------------------------------------
-std::string CsgEvaluator::formatValue(const Value& v) {
-    if (v.isNumber()) {
-        char buf[64];
-        double n = v.asNumber();
-        // NaN's sign bit isn't meaningful per IEEE 754 (and C++'s 0.0/0.0
-        // can produce either), but %g would print "-nan" for a negative
-        // sign bit; OpenSCAD always prints plain "nan" regardless.
-        if (std::isnan(n)) return "nan";
-        if (std::isinf(n)) return n < 0 ? "-inf" : "inf";
-        if (n == static_cast<double>(static_cast<long long>(n)) && n > -1e15 && n < 1e15)
-            std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(n));
-        else
-            std::snprintf(buf, sizeof(buf), "%g", n);
-        return buf;
-    }
-    if (v.isBool())
-        return v.asBool() ? "true" : "false";
-    if (v.isString())
-        return "\"" + v.asString() + "\"";
-    if (v.isUndef())
-        return "undef";
-    if (v.isVector()) {
-        std::string s = "[";
-        for (std::size_t i = 0; i < v.asVec().size(); ++i) {
-            if (i > 0)
-                s += ", ";
-            s += formatValue(v.asVec()[i]);
-        }
-        s += "]";
-        return s;
-    }
-    if (v.isRange()) {
-        return "[" + formatValue(Value::fromNumber(v.rangeStart)) + " : " +
-               formatValue(Value::fromNumber(v.rangeStep)) + " : " +
-               formatValue(Value::fromNumber(v.rangeEnd)) + "]";
-    }
-    if (v.isFunction()) {
-        std::string s = "function(";
-        if (v.closure && v.closure->def) {
-            const auto& params = v.closure->def->params;
-            for (std::size_t i = 0; i < params.size(); ++i) {
-                if (i > 0) s += ", ";
-                s += params[i].name;
-            }
-        }
-        s += ")";
-        return s;
-    }
-    return "undef";
-}
-
-// ---------------------------------------------------------------------------
 // Module call — bind args, evaluate body, restore environment
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::mat4& xform,
@@ -900,55 +857,17 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     if (call.name == "children")
         return evalChildren(call, xform, color);
 
-    // ---- Built-in: echo(...) ----
+    // ---- Built-in: echo(...) / assert(cond [, msg]) ----
+    // checkEvalAbort() is called here, rather than left to evalNode(), so
+    // that this call is still on m_ctxStack and gets its own TRACE line.
     if (call.name == "echo") {
-        if (m_scene) {
-            std::string msg = "ECHO:";
-            bool first = true;
-            for (const auto& arg : call.args) {
-                Value v = m_interp->evaluate(*arg.value);
-                // A recursion-detected abort mid-argument must suppress
-                // this echo's own message entirely (matches real OpenSCAD:
-                // `echo(crash())` never prints anything, since evaluating
-                // the argument never completes) rather than falling through
-                // to print whatever partial/undef value came back.
-                checkRecursionAbort();
-                if (m_aborted) return nullptr;
-                msg += first ? " " : ", ";
-                first = false;
-                if (!arg.name.empty()) msg += arg.name + " = ";
-                msg += formatValue(v);
-            }
-            m_scene->echoMessages.push_back(std::move(msg));
-        }
+        m_interp->runEcho(call.args);
+        checkEvalAbort();
         return nullptr;
     }
-
-    // ---- Built-in: assert(cond [, msg]) ----
     if (call.name == "assert") {
-        if (!call.args.empty() && m_scene) {
-            Value cond = m_interp->evaluate(*call.args[0].value);
-            // Same reasoning as echo() above: a recursion abort inside the
-            // condition itself should report as a recursion error, not an
-            // assert failure (bool(undef) would otherwise read as false and
-            // push the wrong diagnostic message below).
-            checkRecursionAbort();
-            if (m_aborted) return nullptr;
-            if (!bool(cond)) {
-                lang::Diagnostic d;
-                d.level = lang::DiagLevel::Error;
-                d.loc = call.loc;
-                d.filePath = resolveFilePath(call.loc.fileId);
-                if (call.args.size() >= 2) {
-                    Value msgVal = m_interp->evaluate(*call.args[1].value);
-                    d.message = "assert failed: " + formatValue(msgVal);
-                } else {
-                    d.message = "assert failed";
-                }
-                m_scene->evalDiags.push_back(std::move(d));
-                m_aborted = true;
-            }
-        }
+        m_interp->runAssert(call.args, call.loc);
+        checkEvalAbort();
         return nullptr;
     }
 
@@ -1337,7 +1256,10 @@ CsgNodePtr CsgEvaluator::evalProjection(const ProjectionNode& p, const glm::mat4
 // see CsgLeaf::meshPositions in CsgNode.h.
 // ---------------------------------------------------------------------------
 void CsgEvaluator::reportEvalError(const lang::SourceLoc& loc, std::string msg) {
-    if (m_scene) {
+    // If evaluating an argument aborted (`text(assert(false) "x")`), report
+    // that instead of a misleading complaint about the resulting undef.
+    checkEvalAbort();
+    if (m_scene && !m_aborted) {
         lang::Diagnostic d;
         d.level = lang::DiagLevel::Error;
         d.loc = loc;
