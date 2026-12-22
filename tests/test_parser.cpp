@@ -1471,3 +1471,15 @@ TEST_CASE("Parser:statement-form echo/assert still parse as module calls", "[par
     REQUIRE(asModuleCall(r.roots[0]).name == "echo");
     REQUIRE(asModuleCall(r.roots[1]).name == "assert");
 }
+
+TEST_CASE("Parser:a $special assignment inside a block is kept as a statement",
+          "[parser][issue121]") {
+    // Previously dropped without a diagnostic.
+    auto r = parse("union() { $fn = 9; cube(1); $k = 2; }");
+    REQUIRE(r.roots.size() == 1);
+    const auto& children = std::get<BooleanNode>(*r.roots[0]).children;
+    REQUIRE(children.size() == 3);
+    REQUIRE(asAssign(children[0]).name == "$fn");
+    REQUIRE(asAssign(children[2]).name == "$k");
+    REQUIRE(r.assignments.empty()); // block-local, not file scope
+}

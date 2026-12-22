@@ -403,9 +403,12 @@ precomputed bottom-up hash.
 single flat map, not a real lexical scope stack. Every block-producing
 `evalXxx()` (boolean/transform/if/for/extrusion/offset/projection/color)
 now snapshots it before evaluating its children and restores it after,
-so a local assignment inside a block is
-visible to later statements in that same block but doesn't leak past it —
-this fixed the previous silent-discard bug. What snapshot/restore doesn't
+so a local assignment inside a block doesn't leak past it. Within the block,
+`CsgEvaluator::enterBlock()` runs all of its assignments before any other
+statement, using the same rule as file scope (`Interpreter::runAssignments()`):
+a repeated name keeps its first position but takes its last value. The
+assignments in a block passed to a user module run once per call, before the
+module's body, and aren't counted as children. What snapshot/restore doesn't
 fix: unbound function/module parameters can still resolve to a same-named
 caller variable instead of `undef`, since it's still one flat map rather
 than a real scope chain (tracked in GitHub Issues).

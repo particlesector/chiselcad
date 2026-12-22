@@ -26,6 +26,7 @@ g++ -std=c++20 -O1 -Isrc -Ithird_party -DCHISELCAD_RESOURCE_DIR='"resources/"' \
     src/import/SurfaceLoader.cpp src/import/stb_truetype_impl.cpp \
     src/import/stb_image_impl.cpp src/import/StbFontBackend.cpp \
     src/import/NaiveLtrShaper.cpp src/import/TextLoader.cpp \
+    src/util/ResourcePaths.cpp src/util/ResourcePathsPosix.cpp \
     tests/tools/scad_dump.cpp -lz -o scad_dump
 ```
 

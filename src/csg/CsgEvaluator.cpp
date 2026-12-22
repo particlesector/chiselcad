@@ -172,6 +172,45 @@ void CsgEvaluator::checkEvalAbort() {
     if (m_scene) m_scene->evalDiags.push_back(std::move(d));
 }
 
+// ---------------------------------------------------------------------------
+// Block scope
+// ---------------------------------------------------------------------------
+// Whether a statement in a module call's block is one of its children, as
+// opposed to an assignment or a definition.
+static bool isChild(const AstNode& node) {
+    return !std::holds_alternative<AssignStmt>(node) &&
+           !std::holds_alternative<LocalModuleDefStmt>(node) &&
+           !std::holds_alternative<LocalFunctionDefStmt>(node);
+}
+
+static std::vector<const AssignStmt*> blockAssignments(const std::vector<AstNodePtr>& stmts) {
+    std::vector<const AssignStmt*> out;
+    for (const auto& stmt : stmts)
+        if (const auto* assign = std::get_if<AssignStmt>(stmt.get()))
+            out.push_back(assign);
+    return out;
+}
+
+void CsgEvaluator::enterBlock(const std::vector<AstNodePtr>& stmts) {
+    const auto assignments = blockAssignments(stmts);
+    if (assignments.empty())
+        return;
+    m_interp->runAssignments(assignments);
+    // Checked here so that the enclosing call is still on m_ctxStack and
+    // gets its own TRACE line, even if the block has no other statements.
+    checkEvalAbort();
+}
+
+std::optional<CsgEvaluator::Env> CsgEvaluator::childBlockEnv(const std::vector<AstNodePtr>& stmts) {
+    if (blockAssignments(stmts).empty())
+        return std::nullopt;
+    auto callerEnv = m_interp->snapshotEnv();
+    enterBlock(stmts);
+    auto env = m_interp->snapshotEnv();
+    m_interp->restoreEnv(std::move(callerEnv));
+    return env;
+}
+
 static bool isEchoOrAssert(const ModuleCallNode& call) {
     return call.name == "echo" || call.name == "assert";
 }
@@ -230,21 +269,13 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
                 return evalOffset(n, xform, color);
             else if constexpr (std::is_same_v<T, ProjectionNode>)
                 return evalProjection(n, xform, color);
-            else if constexpr (std::is_same_v<T, AssignStmt>) {
-                // Local assignment as a block statement: mutates the current
-                // scope in place (the enclosing evalXxx call is responsible for
-                // snapshot/restore around its whole child list, so this doesn't
-                // leak past the block it's written in). Produces no geometry.
-                m_interp->assignVar(n.name, *n.value);
-                didInstantiate = false;
-                return nullptr;
-            }
-            else if constexpr (std::is_same_v<T, LocalModuleDefStmt> ||
-                                std::is_same_v<T, LocalFunctionDefStmt>) {
-                // No-op here: evalModuleCall's pre-pass over the enclosing
-                // body already registered every local def (hoisted, like
-                // file-scope defs) before this loop started. Produces no
-                // geometry.
+            else if constexpr (std::is_same_v<T, AssignStmt> ||
+                               std::is_same_v<T, LocalModuleDefStmt> ||
+                               std::is_same_v<T, LocalFunctionDefStmt>) {
+                // No-op here: enterBlock() already ran the block's
+                // assignments, and evalModuleCall's pre-pass over the
+                // enclosing body registered every local def, both before
+                // the block's first statement. Produces no geometry.
                 didInstantiate = false;
                 return nullptr;
             }
@@ -476,10 +507,11 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
     if (isLocalSpaceOp)
         bnode.transform = xform;
 
-    // Local assignments among the children (see AssignStmt in evalNode) are
-    // scoped to this block: save/restore around the whole child list so they
-    // don't leak into whatever follows this node in the enclosing scope.
+    // Local assignments among the children (see enterBlock) are scoped to
+    // this block: save/restore around the whole child list so they don't
+    // leak into whatever follows this node in the enclosing scope.
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(b.children);
     // A child statement that itself produces no geometry (e.g. a bare
     // `render();`/`linear_extrude();` with no body of its own) evaluates to
     // nullptr here — for union()/difference()/hull() that's correctly a
@@ -532,6 +564,7 @@ CsgNodePtr CsgEvaluator::evalTransform(const TransformNode& t, const glm::mat4& 
     std::vector<CsgNodePtr> children;
     children.reserve(t.children.size());
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(t.children);
     for (const auto& child : t.children) {
         if (auto c = evalNode(*child, combined, color))
             children.push_back(std::move(c));
@@ -734,6 +767,7 @@ CsgNodePtr CsgEvaluator::evalChildGroup(const std::vector<AstNodePtr>& nodes,
     std::vector<CsgNodePtr> children;
     children.reserve(nodes.size());
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(nodes);
     for (const auto& child : nodes) {
         bool instantiated = false;
         if (auto c = evalNode(*child, xform, color, &instantiated))
@@ -778,6 +812,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
     // which point every outer clause's variable is already set in m_env.
     std::function<void(std::size_t)> runClause = [&](std::size_t idx) {
         if (idx == node.clauses.size()) {
+            enterBlock(node.children); // once per iteration
             for (const auto& child : node.children)
                 if (auto c = evalNode(*child, xform, color))
                     all.push_back(std::move(c));
@@ -895,6 +930,13 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
 
     const ModuleDef& def = *it->second;
 
+    // The child block's assignments run once per call, before the arguments
+    // and the body and whether or not the body uses children(). That timing
+    // matches OpenSCAD 2021.01, but there the arguments also see these
+    // assignments, and the body their $-variables; here only the children do
+    // (issue #135).
+    const std::optional<Env> childEnv = childBlockEnv(call.children);
+
     // Argument *values* are evaluated in the caller's scope (so e.g.
     // `foo(x)` sees the caller's local `x`) — must happen before
     // beginCallScope() switches m_env away from it. The values themselves
@@ -944,8 +986,13 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     }
 
     // Expose $children count and push the children context for children() access
-    m_interp->setVar("$children", Value::fromNumber(static_cast<double>(call.children.size())));
-    m_childrenStack.push_back({&call.children, &savedEnv});
+    ChildrenFrame frame;
+    frame.env = childEnv ? &*childEnv : &savedEnv;
+    for (const auto& child : call.children)
+        if (isChild(*child))
+            frame.children.push_back(child.get());
+    m_interp->setVar("$children", Value::fromNumber(static_cast<double>(frame.children.size())));
+    m_childrenStack.push_back(std::move(frame));
     m_interp->pushModuleName(call.name);
 
     // Local module/function definitions (see LocalModuleDefStmt/
@@ -985,6 +1032,7 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     // Evaluate the module body and collect geometry
     std::vector<CsgNodePtr> all;
     ++m_moduleDepth;
+    enterBlock(def.body); // after the local functions, which its assignments may call
     for (const auto& child : def.body) {
         if (auto c = evalNode(*child, xform, color))
             all.push_back(std::move(c));
@@ -1027,13 +1075,10 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
         return nullptr;
     }
 
-    ChildrenFrame frame = m_childrenStack.back();
-    const auto* activeChildren = frame.children;
-    if (!activeChildren)
-        return nullptr;
-
     // Pop current frame so nested children() calls see the parent context
+    ChildrenFrame frame = std::move(m_childrenStack.back());
     m_childrenStack.pop_back();
+    const auto& activeChildren = frame.children;
 
     // children(i)'s index expression is written in the *callee* module body,
     // so evaluate it in the callee's (still-active) scope, before switching
@@ -1067,13 +1112,13 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
     // (still-active) parameter bindings. Swap to the caller's env for the
     // duration of this evaluation, then restore the callee's env afterward.
     auto calleeEnv = m_interp->snapshotEnv();
-    m_interp->restoreEnv(*frame.callerEnv);
+    m_interp->restoreEnv(*frame.env);
 
     std::vector<CsgNodePtr> all;
 
     if (call.args.empty()) {
         // children() — evaluate all children
-        for (const auto& child : *activeChildren) {
+        for (const AstNode* child : activeChildren) {
             if (auto c = evalNode(*child, xform, color))
                 all.push_back(std::move(c));
         }
@@ -1084,8 +1129,9 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
         if (singleChild)
             instantiated = false;
         for (int idx : indices) {
-            if (idx < 0 || idx >= static_cast<int>(activeChildren->size())) continue;
-            const AstNode& child = *(*activeChildren)[static_cast<std::size_t>(idx)];
+            if (idx < 0 || idx >= static_cast<int>(activeChildren.size()))
+                continue;
+            const AstNode& child = *activeChildren[static_cast<std::size_t>(idx)];
             if (auto c = evalNode(child, xform, color, singleChild ? &instantiated : nullptr))
                 all.push_back(std::move(c));
         }
@@ -1177,6 +1223,7 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
     // The outer xform is stored in ext.transform and applied to the final solid.
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(e.children);
     for (const auto& child : e.children) {
         if (auto c = evalNode(*child, identity, color))
             ext.children.push_back(std::move(c));
@@ -1207,6 +1254,7 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
 
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(o.children);
     for (const auto& child : o.children) {
         if (auto c = evalNode(*child, identity, color))
             off.children.push_back(std::move(c));
@@ -1234,6 +1282,7 @@ CsgNodePtr CsgEvaluator::evalProjection(const ProjectionNode& p, const glm::mat4
 
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(p.children);
     for (const auto& child : p.children) {
         if (auto c = evalNode(*child, identity, color))
             proj.children.push_back(std::move(c));
@@ -1726,6 +1775,7 @@ CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4&
 
     const glm::mat4 identity{1.0f};
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(call.children);
     for (const auto& child : call.children) {
         if (auto c = evalNode(*child, identity, color))
             r.children.push_back(std::move(c));
@@ -1743,6 +1793,7 @@ CsgNodePtr CsgEvaluator::evalLet(const LetNode& node, const glm::mat4& xform,
     auto savedEnv = m_interp->snapshotEnv();
     for (const auto& [name, valExpr] : node.bindings)
         m_interp->assignVar(name, *valExpr);
+    enterBlock(node.children);
 
     std::vector<CsgNodePtr> all;
     for (const auto& child : node.children) {
@@ -1788,6 +1839,7 @@ CsgNodePtr CsgEvaluator::evalColor(const ColorNode& node, const glm::mat4& xform
     std::vector<CsgNodePtr> children;
     children.reserve(node.children.size());
     auto savedEnv = m_interp->snapshotEnv();
+    enterBlock(node.children);
     for (const auto& child : node.children) {
         if (auto c = evalNode(*child, xform, cur))
             children.push_back(std::move(c));
