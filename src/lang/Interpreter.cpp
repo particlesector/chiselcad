@@ -207,9 +207,8 @@ static bool valEqRec(const Value& a, const Value& b) {
 
 // ---------------------------------------------------------------------------
 // Arithmetic on Values, matching OpenSCAD 2021.01 except where noted: vectors
-// nest to any depth
-// for the element-wise operations, and an operand of the wrong type gives
-// undef for that element only, not for the whole result.
+// nest to any depth for the element-wise operations, and an operand of the
+// wrong type gives undef for that element only, not for the whole result.
 // ---------------------------------------------------------------------------
 static std::optional<std::vector<double>> toNumbers(const Value& v) {
     if (!v.isVector()) return std::nullopt;
@@ -298,6 +297,7 @@ static Value arithmetic(BinaryExpr::Op op, const Value& a, const Value& b) {
         // collapsing them to undef.
         case BinaryExpr::Op::Div: return Value::fromNumber(l / r);
         case BinaryExpr::Op::Mod: return Value::fromNumber(std::fmod(l, r));
+        case BinaryExpr::Op::Pow: return Value::fromNumber(std::pow(l, r));
         default: return Value::undef();
         }
     }
@@ -609,7 +609,8 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             case BinaryExpr::Op::Sub:
             case BinaryExpr::Op::Mul:
             case BinaryExpr::Op::Div:
-            case BinaryExpr::Op::Mod: return arithmetic(node.op, lv, rv);
+            case BinaryExpr::Op::Mod:
+            case BinaryExpr::Op::Pow: return arithmetic(node.op, lv, rv);
             case BinaryExpr::Op::Eq:  return Value::fromBool(valEqRec(lv, rv));
             case BinaryExpr::Op::Ne:  return Value::fromBool(!valEqRec(lv, rv));
             default: break;

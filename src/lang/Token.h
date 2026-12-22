@@ -114,6 +114,7 @@ enum class TokenKind : uint8_t {
     Star,    // *
     Slash,   // /
     Percent, // %
+    Caret,   // ^
 
     // CSG modifier prefix — only '#' needs its own token; '%'/'*'/'!' above
     // double as this when the Parser finds them in statement-start position

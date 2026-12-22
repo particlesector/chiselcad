@@ -865,7 +865,21 @@ ExprPtr Parser::parseUnary() {
         auto operand = parseUnary();
         return makeExpr(UnaryExpr{UnaryExpr::Op::Not, std::move(operand), tok.loc});
     }
-    return parsePostfix();
+    return parsePower();
+}
+
+// '^' binds tighter than a unary operator on its left (-2^2 is -4) but allows
+// one on its right (2^-1). Taking the right side from parseUnary(), which
+// leads back here, is also what makes it right-associative.
+ExprPtr Parser::parsePower() {
+    auto base = parsePostfix();
+    if (!check(TokenKind::Caret)) return base;
+    BinaryExpr bin;
+    bin.op    = BinaryExpr::Op::Pow;
+    bin.loc   = advance().loc;
+    bin.left  = std::move(base);
+    bin.right = parseUnary();
+    return makeExpr(std::move(bin));
 }
 
 // Postfix operators applied to any primary: expr[index], expr.member, expr(args)

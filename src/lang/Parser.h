@@ -76,6 +76,7 @@ private:
     // ---- expressions (Pratt parser) --------------------------------------
     ExprPtr parseExpr(int minPrec = 0);
     ExprPtr parseUnary();
+    ExprPtr parsePower();       // postfix ['^' unary], right-associative
     ExprPtr parsePostfix();     // handles postfix [idx] after primary
     ExprPtr parsePrimary();
     ExprPtr parseLetExpr();

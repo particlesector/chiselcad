@@ -87,7 +87,7 @@ struct VarRef {
 // ---------------------------------------------------------------------------
 struct BinaryExpr {
     enum class Op {
-        Add, Sub, Mul, Div, Mod,
+        Add, Sub, Mul, Div, Mod, Pow,
         Eq,  Ne,
         Lt,  Le,  Gt,  Ge,
         And, Or

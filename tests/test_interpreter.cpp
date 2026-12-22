@@ -905,6 +905,33 @@ TEST_CASE("Interp:invalid vector and matrix products are undef", "[interp][issue
     });
 }
 
+TEST_CASE("Interp:the ^ operator's value, precedence and associativity", "[interp][issue126]") {
+    checkArith({
+        {"2^3", "8"},
+        {"2^0.5 == sqrt(2)", "true"},
+        {"2^3^2", "512"},  // right-associative
+        {"-2^2", "-4"},    // tighter than a unary minus on its left...
+        {"!2^2", "false"},
+        {"(-2)^2", "4"},
+        {"2^-1", "0.5"},   // ...but allows one on its right
+        {"2^-1^2", "0.5"},
+        {"-2^-2", "-0.25"},
+        {"2 * 3^2", "18"}, // tighter than * and /
+        {"2^3 * 2", "16"},
+        {"1 / 2^2", "0.25"},
+        {"2^3 == 8", "true"},
+        {"[1,2,3][1]^2", "4"}, // looser than indexing
+        {"[1,2,3].z^2", "9"},
+        {"0^0", "1"},
+        {"(-8)^(1/3)", "nan"},
+        {"[1,2]^2", "undef"}, // numbers only
+        {"2^[1,2]", "undef"},
+        {"2^undef", "undef"},
+        {"\"a\"^2", "undef"},
+        {"2^true", "undef"},
+    });
+}
+
 TEST_CASE("Interp:adding, subtracting and negating nest", "[interp][issue124]") {
     checkArith({
         {"[1,2,3] + [1,2,3]", "[2, 4, 6]"},
