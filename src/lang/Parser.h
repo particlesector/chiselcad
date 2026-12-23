@@ -75,9 +75,9 @@ private:
     template <typename Node>
     ExprPtr parsePrefixCallExpr();          // assert(args) [body] / echo(args) [body]
     ExprPtr parseFunctionLit();             // function(params) expr — a function-literal value
-    // One element of a list, or (if inClause) what a comprehension clause
-    // applies to: a plain expression, or another clause.
-    ListCompBodyPtr parseListCompBody(bool inClause);
+    // One element of a list, or what a comprehension clause applies to: a plain
+    // expression, or another clause, which can be in parentheses if allowParens.
+    ListCompBodyPtr parseListCompBody(bool allowParens);
     // Whether the tokens from this offset on start a comprehension clause
     // rather than an expression. Only needed after a '('.
     bool startsListCompClause(int offset) const;

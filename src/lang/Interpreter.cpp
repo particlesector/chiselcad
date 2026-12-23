@@ -1070,16 +1070,20 @@ void Interpreter::collectListCompBody(const ListCompBody& clause, std::vector<Va
         break;
     case ListCompBody::Kind::Each: {
         std::vector<Value> values;
+        const long long before = m_listCompBudget;
         if (body.body->kind == ListCompBody::Kind::Expr)
             values.push_back(evaluate(*body.body->expr));
         else
             collectListCompBody(*body.body, values);
+        // Whatever a comprehension has just produced is paid for already.
+        long long prepaid = before - m_listCompBudget;
         for (const auto& v : values)
             for (auto& e : iterationValues(v)) {
-                if (m_listCompBudget <= 0)
+                long long& budget = prepaid > 0 ? prepaid : m_listCompBudget;
+                if (budget <= 0)
                     return;
                 out.push_back(std::move(e));
-                --m_listCompBudget;
+                --budget;
             }
         break;
     }

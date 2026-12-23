@@ -674,7 +674,7 @@ ExprPtr Parser::parsePrimary() {
 
         // A comprehension clause can only be a list element, not the start of
         // a range.
-        ListCompBodyPtr first = parseListCompBody(/*inClause=*/false);
+        ListCompBodyPtr first = parseListCompBody(/*allowParens=*/false);
         if (first->isClause() && check(TokenKind::RBracket)) {
             advance();
             return makeExpr(ListCompExpr{std::move(first), loc});
@@ -706,7 +706,7 @@ ExprPtr Parser::parsePrimary() {
         vlit.elements.push_back(std::move(firstElem));
         while (match(TokenKind::Comma)) {
             if (check(TokenKind::RBracket)) break;
-            vlit.elements.push_back(toVectorElem(parseListCompBody(/*inClause=*/false)));
+            vlit.elements.push_back(toVectorElem(parseListCompBody(/*allowParens=*/true)));
         }
         expect(TokenKind::RBracket, "expected ']'");
         return makeExpr(std::move(vlit));
@@ -939,12 +939,13 @@ ExprPtr Parser::parsePrefixCallExpr() {
 // parseListCompBody — one element of a list, or the body of a clause:
 //   expr | each body | if (cond) body [else body] | let (x = expr, ...) body
 //   | for (x = source, ...) body | for (x = expr, ...; cond; x = expr, ...) body
-// A clause that another one applies to may be in parentheses.
+// With allowParens, a clause may be in parentheses. That's the case when another
+// clause applies to it, and for every element of a list but the first.
 // ---------------------------------------------------------------------------
-ListCompBodyPtr Parser::parseListCompBody(bool inClause) {
-    if (inClause && check(TokenKind::LParen) && startsListCompClause(1)) {
+ListCompBodyPtr Parser::parseListCompBody(bool allowParens) {
+    if (allowParens && check(TokenKind::LParen) && startsListCompClause(1)) {
         advance();
-        auto inner = parseListCompBody(/*inClause=*/false);
+        auto inner = parseListCompBody(/*allowParens=*/false);
         expect(TokenKind::RParen, "expected ')'");
         return inner;
     }
@@ -958,15 +959,15 @@ ListCompBodyPtr Parser::parseListCompBody(bool inClause) {
         expect(TokenKind::LParen, "expected '(' after 'if'");
         body->condition = parseExpr();
         expect(TokenKind::RParen, "expected ')' after if-condition");
-        body->thenBody = parseListCompBody(/*inClause=*/true);
+        body->thenBody = parseListCompBody(/*allowParens=*/true);
         if (match(TokenKind::Else))
-            body->elseBody = parseListCompBody(/*inClause=*/true);
+            body->elseBody = parseListCompBody(/*allowParens=*/true);
         return body;
     }
 
     if (match(TokenKind::Each)) {
         body->kind = Kind::Each;
-        body->body = parseListCompBody(/*inClause=*/true);
+        body->body = parseListCompBody(/*allowParens=*/true);
         return body;
     }
 
@@ -974,7 +975,7 @@ ListCompBodyPtr Parser::parseListCompBody(bool inClause) {
         expect(TokenKind::LParen, "expected '(' after 'let'");
         auto bindings = parseBindings("expected variable name");
         expect(TokenKind::RParen, "expected ')'");
-        auto inner = parseListCompBody(/*inClause=*/true);
+        auto inner = parseListCompBody(/*allowParens=*/true);
         if (inner->kind == Kind::Expr) {
             // An ordinary let expression, which can also start a range.
             const SourceLoc loc = body->loc;
@@ -998,7 +999,7 @@ ListCompBodyPtr Parser::parseListCompBody(bool inClause) {
             body->updates = parseBindings("expected loop variable");
         }
         expect(TokenKind::RParen, "expected ')' after for-clause");
-        body->body = parseListCompBody(/*inClause=*/true);
+        body->body = parseListCompBody(/*allowParens=*/true);
         return body;
     }
 

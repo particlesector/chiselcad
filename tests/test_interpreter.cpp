@@ -1877,7 +1877,25 @@ TEST_CASE("Interp:list comprehensions among other elements", "[interpreter][issu
     CHECK(listOf("[let(a=3) a, let(a=4) for (i=[0:1]) a+i]") == "[3, 4, 5]");
     CHECK(listOf("[[for (i=[1:2]) i], for (i=[1:2]) [i]]") == "[[1, 2], [1], [2]]");
     CHECK(listOf("[each if (true) [1,2]]") == "[1, 2]");
+    // Any but the first can be in parentheses.
+    CHECK(listOf("[0, (for (i=[1,2]) i), (each [3,4]), (let(a=5) if (true) a)]") ==
+          "[0, 1, 2, 3, 4, 5]");
+    CHECK(listOf("[0, (let(a=2) a)*3, (1)+2]") == "[0, 6, 3]");
     CHECK(listOf("[for (i=[let(a=1) a : 3]) i]") == "[1, 2, 3]"); // still a range
+}
+
+TEST_CASE("Interp:each doesn't count elements twice", "[interpreter][issue108]") {
+    // Well within the limit of 1,000,000 elements, but not if counted twice.
+    const std::string loop = "for (i=[0:599], j=[0:999])";
+    for (const std::string& list :
+         {"[each " + loop + " i]", "[" + loop + " each if (true) i]",
+          "[each each " + loop + " i]", "[each [" + loop + " i]]",
+          "[for (k=[0]) each [" + loop + " i]]", "[" + loop + " each [i]]"}) {
+        INFO(list);
+        CHECK(evalNum("len(" + list + ")") == 600000);
+    }
+    // Elements inside others still count: this stops after 100 of them.
+    CHECK(evalNum("len([for (i=[0:999]) each [[for (j=[0:9999]) j]]])") == 100);
 }
 
 TEST_CASE("Interp:a C-style for that never ends is an error", "[interpreter][issue108]") {
