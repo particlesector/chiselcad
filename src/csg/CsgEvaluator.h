@@ -170,8 +170,8 @@ class CsgEvaluator {
     // statement that came out empty (`render();`), false for one that
     // created no node at all in OpenSCAD's terms — an assignment, a local
     // definition, an `if` with no branch to take, an echo()/assert() with
-    // nothing instantiated inside. Only intersection() cares: the first
-    // empties it, the second is skipped.
+    // nothing instantiated inside. Only intersection(), intersection_for() and
+    // difference() care: see isEmptyOperand().
     CsgNodePtr evalNode(const chisel::lang::AstNode& node, const glm::mat4& xform,
                         const ColorAttr& color, bool* instantiated = nullptr);
     CsgNodePtr evalPrimitive(const chisel::lang::PrimitiveNode& p, const glm::mat4& xform,

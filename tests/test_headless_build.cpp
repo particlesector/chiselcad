@@ -506,3 +506,9 @@ TEST_CASE("runBuild: reports the parser's warnings if the build succeeds", "[hea
     CHECK(result.diags[1].message == "Too many unnamed arguments supplied to translate()");
     CHECK(result.diags[2].level == chisel::lang::DiagLevel::Info);
 }
+
+TEST_CASE("Volume: intersection_for() with an empty part", "[headless][issue145]") {
+    CHECK(volumeOf("intersection_for(i=[0:1]) { if (i==0) cube(3); else union() {} }") == 0.0);
+    CHECK(volumeOf("intersection_for(i=[0:1]) { if (i==0) cube(3); else cube(0); }") == 0.0);
+    CHECK(volumeOf("intersection_for(i=[0:1]) { if (i==0) cube(3); }") == Approx(27.0));
+}

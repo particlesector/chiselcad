@@ -3572,3 +3572,30 @@ TEST_CASE("CsgEval:a difference() that starts from nothing is empty", "[csg][iss
     REQUIRE(s.roots.size() == 1);
     CHECK(asBool(s.roots[0]).children.size() == 2);
 }
+
+// Every result below was checked against OpenSCAD 2021.01.
+TEST_CASE("CsgEval:intersection_for() with an empty operand is empty", "[csg][issue145]") {
+    auto rootsWith = [](const std::string& other) {
+        return evaluate("module e() {} intersection_for (i = [0:1]) {" + other + "}").roots.size();
+    };
+    for (const char* stmt : {"group();", "render();", "e();", "let (a = 1) {}",
+                             "for (i = []) cube(1);", "intersection_for (k = [0]) {}"}) {
+        INFO(stmt);
+        CHECK(rootsWith(std::string("cube(3); ") + stmt) == 0);
+        CHECK(rootsWith(std::string("if (i == 0) cube(3); else ") + stmt) == 0);
+    }
+    // Skipped as a statement of its own, but taking an `else` is enough to count.
+    for (const char* stmt :
+         {"echo(1);", "%cube(1);", "%group();", "*cube(1);", "if (false) cube(1);", "{}"}) {
+        INFO(stmt);
+        CHECK(rootsWith(std::string("cube(3); ") + stmt) == 1);
+        CHECK(rootsWith(std::string("if (i == 0) cube(3); else ") + stmt) == 0);
+    }
+    CHECK(rootsWith("if (i == 0) cube(3);") == 1);
+
+    // The remaining iterations still run.
+    CHECK(echoes(evaluate("intersection_for (i = [0:2]) { group(); echo(i); }")) ==
+          Echoes{"0", "1", "2"});
+    // for() is a union.
+    CHECK(evaluate("for (i = [0:1]) { cube(3); group(); }").roots.size() == 1);
+}

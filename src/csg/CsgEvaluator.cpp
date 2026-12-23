@@ -507,6 +507,18 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
 // ---------------------------------------------------------------------------
 // Boolean — preserve the tree structure, pass xform down to children
 // ---------------------------------------------------------------------------
+// Whether a child for which evalNode() returned nullptr still counts as an
+// operand, just an empty one.
+//
+// A child that wasn't a geometry statement in the first place (see evalNode's
+// `instantiated`) doesn't: upstream's own corpus test says "Non-geometry
+// (echo) statement as first child should be ignored", and the same goes for
+// e.g. `if (false) cube(1);`. Neither does a '%'-backgrounded one, which isn't
+// part of the main tree.
+static bool isEmptyOperand(const AstNode& child, bool instantiated) {
+    return instantiated && !(astModifiers(child) & ModBackground);
+}
+
 CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xform,
                                      const ColorAttr& color) {
     CsgBoolean bnode;
@@ -543,19 +555,13 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
     // an intersection() with nothing is empty, and so is a difference() that
     // starts from nothing: the next child mustn't take the first one's place.
     // The other children are still evaluated, for their side effects.
-    //
-    // A child that wasn't a geometry statement in the first place (see
-    // evalNode's `instantiated`) is skipped instead: upstream's own corpus
-    // test says "Non-geometry (echo) statement as first child should be
-    // ignored", and the same goes for e.g. `if (false) cube(1);`. So is a
-    // '%'-backgrounded one, which isn't part of the main tree.
     bool isFirst = true;
     bool isEmpty = false;
     for (const auto& child : b.children) {
         bool instantiated = false;
         if (auto c = evalNode(*child, childXform, color, &instantiated)) {
             bnode.children.push_back(std::move(c));
-        } else if (instantiated && !(astModifiers(*child) & ModBackground)) {
+        } else if (isEmptyOperand(*child, instantiated)) {
             isEmpty = isEmpty || bnode.op == CsgBoolean::Op::Intersection ||
                       (bnode.op == CsgBoolean::Op::Difference && isFirst);
         } else {
@@ -814,6 +820,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
         return nullptr;
 
     std::vector<CsgNodePtr> all;
+    bool isEmpty = false;
 
     // Multi-variable for (var1 = ..., var2 = ..., ...) iterates the
     // Cartesian product of all clauses as nested loops, outermost = first
@@ -825,9 +832,13 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
     std::function<void(std::size_t)> runClause = [&](std::size_t idx) {
         if (idx == node.clauses.size()) {
             enterBlock(node.children); // once per iteration
-            for (const auto& child : node.children)
-                if (auto c = evalNode(*child, xform, color))
+            for (const auto& child : node.children) {
+                bool instantiated = false;
+                if (auto c = evalNode(*child, xform, color, &instantiated))
                     all.push_back(std::move(c));
+                else if (node.isIntersection && isEmptyOperand(*child, instantiated))
+                    isEmpty = true; // but run the other iterations, for their side effects
+            }
             return;
         }
 
@@ -845,7 +856,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
     };
     runClause(0);
 
-    if (all.empty())
+    if (isEmpty || all.empty())
         return nullptr;
     if (all.size() == 1)
         return all[0];
