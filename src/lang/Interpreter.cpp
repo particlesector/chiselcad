@@ -392,10 +392,10 @@ static bool isSpecial(const std::string& name) {
     return !name.empty() && name[0] == '$';
 }
 
-Interpreter::ScopeGuard::ScopeGuard(Interpreter& interp, ScopePtr scope)
+Interpreter::ScopeGuard::ScopeGuard(Interpreter& interp, ScopePtr scope, bool ends)
     : m_interp(interp), m_previous(std::exchange(interp.m_scope, std::move(scope))),
       m_mark(interp.m_specialsLog.size()),
-      m_previousMark(std::exchange(interp.m_specialsMark, m_mark)) {}
+      m_previousMark(std::exchange(interp.m_specialsMark, m_mark)), m_ends(ends) {}
 
 Interpreter::ScopeGuard::~ScopeGuard() {
     auto& log = m_interp.m_specialsLog;
@@ -408,7 +408,9 @@ Interpreter::ScopeGuard::~ScopeGuard() {
         log.pop_back();
     }
     m_interp.m_specialsMark = m_previousMark;
-    CapturedScopes::reclaim(std::exchange(m_interp.m_scope, std::move(m_previous)));
+    ScopePtr left = std::exchange(m_interp.m_scope, std::move(m_previous));
+    if (m_ends)
+        CapturedScopes::reclaim(std::move(left));
 }
 
 void Interpreter::replaceScope(const ScopePtr& parent) {
@@ -574,6 +576,7 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             // Closures may still refer to the current scope, so the bindings
             // get their own. The caller's ScopeGuard cleans up.
             m_scope = std::make_shared<Scope>(m_scope);
+            m_scope->endsWithParent = true;
             for (const auto& [name, valExpr] : let->bindings)
                 assignVar(name, *valExpr);
             body = let->body.get();

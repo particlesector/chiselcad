@@ -55,29 +55,29 @@ void CapturedScopes::add(const ScopePtr& scope) {
 // Whether nothing refers to scope but the caller's one pointer and closures
 // that in turn only the scope's own variables refer to.
 static bool onlyReferencedByItself(const ScopePtr& scope) {
-    std::vector<const ClosureEnv*> own;
-    for (const auto& [name, value] : scope->vars) {
-        const auto& closure = value.closure;
-        if (!closure || closure->scope != scope ||
-            std::find(own.begin(), own.end(), closure.get()) != own.end())
-            continue;
-        // Several variables may hold the same closure (`g = f;`).
-        const auto holders =
-            std::count_if(scope->vars.begin(), scope->vars.end(),
-                          [&](const auto& var) { return var.second.closure == closure; });
-        if (closure.use_count() != holders)
+    // How many of the variables hold each closure (`g = f;`).
+    std::unordered_map<const ClosureEnv*, long> holders;
+    for (const auto& [name, value] : scope->vars)
+        if (value.closure && value.closure->scope == scope)
+            ++holders[value.closure.get()];
+    if (scope.use_count() != static_cast<long>(holders.size()) + 1)
+        return false;
+    for (const auto& [name, value] : scope->vars)
+        if (value.closure && value.closure->scope == scope &&
+            value.closure.use_count() != holders[value.closure.get()])
             return false;
-        own.push_back(closure.get());
-    }
-    return scope.use_count() == static_cast<long>(own.size()) + 1;
+    return true;
 }
 
 void CapturedScopes::reclaim(ScopePtr scope) {
     while (scope) {
         if (scope->captured && onlyReferencedByItself(scope))
             const auto vars = std::exchange(scope->vars, {});
-        if (scope.use_count() > 1)
-            return; // still in use, and so are the scopes around it
+        // Never looks at a scope that's still active: it couldn't be freed,
+        // and checking it after each call would take time proportional to
+        // the number of variables around the callee.
+        if (!scope->endsWithParent || scope.use_count() > 1)
+            return;
         ScopePtr parent = scope->parent;
         scope = std::move(parent);
     }

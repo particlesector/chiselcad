@@ -42,6 +42,9 @@ struct Scope {
     // Set once a function literal has been evaluated in this scope or inside
     // it.
     bool captured = false;
+    // Set for a scope that stands in for its parent until the call they
+    // belong to is over (a `let` in tail position), so that both end at once.
+    bool endsWithParent = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -64,9 +67,8 @@ class CapturedScopes {
     // Records that a function literal has been evaluated in scope.
     void add(const ScopePtr& scope);
 
-    // Call with a scope that has just been left. Empties it if nothing but
-    // its own variables refers to it, and does the same for the scopes
-    // around it that are no longer in use either.
+    // Call with a scope that has just ended. Empties it if nothing but its
+    // own variables refers to it, and likewise any parents ending with it.
     static void reclaim(ScopePtr scope);
 
   private:

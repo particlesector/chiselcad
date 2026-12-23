@@ -3447,3 +3447,20 @@ TEST_CASE("CsgEval:children see a $-variable the module set to the value it had"
     CHECK(run("module a() { b() { $k = 2; children(); } } module b() children();"
               "a() { $k = 9; echo($k); }") == Echoes{"2"});
 }
+
+TEST_CASE("CsgEval:calls don't get slower with many function literals around them",
+          "[csg][issue136]") {
+    // Leaving a scope must not examine the ones around it, which are still in
+    // use. When it did, this took minutes rather than a fraction of a second.
+    std::string literals;
+    for (int i = 0; i < 1000; ++i)
+        literals += "f" + std::to_string(i) + " = function(x) x + " + std::to_string(i) + ";";
+    const std::string calls = "function g(x) = x + 1; echo(len([for (i = [1:9000]) g(i)]));"
+                              "for (i = [1:2000]) c();";
+    const std::string c = "module c() children();";
+    CHECK(echoes(evaluate(c + literals + calls)) == Echoes{"9000"});
+    CHECK(echoes(evaluate(c + "module m() {" + literals + calls + "} m();")) == Echoes{"9000"});
+    CHECK(echoes(evaluate(c + "module m() {" + literals +
+                          "for (i = [1:2000]) c() if (i == 2000) echo(f999(i)); } m();")) ==
+          Echoes{"2999"});
+}
