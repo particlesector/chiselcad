@@ -547,3 +547,54 @@ cube(x);)",
         REQUIRE(t.loc.fileId == 7);
     }
 }
+
+TEST_CASE("Lexer:unexpected characters are reported whole", "[lexer][issue148]") {
+    auto messages = [](std::string_view src) {
+        Lexer lexer(src);
+        lexer.tokenize();
+        std::vector<std::string> out;
+        for (const auto& d : lexer.diagnostics())
+            out.push_back(d.message);
+        return out;
+    };
+    using Messages = std::vector<std::string>;
+    CHECK(messages("a ~ b") == Messages{"unexpected character '~'"});
+    CHECK(messages("é") == Messages{"unexpected character 'é'"});
+    CHECK(messages("x = 1; €😀") ==
+          Messages{"unexpected character '€'", "unexpected character '😀'"});
+    CHECK(messages("\xE9 1") == Messages{"unexpected byte 0xE9 (the file isn't valid UTF-8)"});
+    // A surrogate, an overlong form, and a number beyond the last codepoint.
+    CHECK(messages("\xED\xA0\x80") ==
+          Messages{"unexpected byte 0xED (the file isn't valid UTF-8)"});
+    CHECK(messages("\xC0\x80") == Messages{"unexpected byte 0xC0 (the file isn't valid UTF-8)"});
+    CHECK(messages("\xF7\xBF\xBF\xBF") ==
+          Messages{"unexpected byte 0xF7 (the file isn't valid UTF-8)"});
+    CHECK(messages("// \xE9\n1").empty());
+    // Non-breaking spaces, in UTF-8 and Latin-1.
+    CHECK(messages("a\xC2\xA0=\xC2\xA0 1;").empty());
+    CHECK(messages("a\xA0= 1;").empty());
+}
+
+// Every result below was checked against OpenSCAD 2021.01.
+TEST_CASE("Lexer:hexadecimal string escapes", "[lexer][issue150]") {
+    auto text = [](std::string_view src) {
+        auto tokens = lex(src);
+        REQUIRE(tokens.size() == 1);
+        return tokens[0].text;
+    };
+    CHECK(text(R"("\x41\x4a\x4A\x7f")") == "AJJ\x7f");
+    CHECK(text(R"("\x4aa")") == "Ja");
+    CHECK(text(R"("\u00e9\u2191")") == "\xC3\xA9\xE2\x86\x91");
+    CHECK(text(R"("\U01f600\U000041")") == "\xF0\x9F\x98\x80" "A");
+    // Not escapes: too few digits, too high for \x, or unknown.
+    CHECK(text(R"("\x4z\x80\u21\U1f600\X41\q")") == "x4zx80u21U1f600X41q");
+    // Not characters.
+    CHECK(text(R"("\x00|\u0000|\ud83d|\U110000")") == " | | | ");
+    CHECK(text("\"a\\\nb\"") == "ab");
+    // OpenSCAD on Linux leaves a \r here, which is no use to anyone.
+    CHECK(text("\"a\\\r\nb\"") == "ab");
+    CHECK(text("\"a\\\rb\"") == "a\rb");
+    // A line break is left out even without a backslash.
+    CHECK(text("\"a\nb\r\nc\"") == "abc");
+    CHECK(text(R"("\\x41")") == "\\x41");
+}

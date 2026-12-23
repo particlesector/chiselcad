@@ -180,33 +180,31 @@ AstNode makeProjectionNode(ModuleCallNode& call, DiagList&) {
 }
 
 // intersection_for() and assign() take any number of variables, in order.
-template <typename AddFn>
-void bindVariables(ModuleCallNode& call, const char* error, DiagList& diags, AddFn add) {
-    for (auto& arg : call.args) {
-        if (arg.name.empty())
-            diags.push_back({DiagLevel::Error, error, call.loc, ""});
-        else
-            add(std::move(arg));
-    }
+void warnUnnamed(const ModuleArg& arg, const ModuleCallNode& call, DiagList& diags) {
+    if (arg.name.empty())
+        diags.push_back({DiagLevel::Warning, kMissingVariableName, call.loc, ""});
 }
 
 // Shares for()'s node, and only differs in how CsgEvaluator combines the
-// iterations' results.
+// iterations' results. Without a name, it still runs once per value.
 AstNode makeIntersectionFor(ModuleCallNode& call, DiagList& diags) {
     auto node = nodeFor<ForNode>(call);
     node.isIntersection = true;
-    bindVariables(call, "expected loop variable in intersection_for()", diags, [&](ModuleArg arg) {
+    for (auto& arg : call.args) {
+        warnUnnamed(arg, call, diags);
         node.clauses.push_back({std::move(arg.name), std::move(arg.value)});
-    });
+    }
     return node;
 }
 
 // assign(x = ..., ...) { ... } is the deprecated statement form of let().
 AstNode makeAssignNode(ModuleCallNode& call, DiagList& diags) {
     auto node = nodeFor<LetNode>(call);
-    bindVariables(call, "expected variable name in assign()", diags, [&](ModuleArg arg) {
-        node.bindings.emplace_back(std::move(arg.name), std::move(arg.value));
-    });
+    for (auto& arg : call.args) {
+        warnUnnamed(arg, call, diags);
+        if (!arg.name.empty())
+            node.bindings.emplace_back(std::move(arg.name), std::move(arg.value));
+    }
     return node;
 }
 

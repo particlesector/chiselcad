@@ -126,6 +126,13 @@ TEST_CASE("SourceLoader:missing included file is reported with a diagnostic", "[
     REQUIRE(sawMissing);
 }
 
+TEST_CASE("SourceLoader:including a directory is reported", "[source-loader]") {
+    auto loaded = loadSource(fixture("missing/directory.scad"));
+    REQUIRE(loaded.diagnostics.size() == 2);
+    for (const auto& d : loaded.diagnostics)
+        CHECK(d.message.find("cannot open included file") != std::string::npos);
+}
+
 // ---------------------------------------------------------------------------
 // Missing root file — reported, not thrown/crashed.
 // ---------------------------------------------------------------------------

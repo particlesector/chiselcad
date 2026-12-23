@@ -101,6 +101,7 @@ chiselcad/
     │   ├── Value.h             # Runtime value type used by the interpreter
     │   ├── Parser.h/cpp       # Recursive descent, error recovery
     │   ├── Builtins.h/cpp     # Tells builtin modules from user-defined ones (§5.2)
+    │   ├── DegreeTrig.h       # sin(), cos(), ... in degrees, exact at special angles
     │   ├── Interpreter.h/cpp  # Expression evaluation, built-ins, variable env
     │   ├── SourceLoader.h/cpp # include/use resolution, circular-include detection
     │   └── Diagnostic.h
@@ -122,6 +123,7 @@ chiselcad/
     │   ├── AmfLoader.h/cpp    # import() AMF mesh parsing (MiniXml)
     │   ├── SurfaceLoader.h/cpp # surface() .dat/.png heightmap parsing
     │   ├── StbFontBackend.h/cpp # stb_truetype glyph outline/metric extraction
+    │   ├── FontLibrary.h/cpp  # Finds text()'s font by name, among those the script `use`s
     │   ├── NaiveLtrShaper.h/cpp # Simple left-to-right text layout
     │   └── TextLoader.h/cpp   # Orchestrates the two into 2-D contours for text()
     ├── render/

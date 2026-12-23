@@ -98,6 +98,15 @@ bool Parser::match(TokenKind k) {
     return false;
 }
 
+// Like in OpenSCAD, a comma may be repeated, or come before the first item of
+// most lists. That doesn't add an item: f(1,,2) has two arguments.
+bool Parser::skipCommas() {
+    const bool found = check(TokenKind::Comma);
+    while (match(TokenKind::Comma)) {
+    }
+    return found;
+}
+
 const Token& Parser::expect(TokenKind k, const char* msg) {
     if (check(k)) return advance();
     addError(msg, peek().loc);
@@ -415,24 +424,8 @@ AstNodePtr Parser::parseFor() {
 
     expect(TokenKind::LParen, "expected '(' after 'for'");
 
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        const size_t prevPos = m_pos; // guard against zero-progress infinite loops
-
-        ForClause clause;
-        // `for ($i = ...)` is valid too, and lets children() see $i.
-        clause.var = check(TokenKind::SpecialVar)
-                         ? advance().text
-                         : expect(TokenKind::Ident, "expected loop variable").text;
-        expect(TokenKind::Equals, "expected '=' after loop variable");
-
-        clause.source = parseExpr();
-
-        node.clauses.push_back(std::move(clause));
-
-        if (m_pos == prevPos) break; // no token consumed — stop to avoid infinite loop
-        if (!match(TokenKind::Comma)) break;
-    }
-
+    for (auto& [name, source] : parseBindings(/*isLoop=*/true))
+        node.clauses.push_back({std::move(name), std::move(source)});
     expect(TokenKind::RParen, "expected ')' after for header");
 
     node.children = parseBody();
@@ -598,6 +591,7 @@ ExprPtr Parser::parsePostfix() {
 // expression-keyed CallExpr (parsePostfix).
 std::vector<FunctionArg> Parser::parseCallArgs() {
     std::vector<FunctionArg> args;
+    skipCommas();
     while (!check(TokenKind::RParen) && !atEnd()) {
         FunctionArg arg;
         // Named arg: ident = expr, or $special = expr (e.g. f($fn=64, 1))
@@ -611,7 +605,7 @@ std::vector<FunctionArg> Parser::parseCallArgs() {
         }
         arg.value = parseExpr();
         args.push_back(std::move(arg));
-        if (!match(TokenKind::Comma)) break;
+        if (!skipCommas()) break;
     }
     expect(TokenKind::RParen, "expected ')' after function arguments");
     return args;
@@ -665,8 +659,8 @@ ExprPtr Parser::parsePrimary() {
     if (check(TokenKind::LBracket)) {
         SourceLoc loc = advance().loc; // consume [
 
-        if (check(TokenKind::RBracket)) { // empty list: []
-            advance();
+        if (check(TokenKind::RBracket) || skipCommas()) { // empty list: [] or [,]
+            expect(TokenKind::RBracket, "expected ']'");
             VectorLit vlit;
             vlit.loc = loc;
             return makeExpr(std::move(vlit));
@@ -704,7 +698,7 @@ ExprPtr Parser::parsePrimary() {
         VectorLit vlit;
         vlit.loc = loc;
         vlit.elements.push_back(std::move(firstElem));
-        while (match(TokenKind::Comma)) {
+        while (skipCommas()) {
             if (check(TokenKind::RBracket)) break;
             vlit.elements.push_back(toVectorElem(parseListCompBody(/*allowParens=*/true)));
         }
@@ -766,6 +760,7 @@ ModuleDef Parser::parseModuleDefCore() {
         addError("'" + def.name + "' can't be redefined", def.loc);
 
     expect(TokenKind::LParen, "expected '(' after module name");
+    skipCommas();
     while (!check(TokenKind::RParen) && !atEnd()) {
         ModuleParam param;
         // Parameter name: ident or $special (e.g. module m($fn) { ... }) —
@@ -777,7 +772,7 @@ ModuleDef Parser::parseModuleDefCore() {
         if (match(TokenKind::Equals))
             param.defaultVal = parseExpr();
         def.params.push_back(std::move(param));
-        if (!match(TokenKind::Comma)) break;
+        if (!skipCommas()) break;
     }
     expect(TokenKind::RParen, "expected ')' after parameter list");
 
@@ -813,6 +808,7 @@ FunctionDef Parser::parseFunctionDefCore() {
     def.name = expect(TokenKind::Ident, "expected function name").text;
 
     expect(TokenKind::LParen, "expected '(' after function name");
+    skipCommas();
     while (!check(TokenKind::RParen) && !atEnd()) {
         FunctionParam param;
         // Parameter name: ident or $special — see parseModuleDef's matching
@@ -823,7 +819,7 @@ FunctionDef Parser::parseFunctionDefCore() {
         if (match(TokenKind::Equals))
             param.defaultVal = parseExpr();
         def.params.push_back(std::move(param));
-        if (!match(TokenKind::Comma)) break;
+        if (!skipCommas()) break;
     }
     expect(TokenKind::RParen, "expected ')'");
     expect(TokenKind::Equals, "expected '=' in function definition");
@@ -845,6 +841,7 @@ ExprPtr Parser::parseFunctionLit() {
     lit.loc = kw.loc;
 
     expect(TokenKind::LParen, "expected '(' after 'function'");
+    skipCommas();
     while (!check(TokenKind::RParen) && !atEnd()) {
         FunctionLitParam param;
         // Parameter name: ident or $special — see parseModuleDef's matching
@@ -855,7 +852,7 @@ ExprPtr Parser::parseFunctionLit() {
         if (match(TokenKind::Equals))
             param.defaultVal = parseExpr();
         lit.params.push_back(std::move(param));
-        if (!match(TokenKind::Comma)) break;
+        if (!skipCommas()) break;
     }
     expect(TokenKind::RParen, "expected ')' after parameter list");
     lit.body = parseExpr();
@@ -872,7 +869,7 @@ AstNodePtr Parser::parseLetNode() {
     node.loc = kw.loc;
 
     expect(TokenKind::LParen, "expected '(' after 'let'");
-    node.bindings = parseBindings("expected variable name");
+    node.bindings = parseBindings(/*isLoop=*/false);
     expect(TokenKind::RParen, "expected ')'");
 
     node.children = parseBody();
@@ -888,7 +885,7 @@ ExprPtr Parser::parseLetExpr() {
     expr.loc = kw.loc;
 
     expect(TokenKind::LParen, "expected '(' after 'let'");
-    expr.bindings = parseBindings("expected variable name");
+    expr.bindings = parseBindings(/*isLoop=*/false);
     expect(TokenKind::RParen, "expected ')'");
 
     expr.body = parseExpr();
@@ -973,7 +970,7 @@ ListCompBodyPtr Parser::parseListCompBody(bool allowParens) {
 
     if (match(TokenKind::Let)) {
         expect(TokenKind::LParen, "expected '(' after 'let'");
-        auto bindings = parseBindings("expected variable name");
+        auto bindings = parseBindings(/*isLoop=*/false);
         expect(TokenKind::RParen, "expected ')'");
         auto inner = parseListCompBody(/*allowParens=*/true);
         if (inner->kind == Kind::Expr) {
@@ -991,12 +988,13 @@ ListCompBodyPtr Parser::parseListCompBody(bool allowParens) {
     if (match(TokenKind::For)) {
         body->kind = Kind::For;
         expect(TokenKind::LParen, "expected '(' after 'for'");
-        body->bindings = parseBindings("expected loop variable");
+        body->bindings = parseBindings(/*isLoop=*/true);
         if (match(TokenKind::Semicolon)) {
             body->kind = Kind::CFor;
+            std::erase_if(body->bindings, [](const auto& b) { return b.first.empty(); });
             body->condition = parseExpr();
             expect(TokenKind::Semicolon, "expected ';' after loop condition");
-            body->updates = parseBindings("expected loop variable");
+            body->updates = parseBindings(/*isLoop=*/false);
         }
         expect(TokenKind::RParen, "expected ')' after for-clause");
         body->body = parseListCompBody(/*allowParens=*/true);
@@ -1023,15 +1021,25 @@ bool Parser::startsListCompClause(int offset) const {
     return k == TokenKind::For || k == TokenKind::If || k == TokenKind::Each;
 }
 
-ListCompBody::Bindings Parser::parseBindings(const char* what) {
+ListCompBody::Bindings Parser::parseBindings(bool isLoop) {
     ListCompBody::Bindings bindings;
+    skipCommas();
     while (!check(TokenKind::RParen) && !check(TokenKind::Semicolon) && !atEnd()) {
         // The name can be a $-variable too, e.g. let($fn = 64) ...
-        std::string name = check(TokenKind::SpecialVar) ? advance().text
-                                                        : expect(TokenKind::Ident, what).text;
-        expect(TokenKind::Equals, "expected '='");
-        bindings.emplace_back(std::move(name), parseExpr());
-        if (!match(TokenKind::Comma))
+        const SourceLoc loc = peek().loc;
+        std::string name;
+        if ((check(TokenKind::Ident) || check(TokenKind::SpecialVar)) &&
+            peek(1).kind == TokenKind::Equals) {
+            name = advance().text;
+            advance(); // =
+        }
+        auto value = parseExpr();
+        if (name.empty())
+            m_diags.push_back({DiagLevel::Warning, kMissingVariableName, loc, m_filePath});
+        // Without a name, for() still runs once per value.
+        if (isLoop || !name.empty())
+            bindings.emplace_back(std::move(name), std::move(value));
+        if (!skipCommas())
             break;
     }
     return bindings;
@@ -1047,6 +1055,7 @@ AstNodePtr Parser::parseModuleCall() {
     node.name = name_tok.text;
 
     expect(TokenKind::LParen, "expected '(' in module call");
+    skipCommas();
     while (!check(TokenKind::RParen) && !atEnd()) {
         ModuleArg arg;
         // Named argument: ident = expr, or $special = expr (e.g.
@@ -1059,7 +1068,7 @@ AstNodePtr Parser::parseModuleCall() {
         }
         arg.value = parseExpr();
         node.args.push_back(std::move(arg));
-        if (!match(TokenKind::Comma)) break;
+        if (!skipCommas()) break;
     }
     expect(TokenKind::RParen, "expected ')' after module arguments");
 

@@ -3,6 +3,7 @@
 #include <cctype>
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 namespace chisel::util {
 
@@ -21,6 +22,11 @@ inline bool hasSuffixCI(const std::filesystem::path& path, std::string_view suff
     return filename.size() >= lowerSuffix.size() &&
            filename.compare(filename.size() - lowerSuffix.size(), lowerSuffix.size(),
                             lowerSuffix) == 0;
+}
+
+// A font file, which `use` and text(font=) tell from a script or a font's name.
+inline bool isFontFile(const std::filesystem::path& path) {
+    return hasSuffixCI(path, ".ttf") || hasSuffixCI(path, ".otf");
 }
 
 } // namespace chisel::util

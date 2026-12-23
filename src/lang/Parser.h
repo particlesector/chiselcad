@@ -30,6 +30,7 @@ private:
     const Token& advance();
     bool check(TokenKind k) const { return peek().kind == k; }
     bool match(TokenKind k);
+    bool skipCommas(); // any number of them; returns whether there were any
     const Token& expect(TokenKind k, const char* msg);
     bool atEnd() const { return peek().kind == TokenKind::Eof; }
 
@@ -81,9 +82,10 @@ private:
     // Whether the tokens from this offset on start a comprehension clause
     // rather than an expression. Only needed after a '('.
     bool startsListCompClause(int offset) const;
-    // name = expr, ... — for let() and for list comprehensions. `what` names
-    // the variable in error messages.
-    ListCompBody::Bindings parseBindings(const char* what);
+    // name = expr, ... — for let(), for() and list comprehensions. A value
+    // without a name gives a warning; it's only kept, with an empty name, for a
+    // loop.
+    ListCompBody::Bindings parseBindings(bool isLoop);
 
     // ---- argument helpers ------------------------------------------------
     // Parses `(arg, name=arg, ...)` up to and including the closing ')' —

@@ -1,4 +1,7 @@
 #include "Interpreter.h"
+
+#include "DegreeTrig.h"
+#include "util/Utf8.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -7,79 +10,18 @@
 #include <random>
 #include <string_view>
 
-static constexpr double kPi      = 3.14159265358979323846;
-static constexpr double kDeg2Rad = kPi / 180.0;
-static constexpr double kRad2Deg = 180.0 / kPi;
+static constexpr double kPi = 3.14159265358979323846;
 
 namespace chisel::lang {
 
+using chisel::util::decodeUtf8At;
+using chisel::util::encodeUtf8;
+
 // ---------------------------------------------------------------------------
-// UTF-8 helpers backing len()/indexing/chr()/ord() on strings — OpenSCAD
-// counts and indexes strings by Unicode codepoint, not by byte, so a
-// std::string's own .size()/operator[] (byte-oriented) can't be used
-// directly for those builtins. Malformed/truncated sequences decode as a
-// single replacement codepoint (U+FFFD) and advance one byte, matching the
-// same graceful-degradation choice made for text() shaping in
-// NaiveLtrShaper.cpp (duplicated here rather than shared: that helper lives
-// in src/import, which Interpreter has no dependency on).
+// UTF-8 helpers backing len()/indexing on strings: OpenSCAD counts and indexes
+// strings by Unicode codepoint, not by byte like std::string.
 // ---------------------------------------------------------------------------
 namespace {
-
-uint32_t decodeUtf8At(const std::string& s, std::size_t& i) {
-    unsigned char b0 = static_cast<unsigned char>(s[i]);
-    auto continuation = [&](std::size_t idx) {
-        return idx < s.size() && (static_cast<unsigned char>(s[idx]) & 0xC0) == 0x80;
-    };
-
-    if (b0 < 0x80) {
-        ++i;
-        return b0;
-    }
-    if ((b0 & 0xE0) == 0xC0 && continuation(i + 1)) {
-        uint32_t cp =
-            (static_cast<uint32_t>(b0 & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
-        i += 2;
-        return cp;
-    }
-    if ((b0 & 0xF0) == 0xE0 && continuation(i + 1) && continuation(i + 2)) {
-        uint32_t cp = (static_cast<uint32_t>(b0 & 0x0F) << 12) |
-                      (static_cast<uint32_t>(static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
-                      (static_cast<unsigned char>(s[i + 2]) & 0x3F);
-        i += 3;
-        return cp;
-    }
-    if ((b0 & 0xF8) == 0xF0 && continuation(i + 1) && continuation(i + 2) && continuation(i + 3)) {
-        uint32_t cp = (static_cast<uint32_t>(b0 & 0x07) << 18) |
-                      (static_cast<uint32_t>(static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
-                      (static_cast<uint32_t>(static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
-                      (static_cast<unsigned char>(s[i + 3]) & 0x3F);
-        i += 4;
-        return cp;
-    }
-    ++i;
-    return 0xFFFD;
-}
-
-// Encodes a single codepoint back to its UTF-8 byte sequence.
-std::string encodeUtf8(uint32_t cp) {
-    std::string out;
-    if (cp < 0x80) {
-        out += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        out += static_cast<char>(0xE0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        out += static_cast<char>(0xF0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    }
-    return out;
-}
 
 // Number of Unicode codepoints in a UTF-8 string (OpenSCAD's len()/string
 // indexing unit), not the byte count std::string::size() would give.
@@ -1239,13 +1181,13 @@ Value Interpreter::callBuiltin(const std::string& name,
                                : Value::undef();
 
     // ---- Trig (degrees) ----
-    if (name == "sin")   return args.size() >= 1 ? Value::fromNumber(std::sin(num(0) * kDeg2Rad)) : Value::undef();
-    if (name == "cos")   return args.size() >= 1 ? Value::fromNumber(std::cos(num(0) * kDeg2Rad)) : Value::undef();
-    if (name == "tan")   return args.size() >= 1 ? Value::fromNumber(std::tan(num(0) * kDeg2Rad)) : Value::undef();
-    if (name == "asin")  return args.size() >= 1 ? Value::fromNumber(std::asin(num(0)) * kRad2Deg) : Value::undef();
-    if (name == "acos")  return args.size() >= 1 ? Value::fromNumber(std::acos(num(0)) * kRad2Deg) : Value::undef();
-    if (name == "atan")  return args.size() >= 1 ? Value::fromNumber(std::atan(num(0)) * kRad2Deg) : Value::undef();
-    if (name == "atan2") return args.size() >= 2 ? Value::fromNumber(std::atan2(num(0), num(1)) * kRad2Deg) : Value::undef();
+    if (name == "sin")   return args.size() >= 1 ? Value::fromNumber(sinDegrees(num(0))) : Value::undef();
+    if (name == "cos")   return args.size() >= 1 ? Value::fromNumber(cosDegrees(num(0))) : Value::undef();
+    if (name == "tan")   return args.size() >= 1 ? Value::fromNumber(tanDegrees(num(0))) : Value::undef();
+    if (name == "asin")  return args.size() >= 1 ? Value::fromNumber(asinDegrees(num(0))) : Value::undef();
+    if (name == "acos")  return args.size() >= 1 ? Value::fromNumber(acosDegrees(num(0))) : Value::undef();
+    if (name == "atan")  return args.size() >= 1 ? Value::fromNumber(atanDegrees(num(0))) : Value::undef();
+    if (name == "atan2") return args.size() >= 2 ? Value::fromNumber(atan2Degrees(num(0), num(1))) : Value::undef();
 
     // ---- min/max — variadic ----
     if (name == "min" || name == "max") {

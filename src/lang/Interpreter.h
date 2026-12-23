@@ -154,6 +154,8 @@ public:
         SourceLoc   loc;
         std::string message;
     };
+    // Logs a warning, once per source location.
+    void warn(const SourceLoc& loc, std::string msg);
     // Moves out every warning so far; held here for the same reason as above.
     std::vector<Warning> takeWarnings() { return std::exchange(m_warnings, {}); }
 
@@ -309,8 +311,6 @@ private:
 
     std::vector<std::string> m_echoMessages; // see takeEchoMessages()
 
-    // Logs a warning, once per source location. See takeWarnings().
-    void warn(const SourceLoc& loc, std::string msg);
     std::vector<Warning> m_warnings;
 
     // Active named-call frames, outermost first (m_callStack.back() is the

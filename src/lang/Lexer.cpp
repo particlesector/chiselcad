@@ -1,7 +1,11 @@
 #include "Lexer.h"
 
+#include "util/Utf8.h"
+
+
 #include <cassert>
 #include <cctype>
+#include <cstdio>
 #include <unordered_map>
 #include <utility>
 
@@ -53,6 +57,13 @@ std::vector<Token> Lexer::tokenize() {
             continue;
         }
         if (c == '\n') {
+            advance();
+            continue;
+        }
+
+        // A non-breaking space, as in code copied from a web page: C2 A0 in UTF-8,
+        // or only A0 in Latin-1
+        if (c == '\xA0' || (c == '\xC2' && peek(1) == '\xA0')) {
             advance();
             continue;
         }
@@ -213,8 +224,7 @@ std::vector<Token> Lexer::tokenize() {
                 addError("expected '||'", makeToken(TokenKind::Eof, startOffset).loc);
             break;
         default:
-            addError(std::string("unexpected character '") + c + "'",
-                     makeToken(TokenKind::Eof, startOffset).loc);
+            addUnexpectedCharacter(startOffset);
             break;
         }
     }
@@ -401,12 +411,33 @@ Token Lexer::scanString(uint32_t startOffset) {
             case 'r':
                 value += '\r';
                 break;
+            case 'x':
+                // Only up to \x7f, so that it's always ASCII.
+                if (peek() >= '0' && peek() <= '7')
+                    appendHexEscape(value, esc, 2);
+                else
+                    value += esc;
+                break;
+            case 'u':
+                appendHexEscape(value, esc, 4);
+                break;
+            case 'U':
+                appendHexEscape(value, esc, 6);
+                break;
+            case '\r': // continues the string on the next line, like '\n'
+                if (peek() == '\n')
+                    advance();
+                else
+                    value += esc;
+                break;
+            case '\n':
+                break;
             default:
                 value += esc;
                 break;
             }
-        } else {
-            value += ch;
+        } else if (ch != '\n' && !(ch == '\r' && peek() == '\n')) {
+            value += ch; // a line break is left out, like in OpenSCAD
         }
     }
     if (!atEnd())
@@ -422,6 +453,29 @@ Token Lexer::scanString(uint32_t startOffset) {
     t.loc.fileId = m_fileId;
     t.text = std::move(value);
     return t;
+}
+
+// Reads the hex digits of a \x, \u or \U escape and appends their character.
+// If there are too few digits it isn't an escape, and only loses its backslash.
+void Lexer::appendHexEscape(std::string& value, char esc, int digits) {
+    uint32_t codepoint = 0;
+    for (int i = 0; i < digits; ++i) {
+        const auto c = static_cast<unsigned char>(peek(i));
+        if (!std::isxdigit(c)) {
+            value += esc;
+            return;
+        }
+        const int digit = std::isdigit(c) ? c - '0' : std::tolower(c) - 'a' + 10;
+        codepoint = codepoint * 16 + static_cast<uint32_t>(digit);
+    }
+    for (int i = 0; i < digits; ++i)
+        advance();
+
+    // Like in OpenSCAD, what isn't a character becomes a space.
+    if (codepoint == 0 || !chisel::util::isCharacter(codepoint))
+        value += ' ';
+    else
+        value += chisel::util::encodeUtf8(codepoint);
 }
 
 Token Lexer::scanAngledPath(uint32_t startOffset) {
@@ -480,6 +534,27 @@ void Lexer::skipBlockComment() {
     loc.offset = static_cast<uint32_t>(m_pos);
     loc.fileId = m_fileId;
     addWarning("unterminated block comment", loc);
+}
+
+// Reports the character at startOffset, whose first byte is already consumed,
+// and skips the rest of it.
+void Lexer::addUnexpectedCharacter(uint32_t startOffset) {
+    const SourceLoc loc = makeToken(TokenKind::Eof, startOffset).loc;
+    std::size_t end = startOffset;
+    const uint32_t codepoint = chisel::util::decodeUtf8At(m_source, end);
+    while (m_pos < end)
+        advance();
+    const auto text = std::string(m_source.substr(startOffset, end - startOffset));
+
+    // A malformed character can't be shown. That includes one that's encoded in
+    // more bytes than it needs.
+    if (!chisel::util::isCharacter(codepoint) || chisel::util::encodeUtf8(codepoint) != text) {
+        char hex[3];
+        std::snprintf(hex, sizeof hex, "%02X", static_cast<unsigned char>(text[0]));
+        addError(std::string("unexpected byte 0x") + hex + " (the file isn't valid UTF-8)", loc);
+    } else {
+        addError("unexpected character '" + text + "'", loc);
+    }
 }
 
 void Lexer::addError(const std::string& msg, SourceLoc loc) {

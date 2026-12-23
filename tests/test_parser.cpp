@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include "lang/Lexer.h"
@@ -1591,5 +1592,29 @@ TEST_CASE("Parser:a builtin's arguments need commas between them", "[parser][iss
         Parser parser(lexer.tokenize());
         parser.parse();
         CHECK(parser.hasErrors());
+    }
+}
+
+TEST_CASE("Parser:values without a variable name", "[parser][issue153]") {
+    auto levels = [](const std::string& src) {
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        std::vector<DiagLevel> out;
+        for (const auto& d : parser.diagnostics())
+            out.push_back(d.level);
+        return out;
+    };
+    for (const char* src : {"for (5) cube(1);", "let (5) cube(1);", "intersection_for(5) cube(1);",
+                            "assign(5) cube(1);", "x = let (5) 1;", "x = [for (5) 1];"}) {
+        INFO(src);
+        CHECK(levels(src) == std::vector{DiagLevel::Warning});
+    }
+    // Mistakes that aren't just a missing name.
+    for (const char* src : {"for (i in [1,2]) cube(1);", "for (i [1:2]) cube(1);",
+                            "for (i = [1:3] j = [1:2]) cube(1);", "x = [,1];"}) {
+        INFO(src);
+        const auto found = levels(src);
+        CHECK(std::count(found.begin(), found.end(), DiagLevel::Error) > 0);
     }
 }

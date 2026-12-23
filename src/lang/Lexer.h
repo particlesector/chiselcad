@@ -37,10 +37,12 @@ class Lexer {
     Token scanIdentOrKeyword(uint32_t startOffset);
     Token scanSpecialVar(uint32_t startOffset);
     Token scanString(uint32_t startOffset);
+    void appendHexEscape(std::string& value, char esc, int digits);
     Token scanAngledPath(uint32_t startOffset);
     void skipLineComment();
     void skipBlockComment();
 
+    void addUnexpectedCharacter(uint32_t startOffset);
     void addError(const std::string& msg, SourceLoc loc);
     void addWarning(const std::string& msg, SourceLoc loc);
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "CsgNode.h"
+#include "import/FontLibrary.h"
 #include "lang/AST.h"
 #include "lang/Interpreter.h"
 
@@ -84,6 +85,11 @@ class CsgEvaluator {
         chisel::lang::SourceLoc loc;
     };
     std::vector<CallCtxFrame> m_ctxStack;
+
+    // The fonts that text() can select by name. The bundled one is only added when
+    // it's first needed.
+    chisel::io::FontLibrary m_fonts;
+    bool m_addedDefaultFont = false;
 
     // Keeps one call on m_ctxStack for the lifetime of the scope.
     struct CtxScope {
@@ -214,6 +220,8 @@ class CsgEvaluator {
                           const ColorAttr& color);
     CsgNodePtr evalSurface(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,
                            const ColorAttr& color);
+    std::filesystem::path findFont(const chisel::lang::ModuleCallNode& call,
+                                   const std::string& font);
     CsgNodePtr evalText(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,
                         const ColorAttr& color);
     CsgNodePtr evalPolyhedron(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,

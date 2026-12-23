@@ -369,6 +369,48 @@ TEST_CASE("buildResultToJson surfaces diagnostics for a failed build", "[headles
     CHECK(firstDiag.contains("line"));
 }
 
+TEST_CASE("buildResultToJson replaces bytes that aren't valid UTF-8", "[headless][issue148]") {
+    BuildResult result;
+    result.diags.push_back({chisel::lang::DiagLevel::Info, "ECHO: \"caf\xE9\"", {}, "\xFF.scad"});
+
+    auto j = nlohmann::json::parse(buildResultToJson(result));
+    CHECK(j["diagnostics"][0]["message"].get<std::string>() == "ECHO: \"caf\xEF\xBF\xBD\"");
+    CHECK(j["diagnostics"][0]["file"].get<std::string>() == "\xEF\xBF\xBD.scad");
+}
+
+// The "A" is a rectangle, 0.5 em high and 0.2 (regular) or 0.4 em (bold) wide. An
+// em is size * 100/72.
+TEST_CASE("runBuild: use <font.ttf> makes a font available by name", "[headless][issue149]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("fonts/main.scad"), {}, {}, cache);
+    INFO(buildResultToJson(result));
+    REQUIRE(result.ok());
+    CHECK(result.diags.empty());
+    const double em = 10.0 * 100.0 / 72.0;
+    CHECK(result.volume == Approx(0.5 * (0.2 + 0.4) * em * em).epsilon(1e-4));
+}
+
+TEST_CASE("runBuild: an unusable font only gives a warning", "[headless][issue149]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("fonts/unusable.scad"), {}, {}, cache);
+    CHECK(result.ok());
+    CHECK(result.volume == Approx(1.0));
+    REQUIRE(result.diags.size() == 2);
+    for (const auto& d : result.diags)
+        CHECK(d.level == chisel::lang::DiagLevel::Warning);
+    CHECK(result.diags[0].message.find("missing.ttf") != std::string::npos);
+    CHECK(result.diags[1].message.find("broken.ttf") != std::string::npos);
+    CHECK(result.diags[1].loc.line == 1); // counted from 0
+}
+
+TEST_CASE("runBuild: a font can't be included", "[headless][issue149]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("fonts/included.scad"), {}, {}, cache);
+    CHECK_FALSE(result.ok());
+    REQUIRE(result.diags.size() == 1);
+    CHECK(result.diags[0].message == "a font can't be included; write use <regular.ttf>");
+}
+
 TEST_CASE("runBuild: echo/assert children reach the mesh", "[headless][issue113]") {
     chisel::csg::MeshCache cache;
     BuildResult result = runBuild(fixture("headless/echo_assert_children.scad"), {}, {}, cache);

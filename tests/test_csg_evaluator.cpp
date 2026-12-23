@@ -1969,6 +1969,23 @@ TEST_CASE("CsgEval:text() missing font file reports a diagnostic, not a crash", 
     REQUIRE(s.evalDiags[0].level == chisel::lang::DiagLevel::Error);
 }
 
+TEST_CASE("CsgEval:text() uses the default font for a name it can't find", "[csg][issue149]") {
+    const auto expected = asLeaf(evaluate("text(\"A\");").roots.at(0)).polyPoints;
+    auto check = [&](const char* font, std::size_t warnings) {
+        INFO(font);
+        auto s = evaluate(std::string("for (i = [0:1]) text(\"A\", font = \"") + font + "\");");
+        REQUIRE(s.roots.size() == 1);
+        REQUIRE(asLeaf(asBool(s.roots[0]).children.at(0)).polyPoints == expected);
+        REQUIRE(s.evalDiags.size() == warnings); // once, not for every iteration
+        for (const auto& d : s.evalDiags)
+            CHECK(d.level == chisel::lang::DiagLevel::Warning);
+    };
+    check("Roboto", 0); // the default font's own name
+    check("Roboto:style=Regular", 0);
+    check("Roboto:style=Bold", 1);
+    check("Liberation Sans", 1);
+}
+
 TEST_CASE("CsgEval:text() ignores direction/language/script for forward compatibility",
           "[csg][tier-e]") {
     auto s = evaluate("text(\"A\", direction=\"ltr\", language=\"en\", script=\"latin\");");
@@ -3657,4 +3674,50 @@ TEST_CASE("CsgEval:unary plus gives back its operand", "[csg]") {
           Echoes{"\"a\", undef, [1], true, [1 : 1 : 3]"});
     CHECK(echoes(evaluate("echo(2 ^ +2, +2 ^ 2, +-2 ^ 2, -+3, 1 + + +2, !+1);")) ==
           Echoes{"4, 4, -4, -3, 3, false"});
+}
+
+// Every result below was checked against OpenSCAD 2021.01.
+TEST_CASE("CsgEval:extra commas are skipped", "[csg][issue153]") {
+    struct Case {
+        const char* src;
+        Echoes expected;
+    };
+    for (const auto& [src, expected] : {
+             Case{"echo(,1,,2);", {"1, 2"}},
+             Case{"module m(,a,,b,) echo(a, b); m(,1,,2);", {"1, 2"}},
+             Case{"function f(,a,,b,) = a - b; echo(f(,3,,1));", {"2"}},
+             Case{"f = function(,a,,b,) a - b; echo(f(,3,,1));", {"2"}},
+             Case{"echo([1,,2,,], [,]);", {"[1, 2], []"}},
+             Case{"for (,i = [1,2],, j = [3]) echo(i, j);", {"1, 3", "2, 3"}},
+             Case{"let (,a = 1,, b = 2) echo(a, b);", {"1, 2"}},
+             Case{"echo(let (,a = 1,, b = 2) a, [for (,i = [1,2],, j = [3]) i]);", {"1, [1, 2]"}},
+         }) {
+        INFO(src);
+        CHECK(echoes(evaluate(src)) == expected);
+    }
+    auto cube = evaluate("cube(1,,true);");
+    REQUIRE(cube.roots.size() == 1);
+    CHECK(asLeaf(cube.roots[0]).center);
+}
+
+TEST_CASE("CsgEval:values without a variable name", "[csg][issue153]") {
+    struct Case {
+        const char* src;
+        Echoes expected;
+    };
+    for (const auto& [src, expected] : {
+             // A loop still runs once per value.
+             Case{"for (5) echo(1);", {"1"}},
+             Case{"for ([1,2], i = [5,6]) echo(i);", {"5", "6", "5", "6"}},
+             Case{"for ([]) echo(1);", {}},
+             Case{"intersection_for ([1,2]) echo(1);", {"1", "1"}},
+             Case{"echo([for ([1,2]) 7]);", {"[7, 7]"}},
+             Case{"echo([for (5, i = 0; i < 2; 5, i = i + 1) i]);", {"[0, 1]"}},
+             Case{"let (5, a = 1) echo(a);", {"1"}},
+             Case{"assign(5, a = 1) echo(a);", {"1"}},
+             Case{"echo(let (5) 1);", {"1"}},
+         }) {
+        INFO(src);
+        CHECK(echoes(evaluate(src)) == expected);
+    }
 }

@@ -106,6 +106,7 @@ set(CHISELCAD_CORE_SOURCES
     src/import/stb_truetype_impl.cpp
     src/import/stb_image_impl.cpp
     src/import/StbFontBackend.cpp
+    src/import/FontLibrary.cpp
     src/import/NaiveLtrShaper.cpp
     src/import/TextLoader.cpp
 
@@ -288,6 +289,7 @@ set(CHISELCAD_TEST_SOURCES
     tests/test_3mf_loader.cpp
     tests/test_amf_loader.cpp
     tests/test_surface_loader.cpp
+    tests/test_font_library.cpp
     tests/test_text_loader.cpp
     tests/test_headless_build.cpp
 )

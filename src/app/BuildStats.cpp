@@ -35,7 +35,9 @@ std::string buildResultToJson(const BuildResult& result, int indent) {
     }
     j["diagnostics"] = std::move(diags);
 
-    return j.dump(indent);
+    // Messages can quote text from the script, and paths, that isn't valid UTF-8.
+    // By default dump() throws for those; this puts U+FFFD in place of bad bytes.
+    return j.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 } // namespace chisel::app

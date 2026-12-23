@@ -25,7 +25,7 @@ g++ -std=c++20 -O1 -Isrc -Ithird_party -DCHISELCAD_RESOURCE_DIR='"resources/"' \
     src/import/SvgLoader.cpp src/import/MiniXml.cpp src/import/ZipReader.cpp \
     src/import/ThreeMfLoader.cpp src/import/AmfLoader.cpp \
     src/import/SurfaceLoader.cpp src/import/stb_truetype_impl.cpp \
-    src/import/stb_image_impl.cpp src/import/StbFontBackend.cpp \
+    src/import/stb_image_impl.cpp src/import/StbFontBackend.cpp src/import/FontLibrary.cpp \
     src/import/NaiveLtrShaper.cpp src/import/TextLoader.cpp \
     src/util/ResourcePaths.cpp src/util/ResourcePathsPosix.cpp \
     tests/tools/scad_dump.cpp -lz -o scad_dump
@@ -167,7 +167,7 @@ g++ -std=c++20 -O1 -Isrc -Ithird_party -I"$MF_INC" -I"$MF_BUILD_INC" \
     src/import/SvgLoader.cpp src/import/MiniXml.cpp src/import/ZipReader.cpp \
     src/import/ThreeMfLoader.cpp src/import/AmfLoader.cpp src/import/SurfaceLoader.cpp \
     src/import/stb_truetype_impl.cpp src/import/stb_image_impl.cpp \
-    src/import/StbFontBackend.cpp src/import/NaiveLtrShaper.cpp src/import/TextLoader.cpp \
+    src/import/StbFontBackend.cpp src/import/FontLibrary.cpp src/import/NaiveLtrShaper.cpp src/import/TextLoader.cpp \
     tests/tools/scad_to_stl.cpp \
     -L"$MF_LIB" -lmanifold -lfmt -lz -Wl,-rpath,"$MF_LIB" -o scad_to_stl
 

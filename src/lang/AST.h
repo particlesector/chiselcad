@@ -1,6 +1,7 @@
 #pragma once
 #include "Expr.h"
 #include "Token.h"
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -164,7 +165,7 @@ inline AstNodePtr makeIf(IfNode n) {
 // already-bound variable (e.g. `for (i=[0:3], j=[0:i])`).
 // ---------------------------------------------------------------------------
 struct ForClause {
-    std::string var;
+    std::string var; // empty for `for ([1:3])`, which has no variable
     ExprPtr     source;
 };
 
@@ -429,12 +430,19 @@ struct IncludeStmt {
 // ---------------------------------------------------------------------------
 // ParseResult — the output of a successful parse
 // ---------------------------------------------------------------------------
+// A font that text() can select by name, from `use <file.ttf>`.
+struct FontFile {
+    std::filesystem::path path;
+    SourceLoc             loc;
+};
+
 struct ParseResult {
     std::vector<AstNodePtr>  roots;        // geometry-producing top-level nodes
     std::vector<AssignStmt>  assignments;  // variable assignments (x = expr;)
     std::vector<ModuleDef>   moduleDefs;   // user-defined module definitions
     std::vector<FunctionDef> functionDefs; // user-defined function definitions
     std::vector<IncludeStmt> includes;     // include<>/use<> directives, in source order
+    std::vector<FontFile>    fontFiles;    // from this file and all it includes or uses
     double globalFn = 0.0;                // $fn if set at file scope (0 = unset)
     double globalFs = 2.0;                // $fs default
     double globalFa = 12.0;              // $fa default
