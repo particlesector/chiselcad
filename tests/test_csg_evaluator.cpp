@@ -3658,3 +3658,49 @@ TEST_CASE("CsgEval:unary plus gives back its operand", "[csg]") {
     CHECK(echoes(evaluate("echo(2 ^ +2, +2 ^ 2, +-2 ^ 2, -+3, 1 + + +2, !+1);")) ==
           Echoes{"4, 4, -4, -3, 3, false"});
 }
+
+// Every result below was checked against OpenSCAD 2021.01.
+TEST_CASE("CsgEval:extra commas are skipped", "[csg][issue153]") {
+    struct Case {
+        const char* src;
+        Echoes expected;
+    };
+    for (const auto& [src, expected] : {
+             Case{"echo(,1,,2);", {"1, 2"}},
+             Case{"module m(,a,,b,) echo(a, b); m(,1,,2);", {"1, 2"}},
+             Case{"function f(,a,,b,) = a - b; echo(f(,3,,1));", {"2"}},
+             Case{"f = function(,a,,b,) a - b; echo(f(,3,,1));", {"2"}},
+             Case{"echo([1,,2,,], [,]);", {"[1, 2], []"}},
+             Case{"for (,i = [1,2],, j = [3]) echo(i, j);", {"1, 3", "2, 3"}},
+             Case{"let (,a = 1,, b = 2) echo(a, b);", {"1, 2"}},
+             Case{"echo(let (,a = 1,, b = 2) a, [for (,i = [1,2],, j = [3]) i]);", {"1, [1, 2]"}},
+         }) {
+        INFO(src);
+        CHECK(echoes(evaluate(src)) == expected);
+    }
+    auto cube = evaluate("cube(1,,true);");
+    REQUIRE(cube.roots.size() == 1);
+    CHECK(asLeaf(cube.roots[0]).center);
+}
+
+TEST_CASE("CsgEval:values without a variable name", "[csg][issue153]") {
+    struct Case {
+        const char* src;
+        Echoes expected;
+    };
+    for (const auto& [src, expected] : {
+             // A loop still runs once per value.
+             Case{"for (5) echo(1);", {"1"}},
+             Case{"for ([1,2], i = [5,6]) echo(i);", {"5", "6", "5", "6"}},
+             Case{"for ([]) echo(1);", {}},
+             Case{"intersection_for ([1,2]) echo(1);", {"1", "1"}},
+             Case{"echo([for ([1,2]) 7]);", {"[7, 7]"}},
+             Case{"echo([for (5, i = 0; i < 2; 5, i = i + 1) i]);", {"[0, 1]"}},
+             Case{"let (5, a = 1) echo(a);", {"1"}},
+             Case{"assign(5, a = 1) echo(a);", {"1"}},
+             Case{"echo(let (5) 1);", {"1"}},
+         }) {
+        INFO(src);
+        CHECK(echoes(evaluate(src)) == expected);
+    }
+}

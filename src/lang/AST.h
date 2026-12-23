@@ -164,7 +164,7 @@ inline AstNodePtr makeIf(IfNode n) {
 // already-bound variable (e.g. `for (i=[0:3], j=[0:i])`).
 // ---------------------------------------------------------------------------
 struct ForClause {
-    std::string var;
+    std::string var; // empty for `for ([1:3])`, which has no variable
     ExprPtr     source;
 };
 

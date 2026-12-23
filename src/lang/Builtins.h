@@ -37,4 +37,7 @@ DiagList resolveBuiltins(ParseResult& result);
 // redefined: they're keywords in OpenSCAD.
 bool isReservedModuleName(std::string_view name);
 
+// The warning for a value in for(), let(), etc. that has no variable name.
+inline constexpr const char* kMissingVariableName = "expected 'name = value'; the value is unused";
+
 } // namespace chisel::lang
