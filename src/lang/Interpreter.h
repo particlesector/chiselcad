@@ -330,6 +330,11 @@ private:
     // same file: its one genuinely non-tail-recursive case (`f3a`, `a + f3a
     // (a - 1)` — the recursive call is an operand of `+`, not the whole tail
     // expression) only goes to depth 100, well inside this cap either way.
+    //
+    // Recursion through the file-scope assignments of used files (two libraries
+    // that each call the other there) takes more stack per call, because each
+    // one also passes through startLibrary(): about 650 KiB for `1 + f()` at
+    // this cap, against 500 KiB for plain functions (GCC 13 -O3, Linux).
     static constexpr int kMaxCallDepth = 300;
     int m_callDepth = 0;
 

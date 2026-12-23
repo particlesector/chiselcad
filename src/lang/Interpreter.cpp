@@ -700,6 +700,11 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             // name (e.g. `PI = 3;`) still wins, matching OpenSCAD (these
             // aren't protected keywords, just default values).
             if (node.name == "PI")       return Value::fromNumber(kPi);
+            // Only for file-scope assignments: CsgEvaluator sets these three
+            // before it runs anything else.
+            if (node.name == "$fn")      return Value::fromNumber(0.0);
+            if (node.name == "$fs")      return Value::fromNumber(2.0);
+            if (node.name == "$fa")      return Value::fromNumber(12.0);
             if (node.name == "$preview") return Value::fromBool(true); // no separate export-render pass exists yet
             if (node.name == "$t")       return Value::fromNumber(0.0); // no animation/scrubbing yet (see roadmap v4)
             if (node.name == "$parent_modules")

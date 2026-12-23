@@ -3772,3 +3772,12 @@ TEST_CASE("CsgEval:only a library whose assignments can't differ is reused", "[c
     CHECK(isReused("reuse.scad", "pure_module"));
     CHECK_FALSE(isReused("rerun.scad", "state"));
 }
+
+TEST_CASE("CsgEval:file-scope assignments see the default resolution", "[csg]") {
+    CHECK(echoesOf("q = [$fn, $fs, $fa]; echo(q);") ==
+          std::vector<std::string>{"ECHO: [0, 2, 12]"});
+    auto s = evaluate("$fa = $fa / 2; $fn = $fn + 3;");
+    CHECK(s.globalFa == Approx(6.0));
+    CHECK(s.globalFn == Approx(3.0));
+    CHECK(s.globalFs == Approx(2.0));
+}
