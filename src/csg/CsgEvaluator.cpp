@@ -56,6 +56,12 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
     CsgScene scene;
     m_scene = &scene;
 
+    m_fonts = {};
+    m_addedDefaultFont = false;
+    for (const auto& font : result.fontFiles)
+        if (const auto error = m_fonts.add(font.path); !error.empty())
+            interp.warn(font.loc, "use: " + error);
+
     // $fn/$fs/$fa: every assignment (literal or not) is pushed onto
     // result.assignments in file order, same as any other variable, and
     // loadAssignments() (called by callers before reaching this function)
@@ -1544,6 +1550,41 @@ CsgNodePtr CsgEvaluator::evalSurface(const ModuleCallNode& call, const glm::mat4
 // against the directory of the file containing this text() call (like
 // import()/surface() — see resolveFilePathArg()), falling back to baseDir.
 // ---------------------------------------------------------------------------
+// `font` is the path of a font file, or a name for FontLibrary to look up. A name
+// that isn't found gives the bundled font, as OpenSCAD substitutes some other one.
+std::filesystem::path CsgEvaluator::findFont(const ModuleCallNode& call, const std::string& font) {
+    if (font.empty())
+        return defaultFontPath();
+
+    std::filesystem::path path = chisel::util::utf8ToPath(font);
+    if (path.is_relative()) {
+        const std::string callerFile = resolveFilePath(call.loc.fileId);
+        path = (callerFile.empty() ? baseDir : std::filesystem::path(callerFile).parent_path()) /
+               path;
+    }
+    if (chisel::util::isFontFile(path))
+        return path;
+
+    // After the used fonts, so that one of those wins if it has the same name.
+    if (!std::exchange(m_addedDefaultFont, true))
+        m_fonts.add(defaultFontPath());
+
+    const auto match = m_fonts.find(font);
+    if (!match.missingStyle.empty())
+        m_interp->warn(call.loc, "text(): font \"" + font + "\" has no style \"" +
+                                     match.missingStyle + "\"; using its regular one");
+    if (!match.path.empty())
+        return match.path;
+
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(path, ec))
+        return path;
+    m_interp->warn(call.loc, "text(): font \"" + font +
+                                 "\" not found; using the default font. Add use <file.ttf> to "
+                                 "select a font by its name");
+    return defaultFontPath();
+}
+
 CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& xform,
                                   const ColorAttr& color) {
     const lang::ExprNode* positional = nullptr;
@@ -1593,18 +1634,7 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
         // "script": accepted, discarded (see class comment above).
     }
 
-    std::filesystem::path fontPath;
-    if (font.empty()) {
-        fontPath = defaultFontPath();
-    } else {
-        fontPath = chisel::util::utf8ToPath(font);
-        if (fontPath.is_relative()) {
-            std::string callerFile = resolveFilePath(call.loc.fileId);
-            std::filesystem::path dir =
-                callerFile.empty() ? baseDir : std::filesystem::path(callerFile).parent_path();
-            fontPath = dir / fontPath;
-        }
-    }
+    const std::filesystem::path fontPath = findFont(call, font);
 
     // OpenSCAD's rule: a glyph's curves are short, so each gets a fraction of
     // the segments of a full circle whose radius is `size`.

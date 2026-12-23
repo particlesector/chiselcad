@@ -69,7 +69,7 @@ difference() {
 | Category | Supported |
 |---|---|
 | Primitives (3D) | `cube`, `sphere`, `cylinder`, `polyhedron()` |
-| Primitives (2D) | `square`, `circle`, `polygon`, `text()` |
+| Primitives (2D) | `square`, `circle`, `polygon`, `text()` (`font=` takes a font file, or the name of a font from `use <font.ttf>`) |
 | Booleans / CSG | `union()`, `group()`, `difference()`, `intersection()`, `hull()`, `minkowski()` |
 | Transforms | `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `resize()` |
 | CSG modifiers | `#` (highlight), `%` (background), `!` (root), `*` (disable) |

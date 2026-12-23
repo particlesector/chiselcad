@@ -65,6 +65,15 @@ struct LoadedFont {
 // with valid=false.
 LoadedFont loadFont(const std::filesystem::path& path, std::string& error);
 
+struct FontName {
+    std::string family; // e.g. "Roboto"
+    std::string style;  // e.g. "Bold Italic"
+};
+// The names a font goes by. A light one, for example, can have two: "Roboto
+// Light" with the style "Regular", for programs that only know four styles, and
+// "Roboto" with the style "Light".
+std::vector<FontName> fontNames(const LoadedFont& font);
+
 // The functions below are thin wrappers around one stbtt_* call each,
 // isolated here — rather than called directly from TextLoader.cpp/
 // NaiveLtrShaper.cpp — as the seam a future higher-fidelity backend (e.g.

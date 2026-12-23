@@ -1969,6 +1969,23 @@ TEST_CASE("CsgEval:text() missing font file reports a diagnostic, not a crash", 
     REQUIRE(s.evalDiags[0].level == chisel::lang::DiagLevel::Error);
 }
 
+TEST_CASE("CsgEval:text() uses the default font for a name it can't find", "[csg][issue149]") {
+    const auto expected = asLeaf(evaluate("text(\"A\");").roots.at(0)).polyPoints;
+    auto check = [&](const char* font, std::size_t warnings) {
+        INFO(font);
+        auto s = evaluate(std::string("for (i = [0:1]) text(\"A\", font = \"") + font + "\");");
+        REQUIRE(s.roots.size() == 1);
+        REQUIRE(asLeaf(asBool(s.roots[0]).children.at(0)).polyPoints == expected);
+        REQUIRE(s.evalDiags.size() == warnings); // once, not for every iteration
+        for (const auto& d : s.evalDiags)
+            CHECK(d.level == chisel::lang::DiagLevel::Warning);
+    };
+    check("Roboto", 0); // the default font's own name
+    check("Roboto:style=Regular", 0);
+    check("Roboto:style=Bold", 1);
+    check("Liberation Sans", 1);
+}
+
 TEST_CASE("CsgEval:text() ignores direction/language/script for forward compatibility",
           "[csg][tier-e]") {
     auto s = evaluate("text(\"A\", direction=\"ltr\", language=\"en\", script=\"latin\");");

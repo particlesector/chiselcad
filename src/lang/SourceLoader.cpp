@@ -3,6 +3,7 @@
 #include "Builtins.h"
 #include "Lexer.h"
 #include "Parser.h"
+#include "util/PathSuffix.h"
 #include "util/PathUtf8.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@ class Loader {
   public:
     DiagList diagnostics;
     std::vector<std::string> fileTable; // SourceLoc::fileId -> path, in open order
+    std::vector<FontFile> fontFiles;
 
     // `isRoot` distinguishes "the file the caller asked to load" from a file
     // reached via include/use, both for the diagnostic wording and so the
@@ -42,7 +44,8 @@ class Loader {
         }
 
         std::ifstream f(path, std::ios::binary);
-        if (!f.is_open()) {
+        // Linux opens a directory like a file, and only fails to read it.
+        if (!f.is_open() || std::filesystem::is_directory(path, ec)) {
             addError((isRoot ? "cannot open file: " : "cannot open included file: ") +
                          path.string(),
                      refLoc, refFile);
@@ -84,9 +87,25 @@ class Loader {
   private:
     std::vector<std::filesystem::path> m_activeStack; // cycle detection
 
+    // A font is never parsed. Any script can select one that any file uses. Like
+    // in OpenSCAD, one that can't be opened doesn't keep the rest from rendering.
+    void addFont(const std::filesystem::path& path, const IncludeStmt& stmt,
+                 const std::string& filePath) {
+        if (stmt.kind == IncludeStmt::Kind::Include)
+            addError("a font can't be included; write use <" + stmt.path + ">", stmt.loc, filePath);
+        else if (std::error_code ec; !std::filesystem::is_regular_file(path, ec))
+            addDiag(DiagLevel::Warning, "cannot open font: " + path.string(), stmt.loc, filePath);
+        else
+            fontFiles.push_back({path, stmt.loc});
+    }
+
     void addError(std::string msg, SourceLoc loc, std::string filePath) {
+        addDiag(DiagLevel::Error, std::move(msg), loc, std::move(filePath));
+    }
+
+    void addDiag(DiagLevel level, std::string msg, SourceLoc loc, std::string filePath) {
         Diagnostic d;
-        d.level = DiagLevel::Error;
+        d.level = level;
         d.message = std::move(msg);
         d.loc = loc;
         d.filePath = std::move(filePath);
@@ -145,6 +164,10 @@ class Loader {
 
         for (const auto& inc : includes) {
             std::filesystem::path childPath = baseDir / chisel::util::utf8ToPath(inc.path);
+            if (chisel::util::isFontFile(childPath)) {
+                addFont(childPath, inc, selfPathStr);
+                continue;
+            }
             ParseResult child = loadFile(childPath, /*isRoot=*/false, inc.loc, selfPathStr);
 
             if (inc.kind == IncludeStmt::Kind::Use) {
@@ -190,6 +213,7 @@ LoadedSource loadSource(const std::filesystem::path& rootPath) {
     LoadedSource out;
     out.result = loader.loadFile(rootPath, /*isRoot=*/true, {}, rootPath.string());
     loader.resolve(out.result);
+    out.result.fontFiles = std::move(loader.fontFiles);
     out.diagnostics = std::move(loader.diagnostics);
     out.files = std::move(loader.fileTable);
     return out;

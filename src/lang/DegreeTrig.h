@@ -16,8 +16,12 @@ inline constexpr double kSqrt3_4 = 0.86602540378443864676; // sin(60)
 inline constexpr double kSqrt1_3 = 0.57735026918962576451; // tan(30)
 inline constexpr double kSqrt3 = 1.73205080756887729353;   // tan(60)
 
-inline double toRadians(double deg) { return deg * (kPi / 180.0); }
-inline double toDegrees(double rad) { return rad * (180.0 / kPi); }
+inline double toRadians(double deg) {
+    return deg * (kPi / 180.0);
+}
+inline double toDegrees(double rad) {
+    return rad * (180.0 / kPi);
+}
 
 // Moves x into [0, period). Infinity and NaN give NaN, and so does an angle that
 // is so large that a double can't tell its degrees apart.
