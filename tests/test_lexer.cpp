@@ -563,6 +563,12 @@ TEST_CASE("Lexer:unexpected characters are reported whole", "[lexer][issue148]")
     CHECK(messages("x = 1; €😀") ==
           Messages{"unexpected character '€'", "unexpected character '😀'"});
     CHECK(messages("\xE9 1") == Messages{"unexpected byte 0xE9 (the file isn't valid UTF-8)"});
+    // A surrogate, an overlong form, and a number beyond the last codepoint.
+    CHECK(messages("\xED\xA0\x80") ==
+          Messages{"unexpected byte 0xED (the file isn't valid UTF-8)"});
+    CHECK(messages("\xC0\x80") == Messages{"unexpected byte 0xC0 (the file isn't valid UTF-8)"});
+    CHECK(messages("\xF7\xBF\xBF\xBF") ==
+          Messages{"unexpected byte 0xF7 (the file isn't valid UTF-8)"});
     CHECK(messages("// \xE9\n1").empty());
     // Non-breaking spaces, in UTF-8 and Latin-1.
     CHECK(messages("a\xC2\xA0=\xC2\xA0 1;").empty());
@@ -585,5 +591,10 @@ TEST_CASE("Lexer:hexadecimal string escapes", "[lexer][issue150]") {
     // Not characters.
     CHECK(text(R"("\x00|\u0000|\ud83d|\U110000")") == " | | | ");
     CHECK(text("\"a\\\nb\"") == "ab");
+    // OpenSCAD on Linux leaves a \r here, which is no use to anyone.
+    CHECK(text("\"a\\\r\nb\"") == "ab");
+    CHECK(text("\"a\\\rb\"") == "a\rb");
+    // A line break is left out even without a backslash.
+    CHECK(text("\"a\nb\r\nc\"") == "abc");
     CHECK(text(R"("\\x41")") == "\\x41");
 }

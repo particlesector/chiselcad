@@ -1529,29 +1529,9 @@ CsgNodePtr CsgEvaluator::evalSurface(const ModuleCallNode& call, const glm::mat4
     return makeLeaf(std::move(leaf));
 }
 
-// ---------------------------------------------------------------------------
-// text(t [, size=10] [, font=] [, halign="left"] [, valign="baseline"]
-//      [, spacing=1] [, $fn=]) — builds a Polygon2D leaf from shaped glyph
-//      outlines, exactly like polygon(): one path per glyph contour; the
-//      EvenOdd fill rule PrimitiveGen.cpp already uses for Polygon2D turns
-//      nested contours (e.g. the counter of an "O") into holes
-//      automatically, so no new CsgLeaf::Kind was needed. Font parsing
-//      happens eagerly here (not deferred to PrimitiveGen), same rationale
-//      as import()/surface() — see the comment above reportEvalError().
-//
-// `t` is matched positionally or via `text=` (that's OpenSCAD's actual
-// keyword name for this parameter, unlike file/filename for import()/
-// surface()). `font` defaults to the bundled Roboto (defaultFontPath())
-// when omitted/empty; otherwise resolved exactly like import()/surface()
-// paths (relative to baseDir). `direction`/`language`/`script` are
-// accepted and discarded, like surface()'s `convexity` — see
-// TextLoader.h for the full scope writeup (no ligatures/bidi/
-// complex-script shaping in this first cut). `font`, if relative, resolves
-// against the directory of the file containing this text() call (like
-// import()/surface() — see resolveFilePathArg()), falling back to baseDir.
-// ---------------------------------------------------------------------------
 // `font` is the path of a font file, or a name for FontLibrary to look up. A name
 // that isn't found gives the bundled font, as OpenSCAD substitutes some other one.
+// A relative path is resolved like import()'s (see resolveFilePathArg()).
 std::filesystem::path CsgEvaluator::findFont(const ModuleCallNode& call, const std::string& font) {
     if (font.empty())
         return defaultFontPath();
@@ -1585,6 +1565,23 @@ std::filesystem::path CsgEvaluator::findFont(const ModuleCallNode& call, const s
     return defaultFontPath();
 }
 
+// ---------------------------------------------------------------------------
+// text(t [, size=10] [, font=] [, halign="left"] [, valign="baseline"]
+//      [, spacing=1] [, $fn=]) — builds a Polygon2D leaf from shaped glyph
+//      outlines, exactly like polygon(): one path per glyph contour, filled by
+//      the nonzero rule (CsgLeaf::nonZeroFill), which makes the counter of
+//      an "O" a hole but not where two contours overlap. Font parsing
+//      happens eagerly here (not deferred to PrimitiveGen), same rationale
+//      as import()/surface() — see the comment above reportEvalError().
+//
+// `t` is matched positionally or via `text=` (that's OpenSCAD's actual
+// keyword name for this parameter, unlike file/filename for import()/
+// surface()). `font` defaults to the bundled Roboto (defaultFontPath())
+// when omitted/empty; otherwise see findFont(). `direction`/
+// `language`/`script` are accepted and discarded, like surface()'s
+// `convexity` — see TextLoader.h for the full scope writeup (no ligatures/
+// bidi/complex-script shaping in this first cut).
+// ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& xform,
                                   const ColorAttr& color) {
     const lang::ExprNode* positional = nullptr;

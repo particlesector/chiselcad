@@ -424,14 +424,20 @@ Token Lexer::scanString(uint32_t startOffset) {
             case 'U':
                 appendHexEscape(value, esc, 6);
                 break;
-            case '\n': // continues the string on the next line
+            case '\r': // continues the string on the next line, like '\n'
+                if (peek() == '\n')
+                    advance();
+                else
+                    value += esc;
+                break;
+            case '\n':
                 break;
             default:
                 value += esc;
                 break;
             }
-        } else {
-            value += ch;
+        } else if (ch != '\n' && !(ch == '\r' && peek() == '\n')) {
+            value += ch; // a line break is left out, like in OpenSCAD
         }
     }
     if (!atEnd())
@@ -466,8 +472,7 @@ void Lexer::appendHexEscape(std::string& value, char esc, int digits) {
         advance();
 
     // Like in OpenSCAD, what isn't a character becomes a space.
-    const bool isSurrogate = codepoint >= 0xD800 && codepoint <= 0xDFFF;
-    if (codepoint == 0 || isSurrogate || codepoint > 0x10FFFF)
+    if (codepoint == 0 || !chisel::util::isCharacter(codepoint))
         value += ' ';
     else
         value += chisel::util::encodeUtf8(codepoint);
@@ -541,8 +546,9 @@ void Lexer::addUnexpectedCharacter(uint32_t startOffset) {
         advance();
     const auto text = std::string(m_source.substr(startOffset, end - startOffset));
 
-    // One byte that isn't ASCII is a malformed character, and can't be shown.
-    if (codepoint >= 0x80 && text.size() == 1) {
+    // A malformed character can't be shown. That includes one that's encoded in
+    // more bytes than it needs.
+    if (!chisel::util::isCharacter(codepoint) || chisel::util::encodeUtf8(codepoint) != text) {
         char hex[3];
         std::snprintf(hex, sizeof hex, "%02X", static_cast<unsigned char>(text[0]));
         addError(std::string("unexpected byte 0x") + hex + " (the file isn't valid UTF-8)", loc);

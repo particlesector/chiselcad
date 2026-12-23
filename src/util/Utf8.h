@@ -44,6 +44,11 @@ inline uint32_t decodeUtf8At(std::string_view s, std::size_t& i) {
     return 0xFFFD;
 }
 
+// Whether a number is a character's codepoint, not a surrogate or out of range.
+inline bool isCharacter(uint32_t codepoint) {
+    return codepoint < 0xD800 || (codepoint > 0xDFFF && codepoint <= 0x10FFFF);
+}
+
 // The UTF-8 bytes of a codepoint.
 inline std::string encodeUtf8(uint32_t cp) {
     std::string out;
