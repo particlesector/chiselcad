@@ -6,6 +6,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 
 namespace chisel::lang {
 
@@ -352,12 +353,17 @@ AstNodePtr Parser::parseNodeInner() {
     // (e.g. `module test() { module xxx() { ... } xxx(); }`) — see
     // LocalModuleDefStmt/LocalFunctionDefStmt in AST.h. The file-scope form
     // is intercepted earlier by parseStatement(), so reaching here always
-    // means a nested definition.
+    // means a nested definition. In any other block it's a syntax error in
+    // OpenSCAD; parse it anyway, so that it's the only error.
     case TokenKind::Module:
-        return parseLocalModuleDef();
-
-    case TokenKind::Function:
-        return parseLocalFunctionDef();
+    case TokenKind::Function: {
+        const bool isModule = k == TokenKind::Module;
+        if (!m_inModuleBody)
+            addError(std::string(isModule ? "module" : "function") +
+                         " definitions are only allowed at file scope or directly in a module's body",
+                     peek().loc);
+        return isModule ? parseLocalModuleDef() : parseLocalFunctionDef();
+    }
 
     case TokenKind::Ident: {
         // Builtin construct called by name: cube(...), translate(...) {...},
@@ -1098,7 +1104,7 @@ ModuleDef Parser::parseModuleDefCore() {
     // transform/boolean/...) already accepts both forms via parseBody();
     // module definitions had been hard-requiring a brace block, which
     // rejected this extremely common one-liner module idiom outright.
-    def.body = parseBody();
+    def.body = parseBody(/*isModuleBody=*/true);
 
     return def;
 }
@@ -1516,7 +1522,8 @@ std::vector<AstNodePtr> Parser::parseBraceBlock() {
 // ---------------------------------------------------------------------------
 // parseBody: { children* } or single child node
 // ---------------------------------------------------------------------------
-std::vector<AstNodePtr> Parser::parseBody() {
+std::vector<AstNodePtr> Parser::parseBody(bool isModuleBody) {
+    const bool enclosing = std::exchange(m_inModuleBody, isModuleBody);
     std::vector<AstNodePtr> children;
 
     if (match(TokenKind::LBrace)) {
@@ -1529,6 +1536,7 @@ std::vector<AstNodePtr> Parser::parseBody() {
         match(TokenKind::Semicolon);
     }
 
+    m_inModuleBody = enclosing;
     return children;
 }
 

@@ -1535,3 +1535,37 @@ TEST_CASE("Parser:a list comprehension clause is only valid in a list", "[parser
         CHECK(parser.hasErrors());
     }
 }
+
+TEST_CASE("Parser:definitions are only allowed in a module's body", "[parser][issue146]") {
+    auto errors = [](const std::string& src) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        std::vector<std::string> out;
+        for (const auto& d : parser.diagnostics())
+            if (d.level == DiagLevel::Error)
+                out.push_back(d.message);
+        return out;
+    };
+    const std::string rest =
+        " definitions are only allowed at file scope or directly in a module's body";
+    for (const char* block : {"union()", "group()", "translate([1,0,0])", "if (true)",
+                              "if (false) {} else", "for (i=[0:1])", "let (a=1)", "user()",
+                              "color(\"red\")", "linear_extrude(1)", "offset(1)", "cube(1)"}) {
+        INFO(block);
+        const std::string mod = std::string(block) + " { module a() cube(2); a(); }";
+        const std::string fun = std::string(block) + " { function f() = 2; cube(f()); }";
+        CHECK(errors(mod) == std::vector{"module" + rest});
+        CHECK(errors(fun) == std::vector{"function" + rest});
+        CHECK(errors("module m() { " + mod + " }") == std::vector{"module" + rest});
+    }
+    CHECK(errors("union() { { module a() cube(2); } }") == std::vector{"module" + rest});
+
+    for (const char* src :
+         {"module m() { module a() cube(2); function f() = 1; a(); }", "module m() module a() cube(2);",
+          "module m() { { module a() cube(2); } a(); }", "{ module a() cube(2); } a();",
+          "module m() { union() cube(1); module a() cube(2); }",
+          "module m() { module a() { module b() cube(1); b(); } a(); }"})
+        CHECK(errors(src).empty());
+}

@@ -112,7 +112,8 @@ private:
     std::vector<FunctionArg> parseCallArgs();
 
     // ---- child body ------------------------------------------------------
-    std::vector<AstNodePtr> parseBody();
+    // isModuleBody: whether module and function definitions are allowed in it.
+    std::vector<AstNodePtr> parseBody(bool isModuleBody = false);
     // Statements up to (not including) the closing '}' — shared by parseBody's
     // brace form and parseModuleDef, which also requires a brace block.
     std::vector<AstNodePtr> parseBraceBlock();
@@ -127,6 +128,8 @@ private:
     std::string        m_filePath;
     size_t             m_pos = 0;
     DiagList           m_diags;
+    // Whether the statement being parsed is directly in a module's body.
+    bool m_inModuleBody = false;
 };
 
 } // namespace chisel::lang
