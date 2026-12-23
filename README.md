@@ -71,7 +71,7 @@ difference() {
 |---|---|
 | Primitives (3D) | `cube`, `sphere`, `cylinder`, `polyhedron()` |
 | Primitives (2D) | `square`, `circle`, `polygon`, `text()` |
-| Booleans / CSG | `union()`, `difference()`, `intersection()`, `hull()`, `minkowski()` |
+| Booleans / CSG | `union()`, `group()`, `difference()`, `intersection()`, `hull()`, `minkowski()` |
 | Transforms | `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `resize()` |
 | CSG modifiers | `#` (highlight), `%` (background), `!` (root), `*` (disable) |
 | Control flow | `for`, `if`/`else`, `let`, ternary `?:`, ranges (`[a:b]`/`[a:b:c]`), list comprehensions (single-variable) |

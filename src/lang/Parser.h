@@ -92,6 +92,12 @@ private:
     // fill, in order.
     bool parseParamList(std::unordered_map<std::string, ExprPtr>& params,
                         std::initializer_list<const char*> positionalNames);
+    // Warns about arguments that the builtin module `call` doesn't take:
+    // positional ones beyond the declared parameters (see parseParamList),
+    // and named ones among params that aren't known.
+    void warnIgnoredArgs(const Token& call, bool surplus,
+                         const std::unordered_map<std::string, ExprPtr>& params,
+                         std::initializer_list<std::string_view> known);
     void parseExtrusionParams(std::unordered_map<std::string, ExprPtr>& params);
     // Parses `(arg, name=arg, ...)` up to and including the closing ')' —
     // shared by parsePrimary's `ident(...)` FunctionCall and parsePostfix's

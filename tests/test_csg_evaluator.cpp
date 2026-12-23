@@ -3464,3 +3464,111 @@ TEST_CASE("CsgEval:calls don't get slower with many function literals around the
                           "for (i = [1:2000]) c() if (i == 2000) echo(f999(i)); } m();")) ==
           Echoes{"2999"});
 }
+
+// ---------------------------------------------------------------------------
+// offset()'s arguments (issue #138)
+// Every expected value below was checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:offset() takes its radius by position", "[csg][issue138]") {
+    auto params = [](const std::string& args) {
+        auto s = evaluate("x = 5; offset(" + args + ") square(4);");
+        REQUIRE(s.roots.size() == 1);
+        return std::get<CsgOffset>(*s.roots[0]).params;
+    };
+    for (const char* args : {"3", "3, 4", "r = 3", "1, r = 3", "r = 1, 3", "3, delta = 1",
+                             "delta = 1, 3", "$fn = 8, 3", "x - 2"}) {
+        INFO(args);
+        CHECK(params(args).at("r") == Approx(3.0));
+    }
+    CHECK(params("-1").at("r") == Approx(-1.0));
+    CHECK(params("0").at("r") == Approx(0.0));
+    CHECK(params("3, $fn = 8").at("$fn") == Approx(8.0));
+
+    // The default, also if what's given isn't a number.
+    for (const char* args : {"", "chamfer = true", "undef", "\"a\"", "[1]", "r = true",
+                             "delta = undef", "r = undef, delta = \"a\""}) {
+        INFO(args);
+        CHECK(params(args).at("r") == Approx(1.0));
+    }
+    CHECK(params("delta = 2").count("r") == 0);
+    CHECK(params("r = undef, delta = 2").count("r") == 0);
+    CHECK(params("r = undef, delta = 2").at("delta") == Approx(2.0));
+}
+
+// ---------------------------------------------------------------------------
+// group() (issue #139)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:group() unions its children", "[csg][issue139]") {
+    REQUIRE(evaluate("group() cube(2);").roots.size() == 1);
+    CHECK(evaluate("group();").roots.empty());
+
+    auto two = evaluate("group() { cube(1); translate([5,0,0]) cube(1); }");
+    REQUIRE(two.roots.size() == 1);
+    CHECK(asBool(two.roots[0]).op == CsgBoolean::Op::Union);
+    CHECK(asBool(two.roots[0]).children.size() == 2);
+
+    // One operand, however many children it has.
+    auto diff = evaluate("difference() { group() { cube(3); cube(1); } cube(1); }");
+    REQUIRE(diff.roots.size() == 1);
+    CHECK(asBool(diff.roots[0]).children.size() == 2);
+
+    auto moved = evaluate("translate([1,2,3]) group() cube(1);");
+    REQUIRE(moved.roots.size() == 1);
+    CHECK(asLeaf(moved.roots[0]).transform[3] == glm::vec4(1, 2, 3, 1));
+
+    // Even an empty group is a geometry node.
+    for (const char* g : {"group();", "group() {}", "group() echo(1);"}) {
+        INFO(g);
+        CHECK(evaluate(std::string("intersection() { cube(3); ") + g + " }").roots.empty());
+    }
+}
+
+TEST_CASE("CsgEval:group() is a scope but not a module call", "[csg][issue139]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("group() { a = 2; echo(a); } echo(a);") == Echoes{"2", "undef"});
+    CHECK(run("module m() group() echo($children, $parent_modules, parent_module(0));"
+              "m() { cube(1); cube(2); }") == Echoes{"2, 1, \"m\""});
+    // The arguments aren't even evaluated.
+    CHECK(run("group($k = 1) echo($k);") == Echoes{"undef"});
+    CHECK(run("group(echo(\"x\") 1) echo(2);") == Echoes{"2"});
+
+    auto s = evaluate("module m() group() children(); m() cube(2);");
+    CHECK(s.roots.size() == 1);
+}
+
+TEST_CASE("CsgEval:a user-defined group module replaces the builtin", "[csg][issue139]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("module group() echo(\"mine\"); group() echo(\"child\");") == Echoes{"\"mine\""});
+    // Only where it's visible.
+    CHECK(run("module m() { module group() echo(\"mine\"); group() echo(1); } m();"
+              "group() echo(2);") == Echoes{"\"mine\"", "2"});
+    CHECK(run("group = 3; group() echo(group);") == Echoes{"3"});
+}
+
+TEST_CASE("CsgEval:a difference() that starts from nothing is empty", "[csg][issue139]") {
+    for (const char* first : {"group();", "group() group();", "render();", "translate([1,0,0]);",
+                              "if (true) {}", "for (i = []) cube(1);", "e();", "let (a = 1) {}"}) {
+        INFO(first);
+        CHECK(
+            evaluate(std::string("module e() {} difference() { ") + first + " cube(3); cube(1); }")
+                .roots.empty());
+    }
+    CHECK(evaluate("module m() difference() { children(); cube(3); } m();").roots.empty());
+
+    // These aren't operands at all, so the first cube is the base.
+    for (const char* first :
+         {"echo(1);", "a = 1;", "if (false) cube(2);", "%cube(9);", "%group();", "*cube(9);"}) {
+        INFO(first);
+        auto s = evaluate(std::string("difference() { ") + first + " cube(3); cube(1); }");
+        REQUIRE(s.roots.size() == 1);
+        CHECK(asBool(s.roots[0]).children.size() == 2);
+    }
+    // An empty operand later on subtracts nothing.
+    auto s = evaluate("difference() { cube(3); group(); cube(1); }");
+    REQUIRE(s.roots.size() == 1);
+    CHECK(asBool(s.roots[0]).children.size() == 2);
+}

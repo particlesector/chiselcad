@@ -195,7 +195,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 
 - Primitives (3D): `cube`, `sphere`, `cylinder`, `polyhedron()`
 - Primitives (2D): `square`, `circle`, `polygon`, `text()`
-- Booleans/CSG: `union()`, `difference()`, `intersection()`, `hull()`, `minkowski()`
+- Booleans/CSG: `union()`, `group()`, `difference()`, `intersection()`, `hull()`, `minkowski()`
 - Transforms: `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `render()`, `resize()`
 - CSG modifier characters: `#` (highlight), `%` (background), `*` (disable), `!` (root) — see §6
 - Control flow: `for` (with ranges), `if`/`else`, statement- and expression-level `let`, ternary `?:`, list comprehensions (`[for (i=range) expr]`, with `if`/`each`)

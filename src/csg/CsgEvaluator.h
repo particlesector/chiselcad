@@ -194,6 +194,9 @@ class CsgEvaluator {
                        const ColorAttr& color);
     CsgNodePtr evalEchoOrAssert(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
                                 const ColorAttr& color, bool& instantiated);
+    bool isBuiltinGroup(const chisel::lang::ModuleCallNode& n) const;
+    CsgNodePtr evalGroup(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
+                         const ColorAttr& color);
     CsgNodePtr evalModuleCall(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
                               const ColorAttr& color, bool& instantiated);
     CsgNodePtr evalChildren(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,

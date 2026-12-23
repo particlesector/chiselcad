@@ -1515,4 +1515,9 @@ TEST_CASE("Parser:a transform warns about arguments it ignores", "[parser][issue
           Warnings{"variable V not specified as parameter of translate()"});
     CHECK(warnings("rotate(a = 1, v = [0,0,1], $fn = 6) cube(1);").empty());
     CHECK(warnings("multmatrix(m = [[1]]) cube(1);").empty());
+    CHECK(warnings("offset(1, 2) square(1);") ==
+          Warnings{"Too many unnamed arguments supplied to offset()"});
+    CHECK(warnings("offset(radius = 1) square(1);") ==
+          Warnings{"variable radius not specified as parameter of offset()"});
+    CHECK(warnings("offset(1, delta = 1, chamfer = true, $fn = 6) square(1);").empty());
 }
