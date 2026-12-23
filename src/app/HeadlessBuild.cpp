@@ -96,8 +96,11 @@ BuildResult runBuild(const std::filesystem::path& path,
             break;
         }
 
+    // Not only after an error: warnings (e.g. about unknown arguments) are
+    // reported for a build that succeeds, too.
+    result.diags = std::move(loaded.diagnostics);
+
     if (hasError) {
-        result.diags = loaded.diagnostics;
         result.errorMsg = "Parse errors";
         progress(BuildPhase::Error);
         return result;

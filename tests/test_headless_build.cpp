@@ -481,3 +481,28 @@ TEST_CASE("runBuild: a huge twist has a bounded number of slices", "[headless][i
     REQUIRE(result.ok());
     CHECK(result.triCount <= 100'000 * 8 + 4);
 }
+
+TEST_CASE("runBuild: offset(3) and group() match OpenSCAD", "[headless][issue138][issue139]") {
+    for (const auto& [file, volume] :
+         {std::pair{"offset_positional", 89.4558}, std::pair{"group_in_difference", 25.0}}) {
+        INFO(file);
+        chisel::csg::MeshCache cache;
+        BuildResult result =
+            runBuild(fixture(std::string("headless/") + file + ".scad"), {}, {}, cache);
+        REQUIRE(result.ok());
+        CHECK(result.volume == Approx(volume).margin(1e-3));
+    }
+}
+
+TEST_CASE("runBuild: reports the parser's warnings if the build succeeds", "[headless][issue138]") {
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(fixture("headless/parse_warnings.scad"), {}, {}, cache);
+    REQUIRE(result.ok());
+    REQUIRE(result.diags.size() == 3);
+    CHECK(result.diags[0].level == chisel::lang::DiagLevel::Warning);
+    CHECK(result.diags[0].message == "variable radius not specified as parameter of offset()");
+    CHECK(result.diags[0].loc.line == 1); // counted from 0
+    CHECK(result.diags[1].level == chisel::lang::DiagLevel::Warning);
+    CHECK(result.diags[1].message == "Too many unnamed arguments supplied to translate()");
+    CHECK(result.diags[2].level == chisel::lang::DiagLevel::Info);
+}

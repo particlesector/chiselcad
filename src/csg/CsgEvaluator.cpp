@@ -232,6 +232,11 @@ static bool isEchoOrAssert(const ModuleCallNode& call) {
     return call.name == "echo" || call.name == "assert";
 }
 
+// Unlike most builtins, a user-defined module of the same name replaces it.
+bool CsgEvaluator::isBuiltinGroup(const ModuleCallNode& call) const {
+    return call.name == "group" && !m_interp->findModule(call.name).def;
+}
+
 // ---------------------------------------------------------------------------
 // Node dispatch
 // ---------------------------------------------------------------------------
@@ -274,8 +279,9 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
             else if constexpr (std::is_same_v<T, ForNode>)
                 return evalFor(n, xform, color);
             else if constexpr (std::is_same_v<T, ModuleCallNode>)
-                return isEchoOrAssert(n) ? evalEchoOrAssert(n, xform, color, didInstantiate)
-                                         : evalModuleCall(n, xform, color, didInstantiate);
+                return isEchoOrAssert(n)   ? evalEchoOrAssert(n, xform, color, didInstantiate)
+                       : isBuiltinGroup(n) ? evalGroup(n, xform, color)
+                                           : evalModuleCall(n, xform, color, didInstantiate);
             else if constexpr (std::is_same_v<T, ExtrusionNode>)
                 return evalExtrusion(n, xform, color);
             else if constexpr (std::is_same_v<T, LetNode>)
@@ -531,43 +537,33 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
 
     const auto scope = m_interp->enterScope();
     enterBlock(b.children, isLocalSpaceOp ? evalSpecials(b.args) : Specials{});
-    // A child statement that itself produces no geometry (e.g. a bare
-    // `render();`/`linear_extrude();` with no body of its own) evaluates to
-    // nullptr here — for union()/difference()/hull() that's correctly a
-    // no-op contribution (dropping it changes nothing), but for
-    // intersection() specifically, "intersected with nothing" must make the
-    // *whole* intersection empty (confirmed against real OpenSCAD — issue
-    // #88's intersection-tests.scad corpus mismatch: `intersection() {
-    // cube(4, center=true); render(); }` renders nothing, not the bare
-    // cube). Silently dropping the nullptr child instead left the other
-    // operand un-intersected. Still evaluate every child (not short-
-    // circuited) so side effects like nested `assign()`s and diagnostics
-    // aren't skipped.
+    // A child that produces no geometry (e.g. `render();`, `group();` or a
+    // module that draws nothing) evaluates to nullptr. For union(), hull()
+    // and later operands of difference(), leaving it out changes nothing. But
+    // an intersection() with nothing is empty, and so is a difference() that
+    // starts from nothing: the next child mustn't take the first one's place.
+    // The other children are still evaluated, for their side effects.
     //
     // A child that wasn't a geometry statement in the first place (see
     // evalNode's `instantiated`) is skipped instead: upstream's own corpus
     // test says "Non-geometry (echo) statement as first child should be
-    // ignored", and the same goes for e.g. `if (false) cube(1);`.
-    bool anyChildEmpty = false;
+    // ignored", and the same goes for e.g. `if (false) cube(1);`. So is a
+    // '%'-backgrounded one, which isn't part of the main tree.
+    bool isFirst = true;
+    bool isEmpty = false;
     for (const auto& child : b.children) {
         bool instantiated = false;
         if (auto c = evalNode(*child, childXform, color, &instantiated)) {
             bnode.children.push_back(std::move(c));
-        } else if (bnode.op == CsgBoolean::Op::Intersection && instantiated &&
-                   !(astModifiers(*child) & ModBackground)) {
-            // A '%'-backgrounded child also evaluates to nullptr here, same
-            // as genuinely empty geometry, but for an unrelated reason: it
-            // was deliberately excluded from the main
-            // CSG tree, not "intersected with nothing" (background-
-            // modifier2.scad's own corpus mismatch after the fix above
-            // first landed: `intersection() { %sphere(10); cube(15,
-            // center=true); }` must still intersect down to the cube
-            // alone, not become empty because the backgrounded sphere
-            // isn't part of the main tree).
-            anyChildEmpty = true;
+        } else if (instantiated && !(astModifiers(*child) & ModBackground)) {
+            isEmpty = isEmpty || bnode.op == CsgBoolean::Op::Intersection ||
+                      (bnode.op == CsgBoolean::Op::Difference && isFirst);
+        } else {
+            continue;
         }
+        isFirst = false;
     }
-    if (anyChildEmpty && bnode.op == CsgBoolean::Op::Intersection)
+    if (isEmpty)
         return nullptr;
     return makeBoolean(std::move(bnode));
 }
@@ -884,6 +880,21 @@ CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm:
     // still on m_ctxStack and gets its own TRACE line.
     checkEvalAbort();
     return m_aborted ? nullptr : evalChildGroup(call.children, xform, color, instantiated);
+}
+
+// ---------------------------------------------------------------------------
+// group() { children } — a plain union
+//
+// OpenSCAD never evaluates the arguments, so $-variables among them have no
+// effect. Separate from evalModuleCall() for the same reason as above.
+// ---------------------------------------------------------------------------
+CsgNodePtr CsgEvaluator::evalGroup(const ModuleCallNode& call, const glm::mat4& xform,
+                                   const ColorAttr& color) {
+    CtxScope ctxScope(m_ctxStack, call);
+    // It's a geometry node even if none of its children are: an empty group
+    // empties an intersection.
+    bool anyInstantiated = false;
+    return evalChildGroup(call.children, xform, color, anyInstantiated);
 }
 
 // ---------------------------------------------------------------------------
@@ -1245,10 +1256,13 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
             continue;
         if (name == "chamfer") {
             off.params["chamfer"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
-        } else {
-            off.params[name] = m_interp->evalNumber(*exprPtr);
+        } else if (const Value v = m_interp->evaluate(*exprPtr); v.isNumber()) {
+            // Anything but a number counts as not given.
+            off.params[name] = std::isfinite(v.asNumber()) ? v.asNumber() : 0.0;
         }
     }
+    if (!off.params.count("r") && !off.params.count("delta"))
+        off.params["r"] = 1.0;
 
     const glm::mat4 identity{1.0f};
     const auto scope = m_interp->enterScope();

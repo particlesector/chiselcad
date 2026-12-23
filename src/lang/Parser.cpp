@@ -1,5 +1,6 @@
 #include "Parser.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iterator>
@@ -564,12 +565,7 @@ AstNodePtr Parser::parseTransform(TokenKind k) {
         node.vec = take(name);
     }
 
-    if (surplus)
-        addWarning("Too many unnamed arguments supplied to " + kw.text + "()", kw.loc);
-    for (const auto& [name, value] : node.args)
-        if (name[0] != '$')
-            addWarning("variable " + name + " not specified as parameter of " + kw.text + "()",
-                       kw.loc);
+    warnIgnoredArgs(kw, surplus, node.args, {});
 
     expect(TokenKind::RParen, "expected ')' after transform argument");
 
@@ -1429,7 +1425,8 @@ AstNodePtr Parser::parseOffset() {
     node.loc = kw.loc;
 
     expect(TokenKind::LParen, "expected '(' after 'offset'");
-    parseExtrusionParams(node.params);
+    const bool surplus = parseParamList(node.params, {"r"});
+    warnIgnoredArgs(kw, surplus, node.params, {"r", "delta", "chamfer"});
     expect(TokenKind::RParen, "expected ')' after 'offset' arguments");
 
     node.children = parseBody();
@@ -1510,6 +1507,17 @@ void Parser::synchronize() {
         if (k == TokenKind::RBrace || k == TokenKind::Semicolon) return;
         advance();
     }
+}
+
+void Parser::warnIgnoredArgs(const Token& call, bool surplus,
+                             const std::unordered_map<std::string, ExprPtr>& params,
+                             std::initializer_list<std::string_view> known) {
+    if (surplus)
+        addWarning("Too many unnamed arguments supplied to " + call.text + "()", call.loc);
+    for (const auto& [name, value] : params)
+        if (name[0] != '$' && std::find(known.begin(), known.end(), name) == known.end())
+            addWarning("variable " + name + " not specified as parameter of " + call.text + "()",
+                       call.loc);
 }
 
 void Parser::addWarning(const std::string& msg, SourceLoc loc) {
