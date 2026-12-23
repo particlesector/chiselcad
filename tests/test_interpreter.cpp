@@ -1906,3 +1906,30 @@ TEST_CASE("Interp:a C-style for that never ends is an error", "[interpreter][iss
         CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::LoopLimit);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Trigonometry in degrees (issue #151). Compared bit for bit with OpenSCAD
+// 2021.01 when written, so none of these allow a tolerance.
+// ---------------------------------------------------------------------------
+TEST_CASE("Interp:trigonometry is exact at special angles", "[interp][issue151]") {
+    for (const char* src : {
+             "sin(30) == 0.5", "sin(0) == 0", "sin(90) == 1", "sin(180) == 0", "sin(-30) == -0.5",
+             "sin(45) == sqrt(2) / 2", "sin(60) == sqrt(3) / 2", "sin(330) == -0.5",
+             "sin(360 * 1000 + 30) == 0.5", "cos(60) == 0.5", "cos(90) == 0", "cos(270) == 0",
+             "cos(180) == -1", "cos(120) == -0.5", "cos(-60) == 0.5", "tan(0) == 0",
+             "tan(45) == 1", "tan(135) == -1", "tan(60) == sqrt(3)", "tan(90) == 1 / 0",
+             "tan(-90) == -1 / 0", "tan(180) == 0", "asin(0.5) == 30", "asin(-1) == -90",
+             "acos(0.5) == 60", "acos(-0.5) == 120", "atan(1) == 45", "atan(1 / 0) == 90",
+             "atan2(1, 1) == 45", "atan2(-1, -1) == -135", "atan2(sqrt(3), 1) == 60",
+         }) {
+        INFO(src);
+        CHECK(evalVal(src).asBool());
+    }
+    CHECK(evalNum("sin(20)") == Approx(0.3420201433));
+    CHECK(evalNum("cos(200)") == Approx(-0.9396926208));
+    CHECK(evalNum("asin(0.3)") == Approx(17.4576031237));
+    for (const char* src : {"sin(1 / 0)", "cos(1e300)", "tan(-1 / 0)", "asin(2)", "acos(0 / 0)"}) {
+        INFO(src);
+        CHECK(std::isnan(evalVal(src).asNumber()));
+    }
+}

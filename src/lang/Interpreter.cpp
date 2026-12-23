@@ -1,4 +1,6 @@
 #include "Interpreter.h"
+
+#include "DegreeTrig.h"
 #include "util/Utf8.h"
 #include <algorithm>
 #include <cmath>
@@ -8,9 +10,7 @@
 #include <random>
 #include <string_view>
 
-static constexpr double kPi      = 3.14159265358979323846;
-static constexpr double kDeg2Rad = kPi / 180.0;
-static constexpr double kRad2Deg = 180.0 / kPi;
+static constexpr double kPi = 3.14159265358979323846;
 
 namespace chisel::lang {
 
@@ -1181,13 +1181,13 @@ Value Interpreter::callBuiltin(const std::string& name,
                                : Value::undef();
 
     // ---- Trig (degrees) ----
-    if (name == "sin")   return args.size() >= 1 ? Value::fromNumber(std::sin(num(0) * kDeg2Rad)) : Value::undef();
-    if (name == "cos")   return args.size() >= 1 ? Value::fromNumber(std::cos(num(0) * kDeg2Rad)) : Value::undef();
-    if (name == "tan")   return args.size() >= 1 ? Value::fromNumber(std::tan(num(0) * kDeg2Rad)) : Value::undef();
-    if (name == "asin")  return args.size() >= 1 ? Value::fromNumber(std::asin(num(0)) * kRad2Deg) : Value::undef();
-    if (name == "acos")  return args.size() >= 1 ? Value::fromNumber(std::acos(num(0)) * kRad2Deg) : Value::undef();
-    if (name == "atan")  return args.size() >= 1 ? Value::fromNumber(std::atan(num(0)) * kRad2Deg) : Value::undef();
-    if (name == "atan2") return args.size() >= 2 ? Value::fromNumber(std::atan2(num(0), num(1)) * kRad2Deg) : Value::undef();
+    if (name == "sin")   return args.size() >= 1 ? Value::fromNumber(sinDegrees(num(0))) : Value::undef();
+    if (name == "cos")   return args.size() >= 1 ? Value::fromNumber(cosDegrees(num(0))) : Value::undef();
+    if (name == "tan")   return args.size() >= 1 ? Value::fromNumber(tanDegrees(num(0))) : Value::undef();
+    if (name == "asin")  return args.size() >= 1 ? Value::fromNumber(asinDegrees(num(0))) : Value::undef();
+    if (name == "acos")  return args.size() >= 1 ? Value::fromNumber(acosDegrees(num(0))) : Value::undef();
+    if (name == "atan")  return args.size() >= 1 ? Value::fromNumber(atanDegrees(num(0))) : Value::undef();
+    if (name == "atan2") return args.size() >= 2 ? Value::fromNumber(atan2Degrees(num(0), num(1))) : Value::undef();
 
     // ---- min/max — variadic ----
     if (name == "min" || name == "max") {
