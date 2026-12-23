@@ -943,8 +943,9 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
 
     const auto callee = m_interp->findModule(call.name);
     if (!callee.def) {
+        m_interp->warn(call.loc, "Ignoring unknown module '" + call.name + "'");
         instantiated = false;
-        return nullptr; // undefined module
+        return nullptr;
     }
 
     if (m_moduleDepth >= kMaxModuleDepth) {
@@ -964,8 +965,8 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     // The child block's assignments run once per call, before the arguments
     // and the body and whether or not the body uses children(). That timing
     // matches OpenSCAD 2021.01, but there the arguments also see these
-    // assignments, and the body their $-variables; here only the children do
-    // (issue #135).
+    // assignments, and the body their $-variables. Here only the children do,
+    // as in later versions of OpenSCAD (issue #135).
     ChildrenFrame frame;
     frame.scope = m_interp->currentScope();
     if (!blockAssignments(call.children).empty()) {
@@ -986,7 +987,7 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     for (const auto& arg : call.args)
         argValues.push_back({arg.name, m_interp->evaluate(*arg.value)});
 
-    const auto scope = m_interp->enterCallScope(callee.scope);
+    const Interpreter::CallScope scope(*m_interp, callee);
     frame.mark = scope.mark();
 
     // Bind positional and named arguments to module parameters

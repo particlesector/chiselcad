@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <system_error>
 #include <utility>
 
@@ -24,6 +26,7 @@ class Loader {
     DiagList diagnostics;
     std::vector<std::string> fileTable; // SourceLoc::fileId -> path, in open order
     std::vector<FontFile> fontFiles;
+    std::vector<std::unique_ptr<ParseResult>> libraries; // every used file, once
 
     // `isRoot` distinguishes "the file the caller asked to load" from a file
     // reached via include/use, both for the diagnostic wording and so the
@@ -86,6 +89,32 @@ class Loader {
 
   private:
     std::vector<std::filesystem::path> m_activeStack; // cycle detection
+    std::map<std::filesystem::path, const ParseResult*> m_libraryAt;
+
+    // The file at `path`, loaded as a library. Two files can use each other, so
+    // it's registered before anything it uses is loaded.
+    const ParseResult* loadLibrary(const std::filesystem::path& path, SourceLoc refLoc,
+                                   const std::string& refFile) {
+        std::error_code ec;
+        const std::filesystem::path canonical = std::filesystem::weakly_canonical(path, ec);
+        const auto [it, isNew] = m_libraryAt.try_emplace(ec ? path : canonical);
+        if (!isNew)
+            return it->second;
+
+        libraries.push_back(std::make_unique<ParseResult>());
+        ParseResult* library = libraries.back().get();
+        it->second = library;
+        // It isn't pasted into the files being loaded, so it may include them.
+        const auto activeStack = std::exchange(m_activeStack, {});
+        *library = loadFile(path, /*isRoot=*/false, refLoc, refFile);
+        m_activeStack = activeStack;
+        return library;
+    }
+
+    static void addUse(ParseResult& result, const ParseResult* library) {
+        std::erase(result.uses, library); // the last `use` of a file counts
+        result.uses.push_back(library);
+    }
 
     // A font is never parsed. Any script can select one that any file uses. Like
     // in OpenSCAD, one that can't be opened doesn't keep the rest from rendering.
@@ -144,7 +173,7 @@ class Loader {
     }
 
     // Resolves every include<>/use<> directive recorded in `result` (which
-    // was just parsed from `selfPath`), splicing each target's content in at
+    // was just parsed from `selfPath`), splicing each included file's content in at
     // the directive's recorded position rather than appending at the end, so
     // that e.g. a reassignment after the include still overrides a value the
     // included file set (textual-paste fidelity, within what the flattened
@@ -168,14 +197,11 @@ class Loader {
                 addFont(childPath, inc, selfPathStr);
                 continue;
             }
-            ParseResult child = loadFile(childPath, /*isRoot=*/false, inc.loc, selfPathStr);
-
             if (inc.kind == IncludeStmt::Kind::Use) {
-                // A used file doesn't see the modules of the one using it.
-                resolve(child);
-                for (auto& def : child.moduleDefs)
-                    ++def.useDepth;
+                addUse(result, loadLibrary(childPath, inc.loc, selfPathStr));
+                continue;
             }
+            ParseResult child = loadFile(childPath, /*isRoot=*/false, inc.loc, selfPathStr);
 
             // Sizes must be captured before spliceAt moves out of `child` —
             // a moved-from vector's size is unspecified, not guaranteed 0.
@@ -188,20 +214,17 @@ class Loader {
                      inc.moduleIndex + moduleOffset);
             spliceAt(result.functionDefs, std::move(child.functionDefs),
                      inc.functionIndex + functionOffset);
+            spliceAt(result.roots, std::move(child.roots), inc.rootsIndex + rootsOffset);
+            spliceAt(result.assignments, std::move(child.assignments),
+                     inc.assignIndex + assignOffset);
             moduleOffset += nModules;
             functionOffset += nFunctions;
+            rootsOffset += nRoots;
+            assignOffset += nAssigns;
 
-            if (inc.kind == IncludeStmt::Kind::Include) {
-                spliceAt(result.roots, std::move(child.roots), inc.rootsIndex + rootsOffset);
-                spliceAt(result.assignments, std::move(child.assignments),
-                         inc.assignIndex + assignOffset);
-                rootsOffset += nRoots;
-                assignOffset += nAssigns;
-
-                mergeGlobalQuality(result, child);
-            }
-            // Kind::Use: only moduleDefs/functionDefs cross the boundary,
-            // already spliced above.
+            for (const ParseResult* library : child.uses)
+                addUse(result, library);
+            mergeGlobalQuality(result, child);
         }
     }
 };
@@ -212,7 +235,10 @@ LoadedSource loadSource(const std::filesystem::path& rootPath) {
     Loader loader;
     LoadedSource out;
     out.result = loader.loadFile(rootPath, /*isRoot=*/true, {}, rootPath.string());
+    for (const auto& library : loader.libraries)
+        loader.resolve(*library);
     loader.resolve(out.result);
+    out.result.libraries = std::move(loader.libraries);
     out.result.fontFiles = std::move(loader.fontFiles);
     out.diagnostics = std::move(loader.diagnostics);
     out.files = std::move(loader.fileTable);

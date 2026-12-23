@@ -42,19 +42,36 @@ TEST_CASE("SourceLoader:include splices roots, assignments, and moduleDefs", "[s
 }
 
 // ---------------------------------------------------------------------------
-// use<> — only moduleDefs/functionDefs cross the boundary
+// use<> — the file stays separate
 // ---------------------------------------------------------------------------
-TEST_CASE("SourceLoader:use imports only moduleDefs/functionDefs, not roots or assignments", "[source-loader][tier-e]") {
+TEST_CASE("SourceLoader:a used file is kept separate from the file using it",
+          "[source-loader][tier-e]") {
     auto loaded = loadSource(fixture("use_basic/main.scad"));
     REQUIRE_FALSE(hasError(loaded.diagnostics));
 
-    REQUIRE(loaded.result.moduleDefs.size() == 1);
-    REQUIRE(loaded.result.moduleDefs[0].name == "thing");
+    REQUIRE(loaded.result.uses.size() == 1);
+    const ParseResult& library = *loaded.result.uses[0];
+    REQUIRE(library.moduleDefs.size() == 1);
+    CHECK(library.moduleDefs[0].name == "thing");
+    CHECK(library.assignments.size() == 1);
 
     // lib.scad's own `leftover_size = 1;` and `cube(leftover_size);` must
     // NOT leak into the using file.
     REQUIRE(loaded.result.assignments.empty());
+    REQUIRE(loaded.result.moduleDefs.empty());
     REQUIRE(loaded.result.roots.size() == 1); // just main.scad's `thing();`
+}
+
+TEST_CASE("SourceLoader:files can use each other", "[source-loader][issue147]") {
+    auto loaded = loadSource(fixture("use_scope/cycle_a.scad"));
+    REQUIRE(loaded.diagnostics.empty());
+    // The root is loaded once more, as a library.
+    REQUIRE(loaded.result.libraries.size() == 2);
+    REQUIRE(loaded.result.uses.size() == 1);
+    const ParseResult* b = loaded.result.uses[0];
+    REQUIRE(b->uses.size() == 1);
+    CHECK(b->uses[0] != &loaded.result);
+    CHECK(b->uses[0]->uses == std::vector{b});
 }
 
 // ---------------------------------------------------------------------------
@@ -153,9 +170,13 @@ TEST_CASE("SourceLoader:redefined builtins across include and use", "[source-loa
     };
     auto body = [](const LoadedSource& loaded,
                    const std::string& module) -> const std::vector<AstNodePtr>& {
-        for (const auto& def : loaded.result.moduleDefs)
-            if (def.name == module)
-                return def.body;
+        std::vector<const ParseResult*> files{&loaded.result};
+        for (const auto& library : loaded.result.libraries)
+            files.push_back(library.get());
+        for (const ParseResult* file : files)
+            for (const auto& def : file->moduleDefs)
+                if (def.name == module)
+                    return def.body;
         FAIL("no module " << module);
         throw std::logic_error("unreachable");
     };

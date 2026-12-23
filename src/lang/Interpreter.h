@@ -34,8 +34,8 @@ public:
     // (loadAssignments) and blocks (CsgEvaluator::enterBlock).
     void runAssignments(const std::vector<const AssignStmt*>& stmts);
 
-    // Register user-defined functions (non-owning pointers into result).
-    // result must outlive this interpreter instance.
+    // Registers the user-defined functions, and the files that the script uses.
+    // Neither is copied, so result must outlive this interpreter instance.
     void loadFunctions(const ParseResult& result);
 
     // Defines a function or module in the current scope, replacing any earlier
@@ -43,13 +43,26 @@ public:
     void defineFunction(const FunctionDef& def) { defs().functions[def.name] = &def; }
     void defineModule(const ModuleDef& def) { defs().modules[def.name] = &def; }
 
-    // A definition, and the scope it's written in: where to start a call.
+    // A used file. Its functions and modules see its own variables and
+    // definitions, not those of the file using it.
+    struct Library {
+        const ParseResult* file = nullptr;
+        std::shared_ptr<Scope::Defs> defs;
+        // OpenSCAD runs a used file's assignments again for each call into it. If
+        // that can't make a difference, later calls reuse the first one's file
+        // scope, and the $-variables that the file assigns. Null until then.
+        ScopePtr scope;
+        std::vector<std::pair<std::string, Value>> specials;
+    };
+
+    // A definition, and where it's written: where to start a call.
     template <typename Def>
     struct Definition {
         const Def* def = nullptr; // null if there's none of that name
-        ScopePtr scope;
+        ScopePtr scope;           // null for a library's definition
+        Library* library = nullptr;
     };
-    Definition<ModuleDef> findModule(const std::string& name) const;
+    Definition<ModuleDef> findModule(const std::string& name);
 
     // Keeps a scope current for its own lifetime, and then goes back to the
     // previous one and to the $-variables as they were.
@@ -73,13 +86,28 @@ public:
         bool m_ends;
     };
 
-    // Starts a new scope inside the current one (a block, a let), or inside
-    // the given one (a call, with the scope of the definition: the callee
-    // doesn't see its caller's variables, only its $-variables).
-    ScopeGuard enterScope() { return enterCallScope(m_scope); }
-    ScopeGuard enterCallScope(const ScopePtr& definedIn) {
-        return ScopeGuard(*this, std::make_shared<Scope>(definedIn), true);
-    }
+    // Starts a new scope inside the current one (a block, a let).
+    ScopeGuard enterScope() { return ScopeGuard(*this, std::make_shared<Scope>(m_scope), true); }
+
+    // The scope of a call: inside the one of the definition, because the callee
+    // doesn't see its caller's variables, only its $-variables. Evaluate the
+    // arguments first, in the caller's scope. A call into a library also enters
+    // its file scope, which runs its assignments unless they can be reused.
+    class [[nodiscard]] CallScope {
+      public:
+        template <typename Def>
+        CallScope(Interpreter& interp, const Definition<Def>& callee)
+            : CallScope(interp, callee.scope, callee.library) {}
+        CallScope(Interpreter& interp, const ScopePtr& definedIn, Library* library = nullptr);
+
+        // Like ScopeGuard::mark(). Includes the $-variables that a library assigns.
+        std::size_t mark() const { return m_file ? m_file->mark() : m_call->mark(); }
+
+      private:
+        std::optional<ScopeGuard> m_file; // only for a library
+        std::optional<ScopeGuard> m_call; // left before m_file
+    };
+
     // Goes back into an existing scope, for a module's children.
     ScopeGuard reenterScope(const ScopePtr& scope) { return ScopeGuard(*this, scope, false); }
     const ScopePtr& currentScope() const { return m_scope; }
@@ -234,10 +262,28 @@ private:
     std::vector<std::pair<std::string, std::optional<Value>>> m_specialsLog;
     std::size_t m_specialsMark = 0; // where the current scope's changes start
 
+    std::unordered_map<const ParseResult*, Library> m_libraries;
+
+    // The libraries whose assignments are running now, outermost first.
+    struct LibraryRun {
+        std::size_t mark;     // see ScopeGuard::mark()
+        bool reusable = true; // whether another run would do just the same
+    };
+    // Mutable, because it's updated on reading a variable.
+    mutable std::vector<LibraryRun> m_libraryRuns;
+    void noteSpecialRead(const std::string& name) const;
+    void noteNotReusable() const;
+
+    Library& library(const ParseResult& file);
+    // Sets up a library's variables, in its newly entered file scope.
+    void startLibrary(Library& lib, std::size_t mark);
+
     Scope::Defs& defs();
+    template <typename Def>
+    Definition<Def> findDefinition(const std::string& name, Scope::DefMap<Def> Scope::Defs::*map);
     // The variable of that name visible from the current scope, or null.
     const Value* findVar(const std::string& name) const;
-    Definition<FunctionDef> findFunction(const std::string& name) const;
+    Definition<FunctionDef> findFunction(const std::string& name);
     void setSpecial(const std::string& name, Value val);
     // Replaces the current scope with a new one inside `parent`.
     void replaceScope(const ScopePtr& parent);
@@ -344,7 +390,8 @@ private:
     // in OpenSCAD, which has the same limit.
     static constexpr int kMaxCForIterations = 1'000'000;
 
-    Value callBuiltin(const std::string& name, const std::vector<Value>& args) const;
+    // Null if there's no such function.
+    std::optional<Value> callBuiltin(const std::string& name, const std::vector<Value>& args) const;
 
     // Invokes a closure Value (see Value::Tag::Function): binds fnVal's
     // params against orderedArgs the same way a named FunctionDef call does

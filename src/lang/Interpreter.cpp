@@ -325,6 +325,7 @@ void Interpreter::runAssignments(const std::vector<const AssignStmt*>& stmts) {
 void Interpreter::loadFunctions(const ParseResult& result) {
     for (const auto& def : result.functionDefs)
         defineFunction(def);
+    defs().uses = &result.uses;
 }
 
 // ---------------------------------------------------------------------------
@@ -355,40 +356,124 @@ Interpreter::ScopeGuard::~ScopeGuard() {
         CapturedScopes::reclaim(std::move(left));
 }
 
+// ---------------------------------------------------------------------------
+// Libraries
+// ---------------------------------------------------------------------------
+Interpreter::CallScope::CallScope(Interpreter& interp, const ScopePtr& definedIn,
+                                  Library* library) {
+    if (library) {
+        ScopePtr scope = library->scope;
+        if (!scope) {
+            scope = std::make_shared<Scope>(nullptr);
+            scope->defs = library->defs;
+        }
+        m_file.emplace(interp, std::move(scope), true);
+        interp.startLibrary(*library, m_file->mark());
+    }
+    m_call.emplace(interp, std::make_shared<Scope>(library ? interp.m_scope : definedIn), true);
+}
+
+Interpreter::Library& Interpreter::library(const ParseResult& file) {
+    Library& lib = m_libraries[&file];
+    if (!lib.file) {
+        lib.file = &file;
+        lib.defs = std::make_shared<Scope::Defs>();
+        for (const auto& def : file.functionDefs)
+            lib.defs->functions[def.name] = &def;
+        for (const auto& def : file.moduleDefs)
+            lib.defs->modules[def.name] = &def;
+        lib.defs->uses = &file.uses;
+    }
+    return lib;
+}
+
+void Interpreter::startLibrary(Library& lib, std::size_t mark) {
+    if (lib.scope) {
+        for (const auto& [name, value] : lib.specials)
+            setSpecial(name, value);
+        return;
+    }
+
+    m_libraryRuns.push_back({mark});
+    // Its list comprehensions aren't part of one that the call may be in, and
+    // don't count towards that one's size.
+    const int listCompDepth = std::exchange(m_listCompDepth, 0);
+    const long long listCompBudget = m_listCompBudget;
+    loadAssignments(*lib.file);
+    m_listCompDepth = listCompDepth;
+    m_listCompBudget = listCompBudget;
+    const bool reusable = m_libraryRuns.back().reusable;
+    m_libraryRuns.pop_back();
+
+    if (reusable && !m_abort) {
+        lib.specials.clear();
+        for (const auto& [name, previous] : specialsSince(mark))
+            lib.specials.emplace_back(name, getVar(name));
+        lib.scope = m_scope;
+    }
+}
+
+// A $-variable that a library reads but hasn't assigned is its caller's, and may
+// differ in the next call.
+void Interpreter::noteSpecialRead(const std::string& name) const {
+    if (m_libraryRuns.empty())
+        return;
+    std::size_t end = m_specialsLog.size(); // just after the last change of `name`
+    while (end > 0 && m_specialsLog[end - 1].first != name)
+        --end;
+    for (auto& run : m_libraryRuns)
+        if (end <= run.mark)
+            run.reusable = false;
+}
+
+void Interpreter::noteNotReusable() const {
+    for (auto& run : m_libraryRuns)
+        run.reusable = false;
+}
+
 void Interpreter::replaceScope(const ScopePtr& parent) {
     CapturedScopes::reclaim(std::exchange(m_scope, std::make_shared<Scope>(parent)));
 }
 
 Scope::Defs& Interpreter::defs() {
     if (!m_scope->defs)
-        m_scope->defs = std::make_unique<Scope::Defs>();
+        m_scope->defs = std::make_shared<Scope::Defs>();
     return *m_scope->defs;
 }
 
-Interpreter::Definition<ModuleDef> Interpreter::findModule(const std::string& name) const {
+template <typename Def>
+Interpreter::Definition<Def> Interpreter::findDefinition(const std::string& name,
+                                                         Scope::DefMap<Def> Scope::Defs::*map) {
     for (const ScopePtr* scope = &m_scope; *scope; scope = &(*scope)->parent) {
-        if (!(*scope)->defs)
+        const auto& defs = (*scope)->defs;
+        if (!defs)
             continue;
-        const auto& modules = (*scope)->defs->modules;
-        if (auto it = modules.find(name); it != modules.end())
+        const auto& own = (*defs).*map;
+        if (const auto it = own.find(name); it != own.end())
             return {it->second, *scope};
+        if (!defs->uses)
+            continue;
+        for (auto file = defs->uses->rbegin(); file != defs->uses->rend(); ++file) {
+            Library& lib = library(**file);
+            const auto& used = (*lib.defs).*map;
+            if (const auto it = used.find(name); it != used.end())
+                return {it->second, nullptr, &lib};
+        }
     }
     return {};
 }
 
-Interpreter::Definition<FunctionDef> Interpreter::findFunction(const std::string& name) const {
-    for (const ScopePtr* scope = &m_scope; *scope; scope = &(*scope)->parent) {
-        if (!(*scope)->defs)
-            continue;
-        const auto& functions = (*scope)->defs->functions;
-        if (auto it = functions.find(name); it != functions.end())
-            return {it->second, *scope};
-    }
-    return {};
+Interpreter::Definition<ModuleDef> Interpreter::findModule(const std::string& name) {
+    return findDefinition(name, &Scope::Defs::modules);
+}
+
+Interpreter::Definition<FunctionDef> Interpreter::findFunction(const std::string& name) {
+    return findDefinition(name, &Scope::Defs::functions);
 }
 
 const Value* Interpreter::findVar(const std::string& name) const {
     if (isSpecial(name)) {
+        noteSpecialRead(name);
         const auto it = m_specials.find(name);
         return it != m_specials.end() ? &it->second : nullptr;
     }
@@ -450,6 +535,7 @@ void Interpreter::warn(const SourceLoc& loc, std::string msg) {
 
 template <typename Arg>
 void Interpreter::runEcho(const std::vector<Arg>& args) {
+    noteNotReusable(); // it's printed each time
     std::string msg   = "ECHO:";
     bool        first = true;
     for (const auto& arg : args) {
@@ -544,7 +630,8 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             if (var && var->isFunction())
                 break;
             const auto fn = findFunction(call->name);
-            if (!fn.def)
+            // A call into a library needs a scope for its $-variables as well.
+            if (!fn.def || fn.library)
                 break;
 
             if (hop >= kMaxTailHops) {
@@ -621,7 +708,9 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                 // live OpenSCAD 2021.01 binary via parent_module-tests.scad:
                 // depth 2 inside a module called directly from another
                 // module, not 1).
-                return Value::fromNumber(static_cast<double>(m_moduleNameStack.size()));
+                return m_moduleNameStack.empty()
+                           ? Value::undef()
+                           : Value::fromNumber(static_cast<double>(m_moduleNameStack.size()));
             if (node.name == "$vpr")
                 return Value::fromVec({Value::fromNumber(m_vpr[0]), Value::fromNumber(m_vpr[1]),
                                         Value::fromNumber(m_vpr[2])});
@@ -864,10 +953,12 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                     return Value::undef();
                 }
 
-                const auto scope = enterCallScope(fn.scope);
+                // Counted from here on, because a library's assignments may end
+                // up calling the same function again.
+                ++m_callDepth;
+                const CallScope scope(*this, fn);
                 bindOrderedArgs(fn.def->params, orderedArgs);
 
-                ++m_callDepth;
                 m_callStack.push_back({node.name, node.loc});
                 Value result = evalFunctionBody(*fn.def->body);
                 m_callStack.pop_back();
@@ -882,7 +973,10 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             allArgs.reserve(orderedArgs.size());
             for (auto& [n, v] : orderedArgs) if (n.empty())  allArgs.push_back(v);
             for (auto& [n, v] : orderedArgs) if (!n.empty()) allArgs.push_back(v);
-            return callBuiltin(node.name, allArgs);
+            if (auto result = callBuiltin(node.name, allArgs))
+                return std::move(*result);
+            warn(node.loc, "Ignoring unknown function '" + node.name + "'");
+            return Value::undef();
         }
 
         // ---- Call on an arbitrary expression's result (currying/IIFE) ----
@@ -1140,7 +1234,7 @@ Value Interpreter::callClosure(Value fnVal,
     }
     const FunctionLit& def = *fnVal.closure->def;
 
-    const auto scope = enterCallScope(fnVal.closure->scope);
+    const CallScope scope(*this, fnVal.closure->scope);
     bindOrderedArgs(def.params, orderedArgs);
 
     ++m_callDepth;
@@ -1154,8 +1248,8 @@ Value Interpreter::callClosure(Value fnVal,
 // ---------------------------------------------------------------------------
 // Built-in functions
 // ---------------------------------------------------------------------------
-Value Interpreter::callBuiltin(const std::string& name,
-                                const std::vector<Value>& args) const {
+std::optional<Value> Interpreter::callBuiltin(const std::string& name,
+                                              const std::vector<Value>& args) const {
     auto num = [&](std::size_t i) -> double {
         return (i < args.size() && args[i].isNumber()) ? args[i].asNumber() : 0.0;
     };
@@ -1326,8 +1420,10 @@ Value Interpreter::callBuiltin(const std::string& name,
         std::mt19937_64 rng;
         if (args.size() >= 4 && args[3].isNumber())
             rng.seed(static_cast<uint64_t>(args[3].asNumber()));
-        else
+        else {
+            noteNotReusable();
             rng.seed(std::random_device{}());
+        }
         std::uniform_real_distribution<double> dist(minVal, maxVal);
         std::vector<Value> result;
         result.reserve(static_cast<std::size_t>(count));
@@ -1389,6 +1485,7 @@ Value Interpreter::callBuiltin(const std::string& name,
     // ---- parent_module(idx) — name of the module idx levels up the current
     // module-call chain (0 = immediate caller). See m_moduleNameStack. ----
     if (name == "parent_module") {
+        noteNotReusable();
         // idx=1 is the immediate caller of the currently-running module,
         // idx=2 its caller, etc. (idx=0 is the current module itself) —
         // verified against a live OpenSCAD 2021.01 binary via
@@ -1490,7 +1587,7 @@ Value Interpreter::callBuiltin(const std::string& name,
         return Value::fromVec(searchOne(matchVal));
     }
 
-    return Value::undef(); // unknown function
+    return std::nullopt;
 }
 
 } // namespace chisel::lang

@@ -26,9 +26,13 @@ using ScopePtr = std::shared_ptr<Scope>;
 // most scopes have none and `defs` stays null.
 // ---------------------------------------------------------------------------
 struct Scope {
+    template <typename Def>
+    using DefMap = std::unordered_map<std::string, const Def*>;
     struct Defs {
-        std::unordered_map<std::string, const FunctionDef*> functions;
-        std::unordered_map<std::string, const ModuleDef*> modules;
+        DefMap<FunctionDef> functions;
+        DefMap<ModuleDef> modules;
+        // At file scope, the files it uses: see ParseResult::uses.
+        const std::vector<const ParseResult*>* uses = nullptr;
     };
 
     explicit Scope(ScopePtr p) : parent(std::move(p)) {}
@@ -36,9 +40,9 @@ struct Scope {
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
 
-    ScopePtr parent; // null for file scope
+    ScopePtr parent; // null for a file scope
     std::unordered_map<std::string, Value> vars;
-    std::unique_ptr<Defs> defs;
+    std::shared_ptr<Defs> defs; // shared by all scopes made for the same used file
     // Set once a function literal has been evaluated in this scope or inside
     // it.
     bool captured = false;

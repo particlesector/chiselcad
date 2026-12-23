@@ -569,3 +569,79 @@ TEST_CASE("Volume: text() has no holes where a glyph's strokes overlap", "[headl
     CHECK(volumeOf("linear_extrude(1) polygon([[0,0],[4,0],[4,4],[0,4],[1,1],[2,1],[2,2],[1,2]],"
                    "[[0,1,2,3],[4,5,6,7]]);") == Approx(15.0));
 }
+
+// ---------------------------------------------------------------------------
+// The scope of a used file (issue #147). The expected values are OpenSCAD's.
+// ---------------------------------------------------------------------------
+static std::vector<std::string> messagesOf(const std::string& file) {
+    chisel::csg::MeshCache cache;
+    const BuildResult result = runBuild(fixture("use_scope/" + file), {}, {}, cache);
+    std::vector<std::string> out;
+    for (const auto& d : result.diags)
+        out.push_back(d.message);
+    return out;
+}
+
+using Messages = std::vector<std::string>;
+
+TEST_CASE("runBuild: a used file sees its own variables and definitions", "[headless][issue147]") {
+    CHECK(messagesOf("scopes.scad") == Messages{
+                                           "ECHO: 5, 6, 33",
+                                           "ECHO: 5, 6, 4",
+                                           "ECHO: \"lib\"",
+                                           "ECHO: \"main\"",
+                                           "ECHO: 1, 2",
+                                           "ECHO: 5",
+                                           "ECHO: 9, 33",
+                                           "ECHO: \"nested\"",
+                                           "ECHO: 6, 9, undef, 8",
+                                           "ECHO: 5, 6, 33",
+                                           "ECHO: \"main both\"",
+                                       });
+}
+
+TEST_CASE("runBuild: the last used file that has a definition wins", "[headless][issue147]") {
+    CHECK(messagesOf("order.scad") ==
+          Messages{"ECHO: \"other\"", "ECHO: \"other\"", "ECHO: \"lib\""});
+    CHECK(messagesOf("order2.scad") == Messages{"ECHO: \"lib\""});
+    CHECK(messagesOf("include.scad") == Messages{"ECHO: \"lib\", 3"});
+}
+
+TEST_CASE("runBuild: use isn't transitive", "[headless][issue147]") {
+    CHECK(messagesOf("transitive.scad") == Messages{"ECHO: undef", "ECHO: \"nested\"",
+                                                    "Ignoring unknown module 'nested'",
+                                                    "Ignoring unknown function 'nested_function'"});
+}
+
+TEST_CASE("runBuild: a used file's assignments run again if that can matter",
+          "[headless][issue147]") {
+    const Messages messages = messagesOf("rerun.scad");
+    REQUIRE(messages.size() == 3 * 2 + 201 + 1);
+    CHECK(Messages(messages.begin(), messages.begin() + 6) ==
+          Messages{"ECHO: \"run\"", "ECHO: 1, 4, 4", "ECHO: \"run\"", "ECHO: 1, 4, 5",
+                   "ECHO: \"run\"", "ECHO: 3, 4, 4"});
+    // The library's long list doesn't use up the size limit of the script's own.
+    CHECK(messages.back() == "ECHO: 201");
+
+    CHECK(messagesOf("random.scad") == Messages{"ECHO: false"});
+}
+
+TEST_CASE("runBuild: a used file's assignments are reused if they can't differ",
+          "[headless][issue147]") {
+    CHECK(messagesOf("reuse.scad") ==
+          Messages{"ECHO: [1, 1, 2], [2, 1, 3]", "ECHO: [3, 1, 4], 7", "ECHO: [3, 8, 4]"});
+}
+
+TEST_CASE("runBuild: files that use each other", "[headless][issue147]") {
+    CHECK(messagesOf("cycle_a.scad") ==
+          Messages{"ECHO: \"a\"", "ECHO: \"b\", \"b\"", "ECHO: \"b\", \"a\""});
+
+    // Each one's assignments call the other.
+    const Messages endless = messagesOf("endless.scad");
+    REQUIRE(endless.size() == 1);
+    CHECK(endless[0].starts_with("Recursion detected calling function"));
+}
+
+TEST_CASE("runBuild: a failed assertion in a used file's assignments", "[headless][issue147]") {
+    CHECK(messagesOf("failing.scad") == Messages{"ECHO: \"before\"", "assert failed: \"boom\""});
+}

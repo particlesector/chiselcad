@@ -24,10 +24,9 @@ namespace chisel::lang {
 // (PrimitiveNode, TransformNode, ...), or sets ModuleCallNode::isBuiltin for
 // those that don't have one. Calls to user-defined modules stay as they are.
 //
-// `result` must include the content of any files it includes and the
-// definitions of those it uses. Definitions with a useDepth of 1 or more must
-// have been resolved already, as part of the file they come from: they don't
-// see this file's modules.
+// `result` must include the content of any files it includes, and those it uses
+// must have been loaded. They're not resolved along with it: they don't see this
+// file's modules.
 //
 // Returns errors and warnings about the arguments of builtins, without a
 // Diagnostic::filePath.
