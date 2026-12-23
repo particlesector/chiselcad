@@ -1,51 +1,14 @@
 #include "Parser.h"
 
+#include "Builtins.h"
+
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <iterator>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 
 namespace chisel::lang {
-
-// Builtin module/function names (primitives, booleans, transforms, extrusion
-// ops, ...) are NOT reserved lexer keywords — the Lexer always emits Ident
-// for them, so a script is free to use `cube`, `scale`, etc. as an ordinary
-// variable/parameter name, matching real OpenSCAD (where variables/functions
-// and modules live in separate namespaces). This table is how the Parser
-// still recognises `cube(...)`, `translate(...) { ... }`, etc. by name at
-// statement-start position: the TokenKind values below are reused purely as
-// an internal "which builtin is this" tag passed to the existing
-// parsePrimitive/parseBoolean/parseTransform/parseExtrusion helpers — they
-// are never produced by the Lexer itself anymore.
-static const std::unordered_map<std::string_view, TokenKind> kBuiltinNodeNames = {
-    {"cube", TokenKind::Cube},
-    {"sphere", TokenKind::Sphere},
-    {"cylinder", TokenKind::Cylinder},
-    {"union", TokenKind::Union},
-    {"difference", TokenKind::Difference},
-    {"intersection", TokenKind::Intersection},
-    {"hull", TokenKind::Hull},
-    {"minkowski", TokenKind::Minkowski},
-    {"translate", TokenKind::Translate},
-    {"rotate", TokenKind::Rotate},
-    {"scale", TokenKind::Scale},
-    {"mirror", TokenKind::Mirror},
-    {"multmatrix", TokenKind::Multmatrix},
-    {"render", TokenKind::Render},
-    {"color", TokenKind::Color},
-    {"square", TokenKind::Square},
-    {"circle", TokenKind::Circle},
-    {"polygon", TokenKind::Polygon},
-    {"linear_extrude", TokenKind::LinearExtrude},
-    {"rotate_extrude", TokenKind::RotateExtrude},
-    {"offset", TokenKind::Offset},
-    {"projection", TokenKind::Projection},
-    {"intersection_for", TokenKind::IntersectionFor},
-    {"assign", TokenKind::Assign},
-};
 
 // A token can be used as a named-parameter name (e.g. `scale=`) if it's an
 // identifier or a keyword scanned as one (both carry non-empty `.text`).
@@ -91,6 +54,15 @@ Parser::Parser(std::vector<Token> tokens, std::string filePath)
 // Public API
 // ---------------------------------------------------------------------------
 ParseResult Parser::parse() {
+    ParseResult result = parseUnresolved();
+    for (auto& d : resolveBuiltins(result)) {
+        d.filePath = m_filePath;
+        m_diags.push_back(std::move(d));
+    }
+    return result;
+}
+
+ParseResult Parser::parseUnresolved() {
     ParseResult result;
     result.globalFs = 2.0;
     result.globalFa = 12.0;
@@ -366,68 +338,10 @@ AstNodePtr Parser::parseNodeInner() {
     }
 
     case TokenKind::Ident: {
-        // Builtin construct called by name: cube(...), translate(...) {...},
-        // etc. These names aren't reserved keywords (see kBuiltinNodeNames
-        // above), so a same-named variable is legal elsewhere — but at
-        // statement-start position followed by '(', OpenSCAD always resolves
-        // the name as the builtin module, never as a variable reference.
-        if (peek(1).kind == TokenKind::LParen) {
-            auto it = kBuiltinNodeNames.find(peek().text);
-            if (it != kBuiltinNodeNames.end()) {
-                switch (it->second) {
-                case TokenKind::Cube:
-                case TokenKind::Sphere:
-                case TokenKind::Cylinder:
-                case TokenKind::Square:
-                case TokenKind::Circle:
-                case TokenKind::Polygon:
-                    return parsePrimitive(it->second);
-                case TokenKind::LinearExtrude:
-                case TokenKind::RotateExtrude:
-                    return parseExtrusion(it->second);
-                case TokenKind::Offset:
-                    return parseOffset();
-                case TokenKind::Projection:
-                    return parseProjection();
-                case TokenKind::Union:
-                case TokenKind::Difference:
-                case TokenKind::Intersection:
-                case TokenKind::Hull:
-                case TokenKind::Minkowski:
-                    return parseBoolean(it->second);
-                case TokenKind::Translate:
-                case TokenKind::Rotate:
-                case TokenKind::Scale:
-                case TokenKind::Mirror:
-                case TokenKind::Multmatrix:
-                    return parseTransform(it->second);
-                case TokenKind::Render:
-                    return parseRender();
-                case TokenKind::Color:
-                    return parseColor();
-                case TokenKind::IntersectionFor:
-                    return parseFor(/*isIntersection=*/true);
-                case TokenKind::Assign:
-                    // assign(x = ..., ...) { ... } is the deprecated
-                    // statement form of let() — identical grammar and
-                    // semantics (block-scoped bindings, children evaluated
-                    // with those bindings in effect), so it reuses
-                    // parseLetNode() outright.
-                    return parseLetNode(/*isAssign=*/true);
-                default:
-                    // Every kBuiltinNodeNames value is handled above; reaching
-                    // here means the map and this switch have diverged (a
-                    // name was added to one but not the other). Fail loudly
-                    // instead of silently falling through to parseModuleCall()
-                    // below, which would misparse a builtin call as a
-                    // user-defined module call with no diagnostic at all.
-                    assert(false && "kBuiltinNodeNames entry with no matching parseNodeInner case");
-                    break;
-                }
-            }
-            // Not a builtin name: a user-defined module call.
+        // Whether the name is a builtin or a user-defined module is only
+        // decided once everything has been parsed: see Builtins.h.
+        if (peek(1).kind == TokenKind::LParen)
             return parseModuleCall();
-        }
         // Local variable assignment: name = expr; — valid as a statement in
         // any block (module/for/if/... body), not just at file scope.
         if (peek(1).kind == TokenKind::Equals)
@@ -463,201 +377,6 @@ AstNodePtr Parser::parseNodeInner() {
 }
 
 // ---------------------------------------------------------------------------
-// Primitives
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parsePrimitive(TokenKind k) {
-    const Token& kw = advance();
-    PrimitiveNode node;
-    node.loc = kw.loc;
-
-    switch (k) {
-    case TokenKind::Cube:     node.kind = PrimitiveNode::Kind::Cube;     break;
-    case TokenKind::Sphere:   node.kind = PrimitiveNode::Kind::Sphere;   break;
-    case TokenKind::Cylinder: node.kind = PrimitiveNode::Kind::Cylinder; break;
-    case TokenKind::Square:   node.kind = PrimitiveNode::Kind::Square2D; break;
-    case TokenKind::Circle:   node.kind = PrimitiveNode::Kind::Circle2D; break;
-    case TokenKind::Polygon:  node.kind = PrimitiveNode::Kind::Polygon2D; break;
-    default: break;
-    }
-
-    expect(TokenKind::LParen, "expected '(' after primitive name");
-    switch (node.kind) {
-    case PrimitiveNode::Kind::Cube:
-    case PrimitiveNode::Kind::Square2D:
-        parseParamList(node.params, {"size", "center"});
-        break;
-    case PrimitiveNode::Kind::Sphere:
-    case PrimitiveNode::Kind::Circle2D:
-        parseParamList(node.params, {"r"});
-        break;
-    case PrimitiveNode::Kind::Cylinder:
-        parseParamList(node.params, {"h", "r1", "r2", "center"});
-        break;
-    case PrimitiveNode::Kind::Polygon2D:
-        parseParamList(node.params, {"points", "paths"});
-        break;
-    }
-    expect(TokenKind::RParen, "expected ')' after primitive arguments");
-
-    // A leaf primitive can still be followed by a trailing child
-    // statement/block syntactically — every OpenSCAD module instantiation
-    // accepts one, even though a leaf primitive's own semantics have no use
-    // for it (upstream test corpus's scale-mirror2D-3D-tests.scad:
-    // `module obj2D() polygon(...) square(...);` — square() is bound as
-    // polygon()'s syntactic child and simply has no effect). Parse and
-    // discard it so the file keeps parsing instead of erroring out here —
-    // matches how union()/translate()/etc. already tolerate a bare `;` with
-    // no child via this same parseBody() call.
-    parseBody();
-
-    return makePrimitive(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
-// Booleans
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parseBoolean(TokenKind k) {
-    const Token& kw = advance();
-    BooleanNode node;
-    node.loc = kw.loc;
-
-    switch (k) {
-    case TokenKind::Union:        node.op = BooleanNode::Op::Union;        break;
-    case TokenKind::Difference:   node.op = BooleanNode::Op::Difference;   break;
-    case TokenKind::Intersection: node.op = BooleanNode::Op::Intersection; break;
-    case TokenKind::Hull:         node.op = BooleanNode::Op::Hull;         break;
-    case TokenKind::Minkowski:    node.op = BooleanNode::Op::Minkowski;    break;
-    default: break;
-    }
-
-    expect(TokenKind::LParen, "expected '(' after boolean operator");
-    // union/difference/intersection/hull() take no arguments in real
-    // OpenSCAD, but minkowski() accepts a `convexity=` hint (upstream test
-    // corpus: `minkowski(convexity=2) { ... }`) — like render()'s
-    // convexity, a preview-only concept ChiselCAD always fully evaluates
-    // past, so accept whatever's given rather than requiring an empty
-    // argument list outright.
-    parseParamList(node.args, {});
-    expect(TokenKind::RParen, "expected ')' after boolean operator");
-
-    node.children = parseBody();
-    return makeBoolean(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
-// Transforms
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parseTransform(TokenKind k) {
-    const Token& kw = advance();
-    TransformNode node;
-    node.loc = kw.loc;
-
-    switch (k) {
-    case TokenKind::Translate:   node.kind = TransformNode::Kind::Translate; break;
-    case TokenKind::Rotate:      node.kind = TransformNode::Kind::Rotate;    break;
-    case TokenKind::Scale:       node.kind = TransformNode::Kind::Scale;     break;
-    case TokenKind::Mirror:      node.kind = TransformNode::Kind::Mirror;    break;
-    case TokenKind::Multmatrix:  node.kind = TransformNode::Kind::Matrix;    break;
-    default: break;
-    }
-
-    expect(TokenKind::LParen, "expected '(' after transform name");
-
-    // Every argument is optional: an empty list (e.g. mirror(), valid in
-    // OpenSCAD) leaves node.vec unset, so CsgEvaluator::makeMatrix falls back
-    // to each transform's own default. For rotate(), 'a' is the angle (scalar
-    // degrees, or a 3-element [x,y,z] Euler-angle vector) and 'v' the axis,
-    // only meaningful when 'a' is a scalar.
-    auto take = [&](const char* name) {
-        auto arg = node.args.extract(name);
-        return arg ? std::move(arg.mapped()) : ExprPtr{};
-    };
-    bool surplus = false;
-    if (node.kind == TransformNode::Kind::Rotate) {
-        surplus = parseParamList(node.args, {"a", "v"});
-        node.vec = take("a");
-        node.axis = take("v");
-    } else {
-        const char* name = node.kind == TransformNode::Kind::Matrix ? "m" : "v";
-        surplus = parseParamList(node.args, {name});
-        node.vec = take(name);
-    }
-
-    warnIgnoredArgs(kw, surplus, node.args, {});
-
-    expect(TokenKind::RParen, "expected ')' after transform argument");
-
-    node.children = parseBody();
-    return makeTransform(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
-// render() — groups children with no transform of its own. convexity (and
-// any other named args) are preview-only hints in OpenSCAD; ChiselCAD always
-// fully evaluates, so only $-variables have an effect.
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parseRender() {
-    const Token& kw = advance();
-    TransformNode node;
-    node.loc  = kw.loc;
-    node.kind = TransformNode::Kind::Identity;
-
-    expect(TokenKind::LParen, "expected '(' after 'render'");
-    parseParamList(node.args, {});
-    expect(TokenKind::RParen, "expected ')' after 'render' arguments");
-
-    node.children = parseBody();
-    return makeTransform(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
-// color(c) / color(c, alpha) / color(c=..., alpha=...) — sets an inherited
-// tint for its children. The first positional (or "c=") argument is the
-// color value; a second positional (or "alpha=") argument overrides alpha.
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parseColor() {
-    const Token& kw = advance();
-    ColorNode node;
-    node.loc = kw.loc;
-
-    expect(TokenKind::LParen, "expected '(' after 'color'");
-
-    bool sawPositional = false;
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        const size_t prevPos = m_pos; // guard against zero-progress infinite loops
-
-        // Special variable override: $fn = expr — for the children.
-        if (check(TokenKind::SpecialVar)) {
-            const std::string name = advance().text;
-            expect(TokenKind::Equals, "expected '=' after special variable");
-            node.args[name] = parseExpr();
-            match(TokenKind::Comma);
-            continue;
-        }
-
-        if (peek(1).kind == TokenKind::Equals && isParamNameToken(peek())) {
-            std::string name = peek().text;
-            advance(); // name
-            advance(); // =
-            if (name == "alpha") node.alphaExpr = parseExpr();
-            else                 node.colorExpr = parseExpr(); // c=...
-        } else if (!sawPositional) {
-            node.colorExpr = parseExpr();
-            sawPositional  = true;
-        } else {
-            node.alphaExpr = parseExpr();
-        }
-
-        match(TokenKind::Comma);
-        if (m_pos == prevPos) break; // no token consumed — stop to avoid infinite loop
-    }
-    expect(TokenKind::RParen, "expected ')' after 'color' arguments");
-
-    node.children = parseBody();
-    return makeColorNode(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
 // if / else
 // ---------------------------------------------------------------------------
 AstNodePtr Parser::parseIf() {
@@ -689,14 +408,12 @@ AstNodePtr Parser::parseIf() {
 // upstream test corpus's for-tests.scad) — node.clauses stays empty in that
 // case.
 // ---------------------------------------------------------------------------
-AstNodePtr Parser::parseFor(bool isIntersection) {
-    const Token& kw = advance(); // consume 'for' or 'intersection_for'
+AstNodePtr Parser::parseFor() {
+    const Token& kw = advance(); // consume 'for'
     ForNode node;
     node.loc = kw.loc;
-    node.isIntersection = isIntersection;
 
-    expect(TokenKind::LParen,
-           isIntersection ? "expected '(' after 'intersection_for'" : "expected '(' after 'for'");
+    expect(TokenKind::LParen, "expected '(' after 'for'");
 
     while (!check(TokenKind::RParen) && !atEnd()) {
         const size_t prevPos = m_pos; // guard against zero-progress infinite loops
@@ -720,45 +437,6 @@ AstNodePtr Parser::parseFor(bool isIntersection) {
 
     node.children = parseBody();
     return makeFor(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
-// parseParamList — named and positional params → ExprPtr map
-//
-// positionalNames are the module's declared parameters, in order. Like in
-// OpenSCAD, each positional argument fills the next one whatever named ones
-// surround it, and an argument given twice takes the later value:
-// `cube(2, true)` is size=2, center=true, and `cylinder(h=8, 5)` is h=5.
-// Every value stays an expression, to be type-checked once it's evaluated.
-// Returns whether there were more positional arguments than names.
-// ---------------------------------------------------------------------------
-bool Parser::parseParamList(std::unordered_map<std::string, ExprPtr>& params,
-                            std::initializer_list<const char*> positionalNames) {
-    std::size_t posIdx = 0;
-
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        const size_t prevPos = m_pos; // guard against zero-progress infinite loops
-
-        // Named param: `$fn` etc., or any token (Ident or keyword like
-        // 'scale') followed by '='
-        if (peek(1).kind == TokenKind::Equals &&
-            (check(TokenKind::SpecialVar) || isParamNameToken(peek()))) {
-            std::string name = advance().text;
-            advance(); // '='
-            params[name] = parseExpr();
-        } else {
-            // Positional arguments beyond the declared ones are parsed and
-            // discarded; the caller may warn about them.
-            auto expr = parseExpr();
-            if (posIdx < positionalNames.size())
-                params[positionalNames.begin()[posIdx]] = std::move(expr);
-            ++posIdx;
-        }
-
-        match(TokenKind::Comma);
-        if (m_pos == prevPos) break; // no token consumed — stop to avoid infinite loop
-    }
-    return posIdx > positionalNames.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,6 +759,8 @@ ModuleDef Parser::parseModuleDefCore() {
     ModuleDef def;
     def.loc  = kw.loc;
     def.name = expect(TokenKind::Ident, "expected module name").text;
+    if (isReservedModuleName(def.name))
+        addError("'" + def.name + "' can't be redefined", def.loc);
 
     expect(TokenKind::LParen, "expected '(' after module name");
     while (!check(TokenKind::RParen) && !atEnd()) {
@@ -1182,28 +862,14 @@ ExprPtr Parser::parseFunctionLit() {
 
 // ---------------------------------------------------------------------------
 // let statement — let(x = expr, ...) { children }
-// Also reused for assign(x = expr, ...) { children }, the deprecated
-// statement form of let() — identical grammar/semantics, see parseNodeInner.
 // ---------------------------------------------------------------------------
-AstNodePtr Parser::parseLetNode(bool isAssign) {
-    const Token& kw = advance(); // consume 'let' or 'assign'
+AstNodePtr Parser::parseLetNode() {
+    const Token& kw = advance(); // consume 'let'
     LetNode node;
     node.loc = kw.loc;
 
-    expect(TokenKind::LParen,
-           isAssign ? "expected '(' after 'assign'" : "expected '(' after 'let'");
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        // Binding name: ident or $special (e.g. let($fn=64) ...) — see the
-        // matching ModuleCallNode comment for why $special must be accepted
-        // here too.
-        std::string name = (check(TokenKind::Ident) || check(TokenKind::SpecialVar))
-            ? advance().text
-            : expect(TokenKind::Ident, "expected variable name").text;
-        expect(TokenKind::Equals, "expected '='");
-        auto val = parseExpr();
-        node.bindings.push_back({std::move(name), std::move(val)});
-        if (!match(TokenKind::Comma)) break;
-    }
+    expect(TokenKind::LParen, "expected '(' after 'let'");
+    node.bindings = parseBindings("expected variable name");
     expect(TokenKind::RParen, "expected ')'");
 
     node.children = parseBody();
@@ -1382,7 +1048,7 @@ AstNodePtr Parser::parseModuleCall() {
         // Named argument: ident = expr, or $special = expr (e.g.
         // my_module($fn=64, x=1)) — see the matching FunctionCall comment in
         // parsePrimary for why $special must be accepted here too.
-        if ((check(TokenKind::Ident) || check(TokenKind::SpecialVar)) &&
+        if ((check(TokenKind::SpecialVar) || isParamNameToken(peek())) &&
             peek(1).kind == TokenKind::Equals) {
             arg.name = advance().text; // ident/$special
             advance();                 // =
@@ -1401,93 +1067,6 @@ AstNodePtr Parser::parseModuleCall() {
     }
 
     return makeModuleCall(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
-// Extrusions — linear_extrude / rotate_extrude
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parseExtrusion(TokenKind k) {
-    const Token& kw = advance();
-    ExtrusionNode node;
-    node.loc  = kw.loc;
-    node.kind = (k == TokenKind::LinearExtrude) ? ExtrusionNode::Kind::Linear
-                                                 : ExtrusionNode::Kind::Rotate;
-
-    expect(TokenKind::LParen, "expected '(' after extrude keyword");
-    parseExtrusionParams(node.params);
-    expect(TokenKind::RParen, "expected ')' after extrude params");
-
-    node.children = parseBody();
-    return makeExtrusion(std::move(node));
-}
-
-// Parses key=value params for linear/rotate_extrude.  Unlike parseParamList,
-// all values are kept as ExprPtr (including center and scale vectors).
-void Parser::parseExtrusionParams(std::unordered_map<std::string, ExprPtr>& params) {
-    int posIdx = 0;
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        const size_t prevPos = m_pos;
-
-        if (check(TokenKind::SpecialVar)) {
-            std::string name = peek().text;
-            advance();
-            expect(TokenKind::Equals, "expected '='");
-            params[name] = parseExpr();
-            match(TokenKind::Comma);
-            continue;
-        }
-        // Accept any token (Ident or keyword like 'scale') when followed by '='
-        if (peek(1).kind == TokenKind::Equals && isParamNameToken(peek())) {
-            std::string name = advance().text;
-            advance(); // consume '='
-            params[name] = parseExpr();
-            match(TokenKind::Comma);
-            continue;
-        }
-        // Positional scalar (height for linear_extrude) — indexed to avoid
-        // multiple positional args colliding into a single key.
-        if (!check(TokenKind::RParen)) {
-            params["_pos" + std::to_string(posIdx++)] = parseExpr();
-            match(TokenKind::Comma);
-        }
-        if (m_pos == prevPos) break;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// offset(r=...) / offset(delta=..., chamfer=...) — grows/shrinks 2-D
-// children. Params share parseExtrusionParams' generic key=value parsing
-// (kept as raw ExprPtr; CsgEvaluator resolves r/delta/chamfer/$fn).
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parseOffset() {
-    const Token& kw = advance();
-    OffsetNode node;
-    node.loc = kw.loc;
-
-    expect(TokenKind::LParen, "expected '(' after 'offset'");
-    const bool surplus = parseParamList(node.params, {"r"});
-    warnIgnoredArgs(kw, surplus, node.params, {"r", "delta", "chamfer"});
-    expect(TokenKind::RParen, "expected ')' after 'offset' arguments");
-
-    node.children = parseBody();
-    return makeOffset(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
-// projection(cut = false) — projects 3-D children onto the XY plane.
-// Params share parseExtrusionParams' generic key=value parsing.
-// ---------------------------------------------------------------------------
-AstNodePtr Parser::parseProjection() {
-    const Token& kw = advance();
-    ProjectionNode node;
-    node.loc = kw.loc;
-
-    expect(TokenKind::LParen, "expected '(' after 'projection'");
-    parseExtrusionParams(node.params);
-    expect(TokenKind::RParen, "expected ')' after 'projection' arguments");
-
-    node.children = parseBody();
-    return makeProjection(std::move(node));
 }
 
 // ---------------------------------------------------------------------------
@@ -1549,21 +1128,6 @@ void Parser::synchronize() {
         if (k == TokenKind::RBrace || k == TokenKind::Semicolon) return;
         advance();
     }
-}
-
-void Parser::warnIgnoredArgs(const Token& call, bool surplus,
-                             const std::unordered_map<std::string, ExprPtr>& params,
-                             std::initializer_list<std::string_view> known) {
-    if (surplus)
-        addWarning("Too many unnamed arguments supplied to " + call.text + "()", call.loc);
-    for (const auto& [name, value] : params)
-        if (name[0] != '$' && std::find(known.begin(), known.end(), name) == known.end())
-            addWarning("variable " + name + " not specified as parameter of " + call.text + "()",
-                       call.loc);
-}
-
-void Parser::addWarning(const std::string& msg, SourceLoc loc) {
-    m_diags.push_back({DiagLevel::Warning, msg, loc, m_filePath});
 }
 
 void Parser::addError(const std::string& msg, SourceLoc loc) {

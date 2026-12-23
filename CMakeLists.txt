@@ -79,6 +79,7 @@ set(CHISELCAD_CORE_SOURCES
     src/lang/Parser.cpp
     src/lang/Interpreter.cpp
     src/lang/Scope.cpp
+    src/lang/Builtins.cpp
     src/lang/SourceLoader.cpp
 
     # CSG / meshing

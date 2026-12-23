@@ -1,5 +1,6 @@
 #include "SourceLoader.h"
 
+#include "Builtins.h"
 #include "Lexer.h"
 #include "Parser.h"
 #include "util/PathUtf8.h"
@@ -60,7 +61,7 @@ class Loader {
             diagnostics.push_back(d);
 
         Parser parser(std::move(tokens), pathStr);
-        ParseResult result = parser.parse();
+        ParseResult result = parser.parseUnresolved();
         for (const auto& d : parser.diagnostics())
             diagnostics.push_back(d);
 
@@ -69,6 +70,15 @@ class Loader {
         m_activeStack.pop_back();
 
         return result;
+    }
+
+    // Tells builtin modules from user-defined ones, once everything that the
+    // file includes or uses is there.
+    void resolve(ParseResult& result) {
+        for (auto& d : resolveBuiltins(result)) {
+            d.filePath = fileTable[d.loc.fileId];
+            diagnostics.push_back(std::move(d));
+        }
     }
 
   private:
@@ -137,6 +147,13 @@ class Loader {
             std::filesystem::path childPath = baseDir / chisel::util::utf8ToPath(inc.path);
             ParseResult child = loadFile(childPath, /*isRoot=*/false, inc.loc, selfPathStr);
 
+            if (inc.kind == IncludeStmt::Kind::Use) {
+                // A used file doesn't see the modules of the one using it.
+                resolve(child);
+                for (auto& def : child.moduleDefs)
+                    ++def.useDepth;
+            }
+
             // Sizes must be captured before spliceAt moves out of `child` —
             // a moved-from vector's size is unspecified, not guaranteed 0.
             const size_t nModules = child.moduleDefs.size();
@@ -172,6 +189,7 @@ LoadedSource loadSource(const std::filesystem::path& rootPath) {
     Loader loader;
     LoadedSource out;
     out.result = loader.loadFile(rootPath, /*isRoot=*/true, {}, rootPath.string());
+    loader.resolve(out.result);
     out.diagnostics = std::move(loader.diagnostics);
     out.files = std::move(loader.fileTable);
     return out;

@@ -239,11 +239,6 @@ static bool isEchoOrAssert(const ModuleCallNode& call) {
     return call.name == "echo" || call.name == "assert";
 }
 
-// Unlike most builtins, a user-defined module of the same name replaces it.
-bool CsgEvaluator::isBuiltinGroup(const ModuleCallNode& call) const {
-    return call.name == "group" && !m_interp->findModule(call.name).def;
-}
-
 // ---------------------------------------------------------------------------
 // Node dispatch
 // ---------------------------------------------------------------------------
@@ -286,9 +281,10 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
             else if constexpr (std::is_same_v<T, ForNode>)
                 return evalFor(n, xform, color);
             else if constexpr (std::is_same_v<T, ModuleCallNode>)
-                return isEchoOrAssert(n)   ? evalEchoOrAssert(n, xform, color, didInstantiate)
-                       : isBuiltinGroup(n) ? evalGroup(n, xform, color)
-                                           : evalModuleCall(n, xform, color, didInstantiate);
+                return isEchoOrAssert(n) ? evalEchoOrAssert(n, xform, color, didInstantiate)
+                       : n.isBuiltin && n.name == "group"
+                           ? evalGroup(n, xform, color)
+                           : evalModuleCall(n, xform, color, didInstantiate);
             else if constexpr (std::is_same_v<T, ExtrusionNode>)
                 return evalExtrusion(n, xform, color);
             else if constexpr (std::is_same_v<T, LetNode>)
@@ -924,29 +920,20 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     // builtin, every user module).
     CtxScope ctxScope(m_ctxStack, call);
 
-    // ---- Built-in: children() ----
-    if (call.name == "children")
-        return evalChildren(call, xform, color, instantiated);
-
-    // ---- Built-in: import(file) ----
-    if (call.name == "import")
-        return evalImport(call, xform, color);
-
-    // ---- Built-in: surface(file, center=, invert=, convexity=) ----
-    if (call.name == "surface")
-        return evalSurface(call, xform, color);
-
-    // ---- Built-in: text(t, size=, font=, halign=, valign=, spacing=, $fn=) ----
-    if (call.name == "text")
-        return evalText(call, xform, color);
-
-    // ---- Built-in: polyhedron(points=, faces=) ----
-    if (call.name == "polyhedron")
-        return evalPolyhedron(call, xform, color);
-
-    // ---- Built-in: resize(newsize=, auto=) { children } ----
-    if (call.name == "resize")
-        return evalResize(call, xform, color);
+    if (call.isBuiltin) {
+        if (call.name == "children")
+            return evalChildren(call, xform, color, instantiated);
+        if (call.name == "import")
+            return evalImport(call, xform, color);
+        if (call.name == "surface")
+            return evalSurface(call, xform, color);
+        if (call.name == "text")
+            return evalText(call, xform, color);
+        if (call.name == "polyhedron")
+            return evalPolyhedron(call, xform, color);
+        if (call.name == "resize")
+            return evalResize(call, xform, color);
+    }
 
     const auto callee = m_interp->findModule(call.name);
     if (!callee.def) {

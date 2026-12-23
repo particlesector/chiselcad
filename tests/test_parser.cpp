@@ -1569,3 +1569,27 @@ TEST_CASE("Parser:definitions are only allowed in a module's body", "[parser][is
           "module m() { module a() { module b() cube(1); b(); } a(); }"})
         CHECK(errors(src).empty());
 }
+
+// ---------------------------------------------------------------------------
+// Builtin modules (issue #144)
+// ---------------------------------------------------------------------------
+TEST_CASE("Parser:echo, assert and for can't be redefined", "[parser][issue144]") {
+    for (const char* src : {"module echo() {}", "module assert(a) cube(1);", "module for() {}",
+                            "module m() { module echo() {} }"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
+}
+
+TEST_CASE("Parser:a builtin's arguments need commas between them", "[parser][issue144]") {
+    for (const char* src : {"cube(1 center = true);", "translate([1, 0, 0] 2) cube(1);"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
+}

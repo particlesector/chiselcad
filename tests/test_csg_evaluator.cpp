@@ -3609,3 +3609,44 @@ TEST_CASE("CsgEval:intersection_for() with an empty operand is empty", "[csg][is
     // for() is a union.
     CHECK(evaluate("for (i = [0:1]) { cube(3); group(); }").roots.size() == 1);
 }
+
+// ---------------------------------------------------------------------------
+// User-defined modules with a builtin's name (issue #144). Every result below
+// was checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:a user-defined module replaces a builtin", "[csg][issue144]") {
+    struct Case {
+        const char* src;
+        Echoes expected;
+    };
+    for (const auto& [src, expected] : {
+             // Before or after the call.
+             Case{"module cube(size, center) echo(size, center); cube(center = true, 2);",
+                  {"2, true"}},
+             Case{"cube(1); module cube(a) echo(a);", {"1"}},
+             // Every kind of builtin.
+             Case{"module translate(v) { echo(v); children(); } translate(1) sphere();", {"1"}},
+             Case{"module union() { echo($children); } union() { sphere(); sphere(); }", {"2"}},
+             Case{"module linear_extrude(h) echo(h); linear_extrude(h = 3) square(2);", {"3"}},
+             Case{"module color(c) echo(c); color(4) sphere();", {"4"}},
+             Case{"module offset(r) echo(r); offset(5) square();", {"5"}},
+             Case{"module text(t) echo(t); text(6);", {"6"}},
+             Case{"module group() echo(7); group();", {"7"}},
+             Case{"module intersection_for(i) echo(i); intersection_for(5);", {"5"}},
+             Case{"module assign(x) echo(x); assign(x = 5);", {"5"}},
+             Case{"module children(i) echo(i); module m() children(2); m() sphere();", {"2"}},
+             // A local definition applies to the whole body it's in, and what's nested there...
+             Case{"module m() { cube(1); union() cube(2); module cube(a) echo(a); } m();",
+                  {"1", "2"}},
+             Case{"module m() { module n() cube(3); module cube(a) echo(a); n(); } m();", {"3"}},
+             // ...but not to anything outside, such as the caller's children.
+             Case{"module m() { module cube(a) echo(a); children(); } m() cube(1); cube(2);", {}},
+             // Functions and variables have their own namespaces.
+             Case{"function cube(a) = a; sphere = 3; cube(1); sphere(1);", {}},
+         }) {
+        INFO(src);
+        CHECK(echoes(evaluate(src)) == expected);
+    }
+    CHECK(evaluate("module cube(a) sphere(a); cube(1);").roots.size() == 1);
+    CHECK(evaluate("module m() { module cube() {} children(); } m() cube(1);").roots.size() == 1);
+}
