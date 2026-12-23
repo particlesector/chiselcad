@@ -547,3 +547,22 @@ cube(x);)",
         REQUIRE(t.loc.fileId == 7);
     }
 }
+
+TEST_CASE("Lexer:unexpected characters are reported whole", "[lexer][issue148]") {
+    auto messages = [](std::string_view src) {
+        Lexer lexer(src);
+        lexer.tokenize();
+        std::vector<std::string> out;
+        for (const auto& d : lexer.diagnostics())
+            out.push_back(d.message);
+        return out;
+    };
+    using Messages = std::vector<std::string>;
+    CHECK(messages("a ~ b") == Messages{"unexpected character '~'"});
+    CHECK(messages("é") == Messages{"unexpected character 'é'"});
+    CHECK(messages("x = 1; €😀") ==
+          Messages{"unexpected character '€'", "unexpected character '😀'"});
+    CHECK(messages("\xE9 1") == Messages{"unexpected byte 0xE9 (the file isn't valid UTF-8)"});
+    CHECK(messages("// \xE9\n1").empty());
+    CHECK(messages("a\xC2\xA0=\xC2\xA0 1;").empty()); // non-breaking spaces
+}

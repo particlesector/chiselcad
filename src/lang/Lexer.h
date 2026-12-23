@@ -41,6 +41,7 @@ class Lexer {
     void skipLineComment();
     void skipBlockComment();
 
+    void addUnexpectedCharacter(uint32_t startOffset);
     void addError(const std::string& msg, SourceLoc loc);
     void addWarning(const std::string& msg, SourceLoc loc);
 

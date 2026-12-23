@@ -369,6 +369,15 @@ TEST_CASE("buildResultToJson surfaces diagnostics for a failed build", "[headles
     CHECK(firstDiag.contains("line"));
 }
 
+TEST_CASE("buildResultToJson replaces bytes that aren't valid UTF-8", "[headless][issue148]") {
+    BuildResult result;
+    result.diags.push_back({chisel::lang::DiagLevel::Info, "ECHO: \"caf\xE9\"", {}, "\xFF.scad"});
+
+    auto j = nlohmann::json::parse(buildResultToJson(result));
+    CHECK(j["diagnostics"][0]["message"].get<std::string>() == "ECHO: \"caf\xEF\xBF\xBD\"");
+    CHECK(j["diagnostics"][0]["file"].get<std::string>() == "\xEF\xBF\xBD.scad");
+}
+
 TEST_CASE("runBuild: echo/assert children reach the mesh", "[headless][issue113]") {
     chisel::csg::MeshCache cache;
     BuildResult result = runBuild(fixture("headless/echo_assert_children.scad"), {}, {}, cache);

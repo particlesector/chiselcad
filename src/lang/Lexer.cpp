@@ -1,7 +1,11 @@
 #include "Lexer.h"
 
+#include "util/Utf8.h"
+
+
 #include <cassert>
 #include <cctype>
+#include <cstdio>
 #include <unordered_map>
 #include <utility>
 
@@ -53,6 +57,13 @@ std::vector<Token> Lexer::tokenize() {
             continue;
         }
         if (c == '\n') {
+            advance();
+            continue;
+        }
+
+        // A non-breaking space, as in code copied from a web page
+        if (c == '\xC2' && peek(1) == '\xA0') {
+            advance();
             advance();
             continue;
         }
@@ -213,8 +224,7 @@ std::vector<Token> Lexer::tokenize() {
                 addError("expected '||'", makeToken(TokenKind::Eof, startOffset).loc);
             break;
         default:
-            addError(std::string("unexpected character '") + c + "'",
-                     makeToken(TokenKind::Eof, startOffset).loc);
+            addUnexpectedCharacter(startOffset);
             break;
         }
     }
@@ -480,6 +490,26 @@ void Lexer::skipBlockComment() {
     loc.offset = static_cast<uint32_t>(m_pos);
     loc.fileId = m_fileId;
     addWarning("unterminated block comment", loc);
+}
+
+// Reports the character at startOffset, whose first byte is already consumed,
+// and skips the rest of it.
+void Lexer::addUnexpectedCharacter(uint32_t startOffset) {
+    const SourceLoc loc = makeToken(TokenKind::Eof, startOffset).loc;
+    std::size_t end = startOffset;
+    const uint32_t codepoint = chisel::util::decodeUtf8At(m_source, end);
+    while (m_pos < end)
+        advance();
+    const auto text = std::string(m_source.substr(startOffset, end - startOffset));
+
+    // One byte that isn't ASCII is a malformed character, and can't be shown.
+    if (codepoint >= 0x80 && text.size() == 1) {
+        char hex[3];
+        std::snprintf(hex, sizeof hex, "%02X", static_cast<unsigned char>(text[0]));
+        addError(std::string("unexpected byte 0x") + hex + " (the file isn't valid UTF-8)", loc);
+    } else {
+        addError("unexpected character '" + text + "'", loc);
+    }
 }
 
 void Lexer::addError(const std::string& msg, SourceLoc loc) {
