@@ -61,9 +61,9 @@ std::vector<Token> Lexer::tokenize() {
             continue;
         }
 
-        // A non-breaking space, as in code copied from a web page
-        if (c == '\xC2' && peek(1) == '\xA0') {
-            advance();
+        // A non-breaking space, as in code copied from a web page: C2 A0 in UTF-8,
+        // or only A0 in Latin-1
+        if (c == '\xA0' || (c == '\xC2' && peek(1) == '\xA0')) {
             advance();
             continue;
         }

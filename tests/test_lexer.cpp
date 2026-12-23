@@ -564,7 +564,9 @@ TEST_CASE("Lexer:unexpected characters are reported whole", "[lexer][issue148]")
           Messages{"unexpected character '€'", "unexpected character '😀'"});
     CHECK(messages("\xE9 1") == Messages{"unexpected byte 0xE9 (the file isn't valid UTF-8)"});
     CHECK(messages("// \xE9\n1").empty());
-    CHECK(messages("a\xC2\xA0=\xC2\xA0 1;").empty()); // non-breaking spaces
+    // Non-breaking spaces, in UTF-8 and Latin-1.
+    CHECK(messages("a\xC2\xA0=\xC2\xA0 1;").empty());
+    CHECK(messages("a\xA0= 1;").empty());
 }
 
 // Every result below was checked against OpenSCAD 2021.01.
