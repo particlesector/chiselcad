@@ -411,6 +411,21 @@ Token Lexer::scanString(uint32_t startOffset) {
             case 'r':
                 value += '\r';
                 break;
+            case 'x':
+                // Only up to \x7f, so that it's always ASCII.
+                if (peek() >= '0' && peek() <= '7')
+                    appendHexEscape(value, esc, 2);
+                else
+                    value += esc;
+                break;
+            case 'u':
+                appendHexEscape(value, esc, 4);
+                break;
+            case 'U':
+                appendHexEscape(value, esc, 6);
+                break;
+            case '\n': // continues the string on the next line
+                break;
             default:
                 value += esc;
                 break;
@@ -432,6 +447,30 @@ Token Lexer::scanString(uint32_t startOffset) {
     t.loc.fileId = m_fileId;
     t.text = std::move(value);
     return t;
+}
+
+// Reads the hex digits of a \x, \u or \U escape and appends their character.
+// If there are too few digits it isn't an escape, and only loses its backslash.
+void Lexer::appendHexEscape(std::string& value, char esc, int digits) {
+    uint32_t codepoint = 0;
+    for (int i = 0; i < digits; ++i) {
+        const auto c = static_cast<unsigned char>(peek(i));
+        if (!std::isxdigit(c)) {
+            value += esc;
+            return;
+        }
+        const int digit = std::isdigit(c) ? c - '0' : std::tolower(c) - 'a' + 10;
+        codepoint = codepoint * 16 + static_cast<uint32_t>(digit);
+    }
+    for (int i = 0; i < digits; ++i)
+        advance();
+
+    // Like in OpenSCAD, what isn't a character becomes a space.
+    const bool isSurrogate = codepoint >= 0xD800 && codepoint <= 0xDFFF;
+    if (codepoint == 0 || isSurrogate || codepoint > 0x10FFFF)
+        value += ' ';
+    else
+        value += chisel::util::encodeUtf8(codepoint);
 }
 
 Token Lexer::scanAngledPath(uint32_t startOffset) {
