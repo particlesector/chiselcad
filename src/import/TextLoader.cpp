@@ -35,7 +35,11 @@ RawTextOutline loadTextOutline(const std::filesystem::path& fontPath, const std:
         return out;
 
     int upm = unitsPerEm(font);
-    float scale = (upm > 0) ? static_cast<float>(size) / static_cast<float>(upm) : 1.0f;
+    // OpenSCAD sets the font size in points (1/72") but reads the outlines back
+    // at 100 dpi. That makes `size` roughly the height of a capital letter,
+    // rather than of the em square.
+    constexpr double kEmPerSize = 100.0 / 72.0;
+    float scale = (upm > 0) ? static_cast<float>(size * kEmPerSize / upm) : 1.0f;
     // Rounded down and at least 3, as for circles. The upper bound keeps the
     // cast defined and the outline to a sane size.
     int fixedSegments =
@@ -49,14 +53,22 @@ RawTextOutline loadTextOutline(const std::filesystem::path& fontPath, const std:
     else if (halign == "right")
         xOffset = -textWidth;
 
-    FontVMetrics vm = fontVMetrics(font);
+    // The vertical extent of this particular text, not of the font. Like in
+    // OpenSCAD 2021.01, it always includes the baseline: the bottom of "'" is
+    // there, not at the quote's own lower end.
+    GlyphExtent extent;
+    for (const ShapedGlyph& g : shaped.glyphs) {
+        const GlyphExtent e = glyphExtent(font, g.glyphIndex);
+        extent.bottom = std::min(extent.bottom, e.bottom);
+        extent.top = std::max(extent.top, e.top);
+    }
     float yOffset = 0.0f;
     if (valign == "top")
-        yOffset = -static_cast<float>(vm.ascent) * scale;
+        yOffset = -static_cast<float>(extent.top) * scale;
     else if (valign == "bottom")
-        yOffset = -static_cast<float>(vm.descent) * scale;
+        yOffset = -static_cast<float>(extent.bottom) * scale;
     else if (valign == "center")
-        yOffset = -static_cast<float>(vm.ascent + vm.descent) * 0.5f * scale;
+        yOffset = -static_cast<float>(extent.top + extent.bottom) * 0.5f * scale;
     // "baseline" (default, and any unrecognized value): no shift.
 
     for (const ShapedGlyph& g : shaped.glyphs) {

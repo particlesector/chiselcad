@@ -117,32 +117,45 @@ TEST_CASE("TextLoader:halign left/center/right shift by exact half/full advance 
     REQUIRE(centerShift == Approx(rightShift / 2.0f).margin(0.01f));
 }
 
-TEST_CASE("TextLoader:valign shifts vertically, ordered top < center < baseline < bottom",
-          "[text-loader][tier-e]") {
-    auto baseline = loadTextOutline(defaultFont(), "A", 10.0, "left", "baseline", 1.0, 0.0);
-    auto top = loadTextOutline(defaultFont(), "A", 10.0, "left", "top", 1.0, 0.0);
-    auto center = loadTextOutline(defaultFont(), "A", 10.0, "left", "center", 1.0, 0.0);
-    auto bottom = loadTextOutline(defaultFont(), "A", 10.0, "left", "bottom", 1.0, 0.0);
-    REQUIRE(baseline.error.empty());
-    REQUIRE(top.error.empty());
-    REQUIRE(center.error.empty());
-    REQUIRE(bottom.error.empty());
+TEST_CASE("TextLoader:size is roughly the height of a capital letter", "[text-loader][issue141]") {
+    // The bounding box in OpenSCAD 2021.01, with the same font.
+    auto out = loadTextOutline(defaultFont(), "H", 10.0, "left", "baseline", 1.0, 0.0);
+    REQUIRE(out.error.empty());
+    BBox b = bounds(out);
+    CHECK(b.minX == Approx(1.146).margin(0.002));
+    CHECK(b.maxX == Approx(8.734).margin(0.002));
+    CHECK(b.minY == Approx(0.0).margin(0.002));
+    CHECK(b.maxY == Approx(9.873).margin(0.002));
+}
 
-    BBox bBase = bounds(baseline), bTop = bounds(top), bCenter = bounds(center),
-         bBottom = bounds(bottom);
-    float height = bBase.maxY - bBase.minY;
-
-    // Each valign only translates the glyph (shape/height unchanged). The
-    // font's ascent/descent (used for top/center/bottom) don't coincide
-    // with "A"'s own ink extent, so this checks ordering/shape-preservation
-    // rather than exact alignment to y=0.
-    REQUIRE((bTop.maxY - bTop.minY) == Approx(height).margin(0.01f));
-    REQUIRE((bCenter.maxY - bCenter.minY) == Approx(height).margin(0.01f));
-    REQUIRE((bBottom.maxY - bBottom.minY) == Approx(height).margin(0.01f));
-
-    REQUIRE(bTop.maxY < bCenter.maxY);
-    REQUIRE(bCenter.maxY < bBase.maxY);
-    REQUIRE(bBase.maxY < bBottom.maxY);
+TEST_CASE("TextLoader:valign uses the extent of the text", "[text-loader][issue141]") {
+    // "x" has no ascender or descender, "Hxg" has both.
+    for (const char* text : {"x", "Hxg"}) {
+        INFO(text);
+        auto at = [&](const char* valign) {
+            auto out = loadTextOutline(defaultFont(), text, 10.0, "left", valign, 1.0, 0.0);
+            REQUIRE(out.error.empty());
+            return bounds(out);
+        };
+        const BBox base = at("baseline");
+        const float height = base.maxY - base.minY;
+        CHECK(at("top").maxY == Approx(0.0).margin(0.01));
+        CHECK(at("top").minY == Approx(-height).margin(0.01));
+        CHECK(at("center").maxY == Approx(height / 2).margin(0.01));
+        CHECK(at("center").minY == Approx(-height / 2).margin(0.01));
+        CHECK(at("bottom").minY == Approx(0.0).margin(0.01));
+        CHECK(at("bottom").maxY == Approx(height).margin(0.01));
+    }
+    // The extent always includes the baseline.
+    auto minY = [](const char* text, const char* valign) {
+        return bounds(loadTextOutline(defaultFont(), text, 10.0, "left", valign, 1.0, 0.0)).minY;
+    };
+    CHECK(minY("'", "bottom") == Approx(minY("'", "baseline")));
+    CHECK(minY("_", "top") == Approx(minY("_", "baseline")));
+    CHECK(minY("_", "bottom") == Approx(0.0).margin(0.01));
+    auto blank = loadTextOutline(defaultFont(), " ", 10.0, "left", "top", 1.0, 0.0);
+    CHECK(blank.error.empty());
+    CHECK(blank.points.empty());
 }
 
 TEST_CASE("TextLoader:spacing widens the advance between glyphs", "[text-loader][tier-e]") {

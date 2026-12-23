@@ -124,12 +124,6 @@ int unitsPerEm(const LoadedFont& font) {
     return scale > 0.0f ? static_cast<int>(std::round(1.0f / scale)) : 1000;
 }
 
-FontVMetrics fontVMetrics(const LoadedFont& font) {
-    FontVMetrics m;
-    stbtt_GetFontVMetrics(&font.info, &m.ascent, &m.descent, &m.lineGap);
-    return m;
-}
-
 uint32_t glyphIndexForCodepoint(const LoadedFont& font, uint32_t codepoint) {
     return static_cast<uint32_t>(stbtt_FindGlyphIndex(&font.info, static_cast<int>(codepoint)));
 }
@@ -184,6 +178,13 @@ GlyphOutline glyphOutline(const LoadedFont& font, uint32_t glyphIndex, float fla
 
     stbtt_FreeShape(&font.info, verts);
     return out;
+}
+
+GlyphExtent glyphExtent(const LoadedFont& font, uint32_t glyphIndex) {
+    GlyphExtent e;
+    stbtt_GetGlyphBox(&font.info, static_cast<int>(glyphIndex), nullptr, &e.bottom, nullptr,
+                      &e.top);
+    return e;
 }
 
 int glyphAdvanceWidth(const LoadedFont& font, uint32_t glyphIndex) {

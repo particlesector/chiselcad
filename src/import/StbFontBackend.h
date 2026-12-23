@@ -34,10 +34,11 @@ struct GlyphOutline {
     std::vector<GlyphContour> contours; // empty for whitespace/undrawable glyphs
 };
 
-struct FontVMetrics {
-    int ascent = 0;  // font units, positive (above baseline)
-    int descent = 0; // font units, negative (below baseline) — stb_truetype convention
-    int lineGap = 0;
+// How far a glyph reaches above and below the baseline, in font units (y is
+// up, so bottom is negative for a glyph with a descender).
+struct GlyphExtent {
+    int bottom = 0;
+    int top = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -70,7 +71,6 @@ LoadedFont loadFont(const std::filesystem::path& path, std::string& error);
 // FreeType, for hinting/color-font/variable-font support) would replace:
 // same shapes, different .cpp; callers wouldn't need to change.
 int unitsPerEm(const LoadedFont& font);
-FontVMetrics fontVMetrics(const LoadedFont& font);
 uint32_t glyphIndexForCodepoint(const LoadedFont& font, uint32_t codepoint);
 
 // Outline in font units; quadratic/cubic curves are flattened via recursive
@@ -85,6 +85,9 @@ uint32_t glyphIndexForCodepoint(const LoadedFont& font, uint32_t codepoint);
 // count, since it decouples visual smoothness from glyph size.
 GlyphOutline glyphOutline(const LoadedFont& font, uint32_t glyphIndex, float flatnessFontUnits,
                           int fixedSegments);
+
+// All zero for a glyph without an outline, such as a space.
+GlyphExtent glyphExtent(const LoadedFont& font, uint32_t glyphIndex);
 
 int glyphAdvanceWidth(const LoadedFont& font, uint32_t glyphIndex);
 
