@@ -97,7 +97,7 @@ public:
         SourceLoc loc;
     };
 
-    // Why evaluation was abandoned. Both kinds are fatal in real OpenSCAD, as
+    // Why evaluation was abandoned. Every kind is fatal in real OpenSCAD, as
     // opposed to every *other* Interpreter failure mode, which degrades
     // gracefully to undef and keeps going:
     //  - Recursion: a recursion guard (kMaxCallDepth or evalFunctionBody's
@@ -105,12 +105,13 @@ public:
     //    verified against a live OpenSCAD 2021.01 binary and
     //    openscad/openscad's own FunctionCall::evaluate.
     //  - AssertFailed: an assert() failed, in statement or expression form.
+    //  - LoopLimit: a C-style `for` in a list comprehension didn't end.
     struct EvalAbort {
-        enum class Kind { Recursion, AssertFailed };
+        enum class Kind { Recursion, AssertFailed, LoopLimit };
         Kind        kind = Kind::Recursion;
         SourceLoc   loc;
         std::string functionName; // Recursion: the function being called
-        std::string message;      // AssertFailed: the formatted message, if any
+        std::string message;      // AssertFailed: the formatted message, if any; LoopLimit: the error
         // Recursion: the call chain *above* the abort site, innermost first —
         // used to build OpenSCAD's "TRACE: called by 'X' in file F, line L"
         // lines (one per frame; the abort site itself, functionName/loc, is
@@ -339,6 +340,10 @@ private:
     long long m_listCompBudget = 0;
     int m_listCompDepth = 0;
 
+    // A C-style `for` that hasn't ended by then never will: it's an error, as
+    // in OpenSCAD, which has the same limit.
+    static constexpr int kMaxCForIterations = 1'000'000;
+
     Value callBuiltin(const std::string& name, const std::vector<Value>& args) const;
 
     // Invokes a closure Value (see Value::Tag::Function): binds fnVal's
@@ -448,6 +453,8 @@ private:
     // Expr.h), appending whatever it contributes onto out (subject to
     // m_listCompBudget). Recursive since if/else/each clauses can nest.
     void collectListCompBody(const ListCompBody& body, std::vector<Value>& out);
+    void collectListCompFor(const ListCompBody& body, std::size_t idx, std::vector<Value>& out);
+    void collectListCompCFor(const ListCompBody& body, std::vector<Value>& out);
 };
 
 } // namespace chisel::lang

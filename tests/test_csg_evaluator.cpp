@@ -3318,19 +3318,29 @@ TEST_CASE("CsgEval:a bare block belongs to the enclosing one", "[csg][issue132]"
     REQUIRE(asBool(d.roots[0]).children.size() == 3);
 }
 
-TEST_CASE("CsgEval:text() uses the $fn in effect", "[csg][issue131]") {
-    auto points = [](const std::string& src) {
+TEST_CASE("CsgEval:text() uses the $fn, $fa and $fs in effect", "[csg][issue131][issue140]") {
+    // Segments per curve. "O" has 32 curves, and 6 points besides.
+    auto segments = [](const std::string& src) {
+        INFO(src);
         auto s = evaluate(src);
         REQUIRE(s.roots.size() == 1);
-        return asLeaf(s.roots[0]).polyPoints.size();
+        return (asLeaf(s.roots[0]).polyPoints.size() - 6) / 32;
     };
-    const auto six = points("text(\"O\", $fn = 6);");
-    REQUIRE(six != points("text(\"O\", $fn = 7);"));
-    CHECK(points("$fn = 6; text(\"O\");") == six);
-    CHECK(points("module m() { $fn = 6; text(\"O\"); } m();") == six);
-    CHECK(points("text(\"O\", $fn = 6.7);") == six); // rounds down, like circle()
-    CHECK(points("$fn = 6; text(\"O\", $fn = 0);") == points("text(\"O\");"));
-    CHECK(points("text(\"O\", $fn = 1/0);") == points("text(\"O\", $fn = 3);"));
+    // The same as in OpenSCAD 2021.01.
+    CHECK(segments("text(\"O\");") == 4);
+    CHECK(segments("text(\"O\", $fa = 60, $fs = 5);") == 2);
+    CHECK(segments("text(\"O\", $fa = 1, $fs = 0.1);") == 46);
+    CHECK(segments("text(\"O\", size = 1);") == 2);
+    CHECK(segments("text(\"O\", size = 100);") == 4);
+    CHECK(segments("text(\"O\", $fn = 8);") == 2);
+    CHECK(segments("text(\"O\", $fn = 40);") == 6);
+    CHECK(segments("text(\"O\", $fn = 100);") == 13);
+    CHECK(segments("text(\"O\", $fn = 1/0);") == 2);
+
+    CHECK(segments("$fn = 40; text(\"O\");") == 6);
+    CHECK(segments("module m() { $fn = 40; text(\"O\"); } m();") == 6);
+    CHECK(segments("$fn = 40; text(\"O\", $fn = 0);") == 4);
+    CHECK(segments("$fa = 60; $fs = 5; text(\"O\");") == 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -3571,4 +3581,80 @@ TEST_CASE("CsgEval:a difference() that starts from nothing is empty", "[csg][iss
     auto s = evaluate("difference() { cube(3); group(); cube(1); }");
     REQUIRE(s.roots.size() == 1);
     CHECK(asBool(s.roots[0]).children.size() == 2);
+}
+
+// Every result below was checked against OpenSCAD 2021.01.
+TEST_CASE("CsgEval:intersection_for() with an empty operand is empty", "[csg][issue145]") {
+    auto rootsWith = [](const std::string& other) {
+        return evaluate("module e() {} intersection_for (i = [0:1]) {" + other + "}").roots.size();
+    };
+    for (const char* stmt : {"group();", "render();", "e();", "let (a = 1) {}",
+                             "for (i = []) cube(1);", "intersection_for (k = [0]) {}"}) {
+        INFO(stmt);
+        CHECK(rootsWith(std::string("cube(3); ") + stmt) == 0);
+        CHECK(rootsWith(std::string("if (i == 0) cube(3); else ") + stmt) == 0);
+    }
+    // Skipped as a statement of its own, but taking an `else` is enough to count.
+    for (const char* stmt :
+         {"echo(1);", "%cube(1);", "%group();", "*cube(1);", "if (false) cube(1);", "{}"}) {
+        INFO(stmt);
+        CHECK(rootsWith(std::string("cube(3); ") + stmt) == 1);
+        CHECK(rootsWith(std::string("if (i == 0) cube(3); else ") + stmt) == 0);
+    }
+    CHECK(rootsWith("if (i == 0) cube(3);") == 1);
+
+    // The remaining iterations still run.
+    CHECK(echoes(evaluate("intersection_for (i = [0:2]) { group(); echo(i); }")) ==
+          Echoes{"0", "1", "2"});
+    // for() is a union.
+    CHECK(evaluate("for (i = [0:1]) { cube(3); group(); }").roots.size() == 1);
+}
+
+// ---------------------------------------------------------------------------
+// User-defined modules with a builtin's name (issue #144). Every result below
+// was checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:a user-defined module replaces a builtin", "[csg][issue144]") {
+    struct Case {
+        const char* src;
+        Echoes expected;
+    };
+    for (const auto& [src, expected] : {
+             // Before or after the call.
+             Case{"module cube(size, center) echo(size, center); cube(center = true, 2);",
+                  {"2, true"}},
+             Case{"cube(1); module cube(a) echo(a);", {"1"}},
+             // Every kind of builtin.
+             Case{"module translate(v) { echo(v); children(); } translate(1) sphere();", {"1"}},
+             Case{"module union() { echo($children); } union() { sphere(); sphere(); }", {"2"}},
+             Case{"module linear_extrude(h) echo(h); linear_extrude(h = 3) square(2);", {"3"}},
+             Case{"module color(c) echo(c); color(4) sphere();", {"4"}},
+             Case{"module offset(r) echo(r); offset(5) square();", {"5"}},
+             Case{"module text(t) echo(t); text(6);", {"6"}},
+             Case{"module group() echo(7); group();", {"7"}},
+             Case{"module intersection_for(i) echo(i); intersection_for(5);", {"5"}},
+             Case{"module assign(x) echo(x); assign(x = 5);", {"5"}},
+             Case{"module children(i) echo(i); module m() children(2); m() sphere();", {"2"}},
+             // A local definition applies to the whole body it's in, and what's nested there...
+             Case{"module m() { cube(1); union() cube(2); module cube(a) echo(a); } m();",
+                  {"1", "2"}},
+             Case{"module m() { module n() cube(3); module cube(a) echo(a); n(); } m();", {"3"}},
+             // ...but not to anything outside, such as the caller's children.
+             Case{"module m() { module cube(a) echo(a); children(); } m() cube(1); cube(2);", {}},
+             // Functions and variables have their own namespaces.
+             Case{"function cube(a) = a; sphere = 3; cube(1); sphere(1);", {}},
+         }) {
+        INFO(src);
+        CHECK(echoes(evaluate(src)) == expected);
+    }
+    CHECK(evaluate("module cube(a) sphere(a); cube(1);").roots.size() == 1);
+    CHECK(evaluate("module m() { module cube() {} children(); } m() cube(1);").roots.size() == 1);
+}
+
+// Every result below was checked against OpenSCAD 2021.01.
+TEST_CASE("CsgEval:unary plus gives back its operand", "[csg]") {
+    CHECK(echoes(evaluate("echo(+\"a\", +undef, +[1], +true, [+1 : +3]);")) ==
+          Echoes{"\"a\", undef, [1], true, [1 : 1 : 3]"});
+    CHECK(echoes(evaluate("echo(2 ^ +2, +2 ^ 2, +-2 ^ 2, -+3, 1 + + +2, !+1);")) ==
+          Echoes{"4, 4, -4, -3, 3, false"});
 }

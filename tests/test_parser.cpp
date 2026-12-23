@@ -732,32 +732,34 @@ TEST_CASE("Parser:basic list comprehension", "[parser]") {
     auto r = parse("x = [for (i = [0:3]) i * 2];");
     REQUIRE(r.assignments.size() == 1);
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.var == "i");
-    REQUIRE(std::holds_alternative<RangeLit>(*comp.source));
-    REQUIRE(comp.body->kind == ListCompBody::Kind::Expr);
+    REQUIRE(comp.body->kind == ListCompBody::Kind::For);
+    REQUIRE(comp.body->bindings.size() == 1);
+    REQUIRE(comp.body->bindings[0].first == "i");
+    REQUIRE(std::holds_alternative<RangeLit>(*comp.body->bindings[0].second));
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::Expr);
 }
 
 TEST_CASE("Parser:list comprehension with if filter", "[parser]") {
     auto r = parse("x = [for (i = [0:5]) if (i % 2 == 0) i];");
     REQUIRE(r.assignments.size() == 1);
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.body->kind == ListCompBody::Kind::If);
-    REQUIRE(comp.body->thenBody->kind == ListCompBody::Kind::Expr);
-    REQUIRE(comp.body->elseBody == nullptr);
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::If);
+    REQUIRE(comp.body->body->thenBody->kind == ListCompBody::Kind::Expr);
+    REQUIRE(comp.body->body->elseBody == nullptr);
 }
 
 TEST_CASE("Parser:list comprehension with if/else", "[parser]") {
     auto r = parse("x = [for (i = [0:5]) if (i % 2 == 0) i else -i];");
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.body->kind == ListCompBody::Kind::If);
-    REQUIRE(comp.body->elseBody != nullptr);
-    REQUIRE(comp.body->elseBody->kind == ListCompBody::Kind::Expr);
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::If);
+    REQUIRE(comp.body->body->elseBody != nullptr);
+    REQUIRE(comp.body->body->elseBody->kind == ListCompBody::Kind::Expr);
 }
 
 TEST_CASE("Parser:list comprehension with each in the body", "[parser]") {
     auto r = parse("x = [for (i = [0:2]) each [i, i]];");
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.body->kind == ListCompBody::Kind::Each);
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::Each);
 }
 
 TEST_CASE("Parser:each as a plain list element", "[parser]") {
@@ -1520,4 +1522,74 @@ TEST_CASE("Parser:a transform warns about arguments it ignores", "[parser][issue
     CHECK(warnings("offset(radius = 1) square(1);") ==
           Warnings{"variable radius not specified as parameter of offset()"});
     CHECK(warnings("offset(1, delta = 1, chamfer = true, $fn = 6) square(1);").empty());
+}
+
+TEST_CASE("Parser:a list comprehension clause is only valid in a list", "[parser][issue108]") {
+    // Syntax errors in OpenSCAD 2021.01 as well.
+    for (const char* src : {"x = [(for (i=[1,2]) i)];", "x = for (i=[1,2]) i;",
+                            "x = [for (i=0; i<2) i];", "x = [for (i=[1,2]) i : 5];"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
+}
+
+TEST_CASE("Parser:definitions are only allowed in a module's body", "[parser][issue146]") {
+    auto errors = [](const std::string& src) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        std::vector<std::string> out;
+        for (const auto& d : parser.diagnostics())
+            if (d.level == DiagLevel::Error)
+                out.push_back(d.message);
+        return out;
+    };
+    const std::string rest =
+        " definitions are only allowed at file scope or directly in a module's body";
+    for (const char* block : {"union()", "group()", "translate([1,0,0])", "if (true)",
+                              "if (false) {} else", "for (i=[0:1])", "let (a=1)", "user()",
+                              "color(\"red\")", "linear_extrude(1)", "offset(1)", "cube(1)"}) {
+        INFO(block);
+        const std::string mod = std::string(block) + " { module a() cube(2); a(); }";
+        const std::string fun = std::string(block) + " { function f() = 2; cube(f()); }";
+        CHECK(errors(mod) == std::vector{"module" + rest});
+        CHECK(errors(fun) == std::vector{"function" + rest});
+        CHECK(errors("module m() { " + mod + " }") == std::vector{"module" + rest});
+    }
+    CHECK(errors("union() { { module a() cube(2); } }") == std::vector{"module" + rest});
+
+    for (const char* src :
+         {"module m() { module a() cube(2); function f() = 1; a(); }", "module m() module a() cube(2);",
+          "module m() { { module a() cube(2); } a(); }", "{ module a() cube(2); } a();",
+          "module m() { union() cube(1); module a() cube(2); }",
+          "module m() { module a() { module b() cube(1); b(); } a(); }"})
+        CHECK(errors(src).empty());
+}
+
+// ---------------------------------------------------------------------------
+// Builtin modules (issue #144)
+// ---------------------------------------------------------------------------
+TEST_CASE("Parser:echo, assert and for can't be redefined", "[parser][issue144]") {
+    for (const char* src : {"module echo() {}", "module assert(a) cube(1);", "module for() {}",
+                            "module m() { module echo() {} }"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
+}
+
+TEST_CASE("Parser:a builtin's arguments need commas between them", "[parser][issue144]") {
+    for (const char* src : {"cube(1 center = true);", "translate([1, 0, 0] 2) cube(1);"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
 }

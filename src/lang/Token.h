@@ -34,37 +34,10 @@ enum class TokenKind : uint8_t {
     False,  // false
 
     // Identifiers / special variables
-    Ident,      // any unrecognised identifier — also every builtin module/
-                // function name below (Cube, Translate, ...): unlike real
-                // keywords, the Lexer never emits those kinds. They exist
-                // purely as internal tags the Parser assigns by name lookup
-                // (see kBuiltinNodeNames in Parser.cpp) when it recognises a
-                // builtin construct at statement-start position, so that a
-                // script remains free to use e.g. `cube` or `scale` as an
-                // ordinary variable/parameter name — matching real OpenSCAD,
-                // where builtins and variables live in separate namespaces.
+    Ident,      // any other name, including those of builtin modules and functions
+                // (cube, translate, ...). A script can use them as variable and
+                // parameter names, and define modules with them: see Builtins.h.
     SpecialVar, // $fn  $fs  $fa
-
-    // Primitives (see Ident above — not a Lexer-level keyword)
-    Cube,
-    Sphere,
-    Cylinder,
-
-    // Booleans (see Ident above — not a Lexer-level keyword)
-    Union,
-    Difference,
-    Intersection,
-    Hull,
-    Minkowski,
-
-    // Transforms (see Ident above — not a Lexer-level keyword)
-    Translate,
-    Rotate,
-    Scale,
-    Mirror,
-    Multmatrix,
-    Render,
-    Color,
 
     // Control flow / definitions — genuine reserved keywords
     If,       // if
@@ -82,25 +55,6 @@ enum class TokenKind : uint8_t {
 
     // Literals
     Undef, // undef — genuine reserved keyword
-
-    // 2-D primitives (see Ident above — not a Lexer-level keyword)
-    Square,
-    Circle,
-    Polygon,
-    // Extrusion operations (see Ident above — not a Lexer-level keyword)
-    LinearExtrude,
-    RotateExtrude,
-    // 2-D → 2-D operations (see Ident above — not a Lexer-level keyword)
-    Offset,
-    // 3-D → 2-D operations (see Ident above — not a Lexer-level keyword)
-    Projection,
-
-    // intersection_for(i = ...) { ... } — a for() variant that intersects
-    // its iterations instead of unioning them; assign(x = ...) { ... } — the
-    // deprecated statement form of let(). Neither is a Lexer-level keyword,
-    // same as the other builtins above.
-    IntersectionFor,
-    Assign,
 
     // Range separator
     Colon, // :

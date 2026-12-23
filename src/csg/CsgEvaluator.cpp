@@ -1,5 +1,6 @@
 #include "CsgEvaluator.h"
 
+#include "Resolution.h"
 #include "import/AmfLoader.h"
 #include "import/DxfLoader.h"
 #include "import/OffLoader.h"
@@ -140,6 +141,12 @@ void CsgEvaluator::checkEvalAbort() {
         return;
     }
 
+    if (abort.kind == Interpreter::EvalAbort::Kind::LoopLimit) {
+        d.message = abort.message;
+        if (m_scene) m_scene->evalDiags.push_back(std::move(d));
+        return;
+    }
+
     d.message = "Recursion detected calling function '" + abort.functionName + "'";
     appendFileLine(d.message, d.loc);
 
@@ -232,11 +239,6 @@ static bool isEchoOrAssert(const ModuleCallNode& call) {
     return call.name == "echo" || call.name == "assert";
 }
 
-// Unlike most builtins, a user-defined module of the same name replaces it.
-bool CsgEvaluator::isBuiltinGroup(const ModuleCallNode& call) const {
-    return call.name == "group" && !m_interp->findModule(call.name).def;
-}
-
 // ---------------------------------------------------------------------------
 // Node dispatch
 // ---------------------------------------------------------------------------
@@ -279,9 +281,10 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
             else if constexpr (std::is_same_v<T, ForNode>)
                 return evalFor(n, xform, color);
             else if constexpr (std::is_same_v<T, ModuleCallNode>)
-                return isEchoOrAssert(n)   ? evalEchoOrAssert(n, xform, color, didInstantiate)
-                       : isBuiltinGroup(n) ? evalGroup(n, xform, color)
-                                           : evalModuleCall(n, xform, color, didInstantiate);
+                return isEchoOrAssert(n) ? evalEchoOrAssert(n, xform, color, didInstantiate)
+                       : n.isBuiltin && n.name == "group"
+                           ? evalGroup(n, xform, color)
+                           : evalModuleCall(n, xform, color, didInstantiate);
             else if constexpr (std::is_same_v<T, ExtrusionNode>)
                 return evalExtrusion(n, xform, color);
             else if constexpr (std::is_same_v<T, LetNode>)
@@ -507,6 +510,18 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
 // ---------------------------------------------------------------------------
 // Boolean — preserve the tree structure, pass xform down to children
 // ---------------------------------------------------------------------------
+// Whether a child for which evalNode() returned nullptr still counts as an
+// operand, just an empty one.
+//
+// A child that wasn't a geometry statement in the first place (see evalNode's
+// `instantiated`) doesn't: upstream's own corpus test says "Non-geometry
+// (echo) statement as first child should be ignored", and the same goes for
+// e.g. `if (false) cube(1);`. Neither does a '%'-backgrounded one, which isn't
+// part of the main tree.
+static bool isEmptyOperand(const AstNode& child, bool instantiated) {
+    return instantiated && !(astModifiers(child) & ModBackground);
+}
+
 CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xform,
                                      const ColorAttr& color) {
     CsgBoolean bnode;
@@ -543,19 +558,13 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
     // an intersection() with nothing is empty, and so is a difference() that
     // starts from nothing: the next child mustn't take the first one's place.
     // The other children are still evaluated, for their side effects.
-    //
-    // A child that wasn't a geometry statement in the first place (see
-    // evalNode's `instantiated`) is skipped instead: upstream's own corpus
-    // test says "Non-geometry (echo) statement as first child should be
-    // ignored", and the same goes for e.g. `if (false) cube(1);`. So is a
-    // '%'-backgrounded one, which isn't part of the main tree.
     bool isFirst = true;
     bool isEmpty = false;
     for (const auto& child : b.children) {
         bool instantiated = false;
         if (auto c = evalNode(*child, childXform, color, &instantiated)) {
             bnode.children.push_back(std::move(c));
-        } else if (instantiated && !(astModifiers(*child) & ModBackground)) {
+        } else if (isEmptyOperand(*child, instantiated)) {
             isEmpty = isEmpty || bnode.op == CsgBoolean::Op::Intersection ||
                       (bnode.op == CsgBoolean::Op::Difference && isFirst);
         } else {
@@ -814,6 +823,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
         return nullptr;
 
     std::vector<CsgNodePtr> all;
+    bool isEmpty = false;
 
     // Multi-variable for (var1 = ..., var2 = ..., ...) iterates the
     // Cartesian product of all clauses as nested loops, outermost = first
@@ -825,9 +835,13 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
     std::function<void(std::size_t)> runClause = [&](std::size_t idx) {
         if (idx == node.clauses.size()) {
             enterBlock(node.children); // once per iteration
-            for (const auto& child : node.children)
-                if (auto c = evalNode(*child, xform, color))
+            for (const auto& child : node.children) {
+                bool instantiated = false;
+                if (auto c = evalNode(*child, xform, color, &instantiated))
                     all.push_back(std::move(c));
+                else if (node.isIntersection && isEmptyOperand(*child, instantiated))
+                    isEmpty = true; // but run the other iterations, for their side effects
+            }
             return;
         }
 
@@ -845,7 +859,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
     };
     runClause(0);
 
-    if (all.empty())
+    if (isEmpty || all.empty())
         return nullptr;
     if (all.size() == 1)
         return all[0];
@@ -906,29 +920,20 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     // builtin, every user module).
     CtxScope ctxScope(m_ctxStack, call);
 
-    // ---- Built-in: children() ----
-    if (call.name == "children")
-        return evalChildren(call, xform, color, instantiated);
-
-    // ---- Built-in: import(file) ----
-    if (call.name == "import")
-        return evalImport(call, xform, color);
-
-    // ---- Built-in: surface(file, center=, invert=, convexity=) ----
-    if (call.name == "surface")
-        return evalSurface(call, xform, color);
-
-    // ---- Built-in: text(t, size=, font=, halign=, valign=, spacing=, $fn=) ----
-    if (call.name == "text")
-        return evalText(call, xform, color);
-
-    // ---- Built-in: polyhedron(points=, faces=) ----
-    if (call.name == "polyhedron")
-        return evalPolyhedron(call, xform, color);
-
-    // ---- Built-in: resize(newsize=, auto=) { children } ----
-    if (call.name == "resize")
-        return evalResize(call, xform, color);
+    if (call.isBuiltin) {
+        if (call.name == "children")
+            return evalChildren(call, xform, color, instantiated);
+        if (call.name == "import")
+            return evalImport(call, xform, color);
+        if (call.name == "surface")
+            return evalSurface(call, xform, color);
+        if (call.name == "text")
+            return evalText(call, xform, color);
+        if (call.name == "polyhedron")
+            return evalPolyhedron(call, xform, color);
+        if (call.name == "resize")
+            return evalResize(call, xform, color);
+    }
 
     const auto callee = m_interp->findModule(call.name);
     if (!callee.def) {
@@ -1565,9 +1570,6 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     double size = 10.0, spacing = 1.0;
     std::unordered_map<std::string, double> resolution;
     storeResolution(resolution, evalSpecials(call.args));
-    double fn = resolution["$fn"];
-    if (!std::isfinite(fn))
-        fn = 3.0; // the minimum, as for circles
     std::string font, halign = "left", valign = "baseline";
     for (const auto& arg : call.args) {
         if (arg.name == "size")
@@ -1604,8 +1606,14 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
         }
     }
 
+    // OpenSCAD's rule: a glyph's curves are short, so each gets a fraction of
+    // the segments of a full circle whose radius is `size`.
+    const int circle =
+        resolveSegments(size, resolution["$fn"], resolution["$fa"], resolution["$fs"]);
+    const int segmentsPerCurve = std::max(circle / 8 + 1, 2);
+
     chisel::io::RawTextOutline outline = chisel::io::loadTextOutline(
-        fontPath, textVal.asString(), size, halign, valign, spacing, fn);
+        fontPath, textVal.asString(), size, halign, valign, spacing, segmentsPerCurve);
     if (!outline.error.empty()) {
         reportEvalError(call.loc, "text(): " + outline.error);
         return nullptr;
@@ -1619,6 +1627,7 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     leaf.color = color;
     leaf.polyPoints = std::move(outline.points);
     leaf.polyPaths = std::move(outline.paths);
+    leaf.nonZeroFill = true;
     return makeLeaf(std::move(leaf));
 }
 

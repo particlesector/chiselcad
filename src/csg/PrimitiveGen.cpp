@@ -1,5 +1,7 @@
 #include "PrimitiveGen.h"
 
+#include "Resolution.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -105,55 +107,6 @@ double PrimitiveGen::getParam(const std::unordered_map<std::string, double>& p,
                                double def) {
     auto it = p.find(key);
     return (it != p.end()) ? it->second : def;
-}
-
-// OpenSCAD raises any $fa or $fs below this to it.
-static constexpr double kMinResolution = 0.01;
-static constexpr double kPi = 3.14159265358979323846;
-
-// Converts a segment or slice count to int. The upper bound is far beyond any
-// useful resolution; it keeps e.g. a huge twist from exhausting memory.
-static int toCount(double v) {
-    constexpr int kMaxCount = 100'000;
-    if (std::isnan(v))
-        return 0;
-    return v < kMaxCount ? static_cast<int>(v) : kMaxCount;
-}
-
-// Matches OpenSCAD's fn/fs/fa segment formula.
-// fn > 0 → use fn directly.
-// Otherwise: ceil(max(min(360/fa, 2π·r/fs), 5))
-int PrimitiveGen::resolveSegments(double r, double fn, double fa, double fs) {
-    // A non-finite $fn (e.g. `$fn = 1/0`) can't be meaningfully converted to
-    // a segment count: casting an out-of-range double to int is undefined
-    // behavior. Real OpenSCAD clamps to the minimum of 3 sides here —
-    // confirmed against a live export: `cylinder($fn=1/0)` renders as a
-    // 3-sided prism (5 facets total).
-    if (!std::isfinite(fn))
-        return 3;
-    if (fn > 0.0)
-        return std::max(3, toCount(fn)); // $fn = 6.7 gives 6 sides
-
-    const double byAngle = 360.0 / std::max(fa, kMinResolution);
-    const double bySize = r > 0.0 ? 2.0 * kPi * r / std::max(fs, kMinResolution) : byAngle;
-    return std::max(5, toCount(std::ceil(std::min(byAngle, bySize))));
-}
-
-// OpenSCAD 2021.01's Calc::get_helix_slices().
-int PrimitiveGen::resolveTwistSlices(double r, double height, double twist, double fn, double fa,
-                                     double fs) {
-    twist = std::fabs(twist);
-    const int minSlices = std::max(1, toCount(std::ceil(twist / 120.0)));
-    if (!std::isfinite(fn) || twist == 0.0)
-        return minSlices;
-    if (fn > 0.0)
-        return std::max(minSlices, toCount(std::ceil(twist / 360.0 * fn)));
-
-    // Length of the helix the farthest point travels.
-    const double arc = std::hypot(twist * kPi / 180.0 * r, height);
-    const double byAngle = std::ceil(twist / std::max(fa, kMinResolution));
-    const double bySize = std::ceil(arc / std::max(fs, kMinResolution));
-    return std::max(minSlices, toCount(std::min(byAngle, bySize)));
 }
 
 // ---------------------------------------------------------------------------
@@ -374,8 +327,10 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
         }
         // EvenOdd matches OpenSCAD's polygon fill rule: nested same-winding
         // contours create holes (inner area has even crossing count → outside).
+        using FillRule = manifold::CrossSection::FillRule;
         return polys.empty() ? manifold::CrossSection{}
-                             : manifold::CrossSection(polys, manifold::CrossSection::FillRule::EvenOdd);
+                             : manifold::CrossSection(polys, leaf.nonZeroFill ? FillRule::NonZero
+                                                                              : FillRule::EvenOdd);
     }
 
     default:

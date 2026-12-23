@@ -22,8 +22,7 @@ literals, 2D extrusion, `color()`/`offset()`/`projection()`, and file I/O
 (`include`/`use`/`import`/`surface`/`text`). See
 [Supported Language](#supported-language) below for the full breakdown and
 the repo's [open issues](https://github.com/particlesector/chiselcad/issues)
-for the small number of constructs still missing — mainly
-multi-variable/C-style list comprehensions.
+for the known gaps.
 
 Correctness has been validated against real OpenSCAD both by source audit
 and by diffing output against a live OpenSCAD binary on its own test corpus
@@ -74,7 +73,7 @@ difference() {
 | Booleans / CSG | `union()`, `group()`, `difference()`, `intersection()`, `hull()`, `minkowski()` |
 | Transforms | `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `resize()` |
 | CSG modifiers | `#` (highlight), `%` (background), `!` (root), `*` (disable) |
-| Control flow | `for`, `if`/`else`, `let`, ternary `?:`, ranges (`[a:b]`/`[a:b:c]`), list comprehensions (single-variable) |
+| Control flow | `for`, `if`/`else`, `let`, ternary `?:`, ranges (`[a:b]`/`[a:b:c]`), list comprehensions (multi-variable and C-style `for`, `if`/`else`, `let`, `each`, nested) |
 | Operators | arithmetic incl. `^`, comparison, logical; vector scaling, dot, matrix products |
 | Functions & modules | user-defined `function`/`module`, `children()`/`$children`, named + default args |
 | Built-ins | full math set, string/vector helpers (`concat`, `str`, `len`, `lookup`, `rands`, ...) |
@@ -87,8 +86,7 @@ difference() {
 The OpenSCAD language and CSG engine are feature-complete and validated
 against real OpenSCAD, both by source audit and by diffing output against a
 live OpenSCAD binary on its own test corpus. What's left —
-multi-variable list comprehensions, non-STL
-export, and a few other known gaps — is tracked as
+non-STL export, and a few other known gaps — is tracked as
 [GitHub issues](https://github.com/particlesector/chiselcad/issues).
 
 ---

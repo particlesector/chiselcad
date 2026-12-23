@@ -506,3 +506,24 @@ TEST_CASE("runBuild: reports the parser's warnings if the build succeeds", "[hea
     CHECK(result.diags[1].message == "Too many unnamed arguments supplied to translate()");
     CHECK(result.diags[2].level == chisel::lang::DiagLevel::Info);
 }
+
+TEST_CASE("Volume: intersection_for() with an empty part", "[headless][issue145]") {
+    CHECK(volumeOf("intersection_for(i=[0:1]) { if (i==0) cube(3); else union() {} }") == 0.0);
+    CHECK(volumeOf("intersection_for(i=[0:1]) { if (i==0) cube(3); else cube(0); }") == 0.0);
+    CHECK(volumeOf("intersection_for(i=[0:1]) { if (i==0) cube(3); }") == Approx(27.0));
+}
+
+TEST_CASE("Volume: text() has no holes where a glyph's strokes overlap", "[headless][issue141]") {
+    // Volumes from OpenSCAD 2021.01, with the same font.
+    CHECK(volumeOf("linear_extrude(1) text(\"H\");") == Approx(31.0766).epsilon(0.001));
+    CHECK(volumeOf("linear_extrude(1) text(\"AV\");") == Approx(52.3264).epsilon(0.001));
+    // Holes are still holes.
+    CHECK(volumeOf("linear_extrude(1) text(\"O\");") == Approx(30.7694).epsilon(0.001));
+    // Neighbours may overlap too. (2021.01 places them 2% closer together than
+    // the font says, which later versions don't.)
+    CHECK(volumeOf("linear_extrude(1) text(\"HHH\", spacing = 0.5);") ==
+          Approx(87.3738).epsilon(0.01));
+    // polygon() keeps its own rule.
+    CHECK(volumeOf("linear_extrude(1) polygon([[0,0],[4,0],[4,4],[0,4],[1,1],[2,1],[2,2],[1,2]],"
+                   "[[0,1,2,3],[4,5,6,7]]);") == Approx(15.0));
+}

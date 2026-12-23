@@ -209,6 +209,9 @@ struct ModuleDef {
     std::vector<ModuleParam> params;
     std::vector<AstNodePtr>  body;
     SourceLoc                loc;
+    // How many `use` directives it came through. The file that a library was
+    // written for sees its modules, but not those the library itself uses.
+    int                      useDepth = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -242,13 +245,18 @@ struct ModuleArg {
 };
 
 // ---------------------------------------------------------------------------
-// ModuleCallNode — a call to a user-defined module: name(args) { children }
+// ModuleCallNode — a call to a user-defined module, or to a builtin that has no
+// node type of its own: name(args) { children }. The Parser creates one for
+// every call, and resolveBuiltins() (see Builtins.h) replaces most builtins.
 // ---------------------------------------------------------------------------
 struct ModuleCallNode {
     std::string              name;
     std::vector<ModuleArg>   args;
-    std::vector<AstNodePtr>  children; // body passed as children (future use)
+    std::vector<AstNodePtr>  children; // for children()
     SourceLoc                loc;
+    // Set for a builtin without a node type of its own (children(), text(),
+    // ...), unless a user-defined module of that name is visible here.
+    bool                     isBuiltin = false;
     uint8_t                  modifiers = ModNone;
 };
 

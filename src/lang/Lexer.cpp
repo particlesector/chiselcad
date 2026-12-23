@@ -13,8 +13,8 @@ namespace chisel::lang {
 // Only genuine OpenSCAD grammar keywords go here. Builtin module/function
 // names (cube, sphere, translate, union, offset, ...) are deliberately NOT
 // reserved — matching real OpenSCAD, they lex as plain Ident and are
-// recognised by name at the Parser level (see kBuiltinNodeNames in
-// Parser.cpp). That's what lets a script use `cube`, `scale`, etc. as an
+// recognised by name after parsing (see Builtins.h).
+// That's what lets a script use `cube`, `scale`, etc. as an
 // ordinary variable/parameter name; the two live in separate namespaces
 // (variable/function vs. module), same as upstream OpenSCAD.
 static const std::unordered_map<std::string_view, TokenKind> kKeywords = {

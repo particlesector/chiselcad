@@ -32,10 +32,9 @@ static std::vector<TokenKind> kinds(std::string_view src) {
 
 // ---------------------------------------------------------------------------
 // Primitives — builtin module names are NOT reserved lexer keywords (unlike
-// real keywords such as `if`/`module`), so they lex as plain Ident. The
-// Parser recognises them by name at statement-start position instead (see
-// kBuiltinNodeNames in Parser.cpp / Parser:builtin names usable as variables
-// in test_parser.cpp).
+// real keywords such as `if`/`module`), so they lex as plain Ident. They're
+// recognised by name after parsing (see Builtins.h and Parser:builtin names
+// usable as variables in test_parser.cpp).
 // ---------------------------------------------------------------------------
 TEST_CASE("Lexer:primitive names lex as plain identifiers", "[lexer]") {
     REQUIRE(kinds("cube") == std::vector{TokenKind::Ident});

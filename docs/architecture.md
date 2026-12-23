@@ -100,6 +100,7 @@ chiselcad/
     │   ├── Expr.h              # Expression sub-variant (literals, ops, calls)
     │   ├── Value.h             # Runtime value type used by the interpreter
     │   ├── Parser.h/cpp       # Recursive descent, error recovery
+    │   ├── Builtins.h/cpp     # Tells builtin modules from user-defined ones (§5.2)
     │   ├── Interpreter.h/cpp  # Expression evaluation, built-ins, variable env
     │   ├── SourceLoader.h/cpp # include/use resolution, circular-include detection
     │   └── Diagnostic.h
@@ -198,7 +199,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Booleans/CSG: `union()`, `group()`, `difference()`, `intersection()`, `hull()`, `minkowski()`
 - Transforms: `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `render()`, `resize()`
 - CSG modifier characters: `#` (highlight), `%` (background), `*` (disable), `!` (root) — see §6
-- Control flow: `for` (with ranges), `if`/`else`, statement- and expression-level `let`, ternary `?:`, list comprehensions (`[for (i=range) expr]`, with `if`/`each`)
+- Control flow: `for` (with ranges), `if`/`else`, statement- and expression-level `let`, ternary `?:`, list comprehensions (`[for (i=range) expr]`, also with several variables or C-style `[for (i=0; i<n; i=i+1) expr]`; `for`, `if`/`else`, `let` and `each` nest freely)
 - Functions & modules: user-defined `function`/`module`, `children()`/`$children`, named + default args, recursion
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`
@@ -223,9 +224,19 @@ using AstNodePtr = std::unique_ptr<AstNode>;
 ```
 
 `ModuleCallNode` covers both built-in calls (echo/assert/children/etc.) and
-user-defined module invocation. Each primitive/module/extrusion node stores
-its arguments as `std::unordered_map<std::string, ExprPtr>` — raw expression
-trees, not resolved doubles — so a call like `cube(size = w * 2)` carries
+user-defined module invocation. The `Parser` creates one for every
+`name(...)` statement, since a user-defined module replaces a builtin of the
+same name wherever it's visible, and its definition may come later or from
+another file. Once a file and everything it includes or uses is parsed,
+`resolveBuiltins()` (`src/lang/Builtins.h`) replaces the calls that do mean a
+builtin with that builtin's own node type, or flags them `isBuiltin` if it
+has none. A used library is resolved on its own, before its definitions are
+added to the file using it, so that file's modules can't change what the
+library's own `cube()` means.
+
+Each primitive/extrusion node stores its arguments as
+`std::unordered_map<std::string, ExprPtr>` — raw expression trees, not
+resolved doubles — so a call like `cube(size = w * 2)` carries
 `w * 2` unevaluated until the `Interpreter` resolves it against the current
 variable environment. For example:
 

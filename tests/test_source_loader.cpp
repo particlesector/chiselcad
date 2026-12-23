@@ -3,6 +3,7 @@
 #include "lang/AST.h"
 #include "lang/Interpreter.h"
 #include <filesystem>
+#include <stdexcept>
 
 using namespace chisel::lang;
 
@@ -132,4 +133,44 @@ TEST_CASE("SourceLoader:missing root file is reported, not thrown", "[source-loa
     auto loaded = loadSource(fixture("does_not_exist/main.scad"));
     REQUIRE(hasError(loaded.diagnostics));
     REQUIRE(loaded.result.roots.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Modules with a builtin's name (issue #144)
+// ---------------------------------------------------------------------------
+TEST_CASE("SourceLoader:redefined builtins across include and use", "[source-loader][issue144]") {
+    // The statement calls a user-defined module, rather than a builtin.
+    auto isUserCall = [](const AstNodePtr& stmt) {
+        const auto* call = std::get_if<ModuleCallNode>(stmt.get());
+        return call && !call->isBuiltin;
+    };
+    auto body = [](const LoadedSource& loaded,
+                   const std::string& module) -> const std::vector<AstNodePtr>& {
+        for (const auto& def : loaded.result.moduleDefs)
+            if (def.name == module)
+                return def.body;
+        FAIL("no module " << module);
+        throw std::logic_error("unreachable");
+    };
+
+    // A used library's definition also applies to the file using it, but not
+    // the other way round.
+    auto used = loadSource(fixture("builtin_override/use.scad"));
+    REQUIRE_FALSE(hasError(used.diagnostics));
+    CHECK(isUserCall(used.result.roots.at(0)));
+    CHECK(isUserCall(body(used, "lib_cube").at(0)));
+    CHECK_FALSE(isUserCall(body(used, "plain").at(0)));
+    CHECK_FALSE(isUserCall(body(used, "plain").at(1)));
+
+    // use isn't transitive.
+    auto nested = loadSource(fixture("builtin_override/use_nested.scad"));
+    REQUIRE_FALSE(hasError(nested.diagnostics));
+    CHECK_FALSE(isUserCall(nested.result.roots.at(0)));
+    CHECK(isUserCall(body(nested, "nested").at(0)));
+
+    // An included file is part of the one including it.
+    auto included = loadSource(fixture("builtin_override/include.scad"));
+    REQUIRE_FALSE(hasError(included.diagnostics));
+    CHECK(isUserCall(body(included, "plain").at(0)));
+    CHECK_FALSE(isUserCall(body(included, "plain").at(1)));
 }

@@ -45,7 +45,7 @@ static BBox bounds(const RawTextOutline& o) {
 }
 
 TEST_CASE("TextLoader:empty string yields no geometry and no error", "[text-loader][tier-e]") {
-    auto out = loadTextOutline(defaultFont(), "", 10.0, "left", "baseline", 1.0, 0.0);
+    auto out = loadTextOutline(defaultFont(), "", 10.0, "left", "baseline", 1.0, 4);
     REQUIRE(out.error.empty());
     REQUIRE(out.points.empty());
     REQUIRE(out.paths.empty());
@@ -53,7 +53,7 @@ TEST_CASE("TextLoader:empty string yields no geometry and no error", "[text-load
 
 TEST_CASE("TextLoader:a single glyph produces at least one closed contour",
           "[text-loader][tier-e]") {
-    auto out = loadTextOutline(defaultFont(), "A", 10.0, "left", "baseline", 1.0, 0.0);
+    auto out = loadTextOutline(defaultFont(), "A", 10.0, "left", "baseline", 1.0, 4);
     REQUIRE(out.error.empty());
     REQUIRE_FALSE(out.paths.empty());
     for (const auto& path : out.paths)
@@ -64,28 +64,28 @@ TEST_CASE("TextLoader:a glyph with a hole (O) produces multiple contours",
           "[text-loader][tier-e]") {
     // "O" has an outer contour and an inner counter — EvenOdd fill (see
     // PrimitiveGen.cpp) turns the nesting into a hole automatically.
-    auto out = loadTextOutline(defaultFont(), "O", 10.0, "left", "baseline", 1.0, 0.0);
+    auto out = loadTextOutline(defaultFont(), "O", 10.0, "left", "baseline", 1.0, 4);
     REQUIRE(out.error.empty());
     REQUIRE(out.paths.size() >= 2);
 }
 
 TEST_CASE("TextLoader:missing font file reports an error, not a crash", "[text-loader][tier-e]") {
-    auto out = loadTextOutline(fixture("text/does_not_exist.ttf"), "hi", 10.0, "left", "baseline",
-                               1.0, 0.0);
+    auto out =
+        loadTextOutline(fixture("text/does_not_exist.ttf"), "hi", 10.0, "left", "baseline", 1.0, 4);
     REQUIRE_FALSE(out.error.empty());
     REQUIRE(out.points.empty());
 }
 
 TEST_CASE("TextLoader:a non-font file reports an error, not a crash", "[text-loader][tier-e]") {
     auto out =
-        loadTextOutline(fixture("text/not_a_font.ttf"), "hi", 10.0, "left", "baseline", 1.0, 0.0);
+        loadTextOutline(fixture("text/not_a_font.ttf"), "hi", 10.0, "left", "baseline", 1.0, 4);
     REQUIRE_FALSE(out.error.empty());
     REQUIRE(out.points.empty());
 }
 
 TEST_CASE("TextLoader:size scales the outline proportionally", "[text-loader][tier-e]") {
-    auto small = loadTextOutline(defaultFont(), "A", 10.0, "left", "baseline", 1.0, 0.0);
-    auto big = loadTextOutline(defaultFont(), "A", 20.0, "left", "baseline", 1.0, 0.0);
+    auto small = loadTextOutline(defaultFont(), "A", 10.0, "left", "baseline", 1.0, 4);
+    auto big = loadTextOutline(defaultFont(), "A", 20.0, "left", "baseline", 1.0, 4);
     REQUIRE(small.error.empty());
     REQUIRE(big.error.empty());
 
@@ -95,9 +95,9 @@ TEST_CASE("TextLoader:size scales the outline proportionally", "[text-loader][ti
 
 TEST_CASE("TextLoader:halign left/center/right shift by exact half/full advance width",
           "[text-loader][tier-e]") {
-    auto left = loadTextOutline(defaultFont(), "AB", 10.0, "left", "baseline", 1.0, 0.0);
-    auto center = loadTextOutline(defaultFont(), "AB", 10.0, "center", "baseline", 1.0, 0.0);
-    auto right = loadTextOutline(defaultFont(), "AB", 10.0, "right", "baseline", 1.0, 0.0);
+    auto left = loadTextOutline(defaultFont(), "AB", 10.0, "left", "baseline", 1.0, 4);
+    auto center = loadTextOutline(defaultFont(), "AB", 10.0, "center", "baseline", 1.0, 4);
+    auto right = loadTextOutline(defaultFont(), "AB", 10.0, "right", "baseline", 1.0, 4);
     REQUIRE(left.error.empty());
     REQUIRE(center.error.empty());
     REQUIRE(right.error.empty());
@@ -117,37 +117,50 @@ TEST_CASE("TextLoader:halign left/center/right shift by exact half/full advance 
     REQUIRE(centerShift == Approx(rightShift / 2.0f).margin(0.01f));
 }
 
-TEST_CASE("TextLoader:valign shifts vertically, ordered top < center < baseline < bottom",
-          "[text-loader][tier-e]") {
-    auto baseline = loadTextOutline(defaultFont(), "A", 10.0, "left", "baseline", 1.0, 0.0);
-    auto top = loadTextOutline(defaultFont(), "A", 10.0, "left", "top", 1.0, 0.0);
-    auto center = loadTextOutline(defaultFont(), "A", 10.0, "left", "center", 1.0, 0.0);
-    auto bottom = loadTextOutline(defaultFont(), "A", 10.0, "left", "bottom", 1.0, 0.0);
-    REQUIRE(baseline.error.empty());
-    REQUIRE(top.error.empty());
-    REQUIRE(center.error.empty());
-    REQUIRE(bottom.error.empty());
+TEST_CASE("TextLoader:size is roughly the height of a capital letter", "[text-loader][issue141]") {
+    // The bounding box in OpenSCAD 2021.01, with the same font.
+    auto out = loadTextOutline(defaultFont(), "H", 10.0, "left", "baseline", 1.0, 4);
+    REQUIRE(out.error.empty());
+    BBox b = bounds(out);
+    CHECK(b.minX == Approx(1.146).margin(0.002));
+    CHECK(b.maxX == Approx(8.734).margin(0.002));
+    CHECK(b.minY == Approx(0.0).margin(0.002));
+    CHECK(b.maxY == Approx(9.873).margin(0.002));
+}
 
-    BBox bBase = bounds(baseline), bTop = bounds(top), bCenter = bounds(center),
-         bBottom = bounds(bottom);
-    float height = bBase.maxY - bBase.minY;
-
-    // Each valign only translates the glyph (shape/height unchanged). The
-    // font's ascent/descent (used for top/center/bottom) don't coincide
-    // with "A"'s own ink extent, so this checks ordering/shape-preservation
-    // rather than exact alignment to y=0.
-    REQUIRE((bTop.maxY - bTop.minY) == Approx(height).margin(0.01f));
-    REQUIRE((bCenter.maxY - bCenter.minY) == Approx(height).margin(0.01f));
-    REQUIRE((bBottom.maxY - bBottom.minY) == Approx(height).margin(0.01f));
-
-    REQUIRE(bTop.maxY < bCenter.maxY);
-    REQUIRE(bCenter.maxY < bBase.maxY);
-    REQUIRE(bBase.maxY < bBottom.maxY);
+TEST_CASE("TextLoader:valign uses the extent of the text", "[text-loader][issue141]") {
+    // "x" has no ascender or descender, "Hxg" has both.
+    for (const char* text : {"x", "Hxg"}) {
+        INFO(text);
+        auto at = [&](const char* valign) {
+            auto out = loadTextOutline(defaultFont(), text, 10.0, "left", valign, 1.0, 4);
+            REQUIRE(out.error.empty());
+            return bounds(out);
+        };
+        const BBox base = at("baseline");
+        const float height = base.maxY - base.minY;
+        CHECK(at("top").maxY == Approx(0.0).margin(0.01));
+        CHECK(at("top").minY == Approx(-height).margin(0.01));
+        CHECK(at("center").maxY == Approx(height / 2).margin(0.01));
+        CHECK(at("center").minY == Approx(-height / 2).margin(0.01));
+        CHECK(at("bottom").minY == Approx(0.0).margin(0.01));
+        CHECK(at("bottom").maxY == Approx(height).margin(0.01));
+    }
+    // The extent always includes the baseline.
+    auto minY = [](const char* text, const char* valign) {
+        return bounds(loadTextOutline(defaultFont(), text, 10.0, "left", valign, 1.0, 4)).minY;
+    };
+    CHECK(minY("'", "bottom") == Approx(minY("'", "baseline")));
+    CHECK(minY("_", "top") == Approx(minY("_", "baseline")));
+    CHECK(minY("_", "bottom") == Approx(0.0).margin(0.01));
+    auto blank = loadTextOutline(defaultFont(), " ", 10.0, "left", "top", 1.0, 4);
+    CHECK(blank.error.empty());
+    CHECK(blank.points.empty());
 }
 
 TEST_CASE("TextLoader:spacing widens the advance between glyphs", "[text-loader][tier-e]") {
-    auto normal = loadTextOutline(defaultFont(), "AB", 10.0, "left", "baseline", 1.0, 0.0);
-    auto wide = loadTextOutline(defaultFont(), "AB", 10.0, "left", "baseline", 2.0, 0.0);
+    auto normal = loadTextOutline(defaultFont(), "AB", 10.0, "left", "baseline", 1.0, 4);
+    auto wide = loadTextOutline(defaultFont(), "AB", 10.0, "left", "baseline", 2.0, 4);
     REQUIRE(normal.error.empty());
     REQUIRE(wide.error.empty());
 
@@ -155,13 +168,12 @@ TEST_CASE("TextLoader:spacing widens the advance between glyphs", "[text-loader]
     REQUIRE((bw.maxX - bw.minX) > (bn.maxX - bn.minX));
 }
 
-TEST_CASE("TextLoader:$fn overrides curve tessellation to a fixed segment count",
-          "[text-loader][tier-e]") {
-    // "O" is all curves; a small fixed $fn should produce visibly fewer
-    // points than the adaptive default for the same glyph.
-    auto adaptive = loadTextOutline(defaultFont(), "O", 40.0, "left", "baseline", 1.0, 0.0);
-    auto coarse = loadTextOutline(defaultFont(), "O", 40.0, "left", "baseline", 1.0, 3.0);
-    REQUIRE(adaptive.error.empty());
-    REQUIRE(coarse.error.empty());
-    REQUIRE(coarse.points.size() < adaptive.points.size());
+TEST_CASE("TextLoader:splits each curve into the given number of segments",
+          "[text-loader][issue140]") {
+    // "O" has 32 curves, and 6 points that aren't the result of splitting one.
+    for (int segments : {2, 3, 13}) {
+        auto out = loadTextOutline(defaultFont(), "O", 10.0, "left", "baseline", 1.0, segments);
+        REQUIRE(out.error.empty());
+        CHECK(out.points.size() == static_cast<std::size_t>(32 * segments + 6));
+    }
 }
