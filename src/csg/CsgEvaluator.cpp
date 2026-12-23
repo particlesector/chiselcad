@@ -1634,6 +1634,7 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     leaf.color = color;
     leaf.polyPoints = std::move(outline.points);
     leaf.polyPaths = std::move(outline.paths);
+    leaf.nonZeroFill = true;
     return makeLeaf(std::move(leaf));
 }
 

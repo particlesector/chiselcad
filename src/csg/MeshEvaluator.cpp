@@ -73,7 +73,7 @@ static std::string leafKey(const CsgLeaf& leaf, const PrimitiveGen& gen) {
     // e.g. two different polygon()s / two different imported files with the
     // same transform would collide in MeshCache and silently swap geometry.
     case CsgLeaf::Kind::Polygon2D: {
-        k += "polygon2d:";
+        k += leaf.nonZeroFill ? "polygon2d-nonzero:" : "polygon2d:";
         std::size_t h = 0;
         for (const auto& pt : leaf.polyPoints) {
             hashCombine(h, std::hash<float>{}(pt.x));

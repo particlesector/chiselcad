@@ -56,6 +56,11 @@ struct CsgLeaf {
     // Polygon2D only — resolved contour points and optional path indices
     std::vector<glm::vec2>           polyPoints;
     std::vector<std::vector<int>>    polyPaths;
+    // How the contours combine: even-odd for polygon(), where any contour
+    // inside another is a hole, but nonzero winding for text(). Fonts draw one
+    // glyph from several overlapping contours (the "H" of Roboto is three
+    // bars), and mark holes by their opposite direction.
+    bool nonZeroFill = false;
 
     // Mesh/Polyhedron only (import()/surface()/polyhedron()) — raw
     // triangle-mesh geometry in local (file) space; PrimitiveGen hands this

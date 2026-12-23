@@ -327,8 +327,10 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
         }
         // EvenOdd matches OpenSCAD's polygon fill rule: nested same-winding
         // contours create holes (inner area has even crossing count → outside).
+        using FillRule = manifold::CrossSection::FillRule;
         return polys.empty() ? manifold::CrossSection{}
-                             : manifold::CrossSection(polys, manifold::CrossSection::FillRule::EvenOdd);
+                             : manifold::CrossSection(polys, leaf.nonZeroFill ? FillRule::NonZero
+                                                                              : FillRule::EvenOdd);
     }
 
     default:
