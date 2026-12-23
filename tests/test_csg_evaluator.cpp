@@ -3650,3 +3650,11 @@ TEST_CASE("CsgEval:a user-defined module replaces a builtin", "[csg][issue144]")
     CHECK(evaluate("module cube(a) sphere(a); cube(1);").roots.size() == 1);
     CHECK(evaluate("module m() { module cube() {} children(); } m() cube(1);").roots.size() == 1);
 }
+
+// Every result below was checked against OpenSCAD 2021.01.
+TEST_CASE("CsgEval:unary plus gives back its operand", "[csg]") {
+    CHECK(echoes(evaluate("echo(+\"a\", +undef, +[1], +true, [+1 : +3]);")) ==
+          Echoes{"\"a\", undef, [1], true, [1 : 1 : 3]"});
+    CHECK(echoes(evaluate("echo(2 ^ +2, +2 ^ 2, +-2 ^ 2, -+3, 1 + + +2, !+1);")) ==
+          Echoes{"4, 4, -4, -3, 3, false"});
+}

@@ -517,6 +517,9 @@ ExprPtr Parser::parseExpr(int minPrec) {
 }
 
 ExprPtr Parser::parseUnary() {
+    // Unary plus gives back its operand, even if that isn't a number.
+    if (match(TokenKind::Plus))
+        return parseUnary();
     if (check(TokenKind::Minus)) {
         const Token& tok = advance();
         auto operand = parseUnary();
