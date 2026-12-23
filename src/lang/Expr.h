@@ -193,34 +193,44 @@ struct RangeLit {
 };
 
 // ---------------------------------------------------------------------------
-// List comprehension — [for (var = source) body].
-//
-// `body` is recursive so `if (cond) body [else body]` and `each expr` can
-// nest inside the for-clause (mirroring OpenSCAD's actual comprehension
-// grammar): a plain expression contributes one element per iteration; an
-// `each` sub-expression flattens its own vector/range into the result
-// instead of nesting it; an `if [else]` picks which nested body (if any)
-// runs for that iteration. Multi-variable/C-style `for(init;cond;next)` and
-// nested `for` clauses inside the body aren't supported — out of scope for
-// this pass.
+// List comprehension — a list element that contributes any number of values,
+// such as `for (i = source) expr`. The clauses nest in any combination, as in
+// `for (i = a) let (b = i * 2) if (b > 2) each [i, b]`.
 // ---------------------------------------------------------------------------
 struct ListCompBody;
 using ListCompBodyPtr = std::unique_ptr<ListCompBody>;
 
 struct ListCompBody {
-    enum class Kind { Expr, Each, If };
-    Kind kind = Kind::Expr;
+    enum class Kind {
+        Expr, // expr — one element
+        Each, // each body — the elements of every value that body contributes
+        If,   // if (condition) thenBody [else elseBody]
+        Let,  // let (bindings) body
+        For,  // for (bindings) body — nested loops, the first binding outermost
+        CFor  // for (bindings; condition; updates) body
+    };
+    using Bindings = std::vector<std::pair<std::string, ExprPtr>>;
 
-    ExprPtr expr; // Kind::Expr: the element; Kind::Each: the list/range to flatten in
+    Kind      kind = Kind::Expr;
+    SourceLoc loc;
 
-    ExprPtr         condition; // Kind::If
-    ListCompBodyPtr thenBody;  // Kind::If
-    ListCompBodyPtr elseBody;  // Kind::If — nullptr when there's no else clause
+    ExprPtr         expr;
+    ExprPtr         condition;
+    ListCompBodyPtr thenBody;
+    ListCompBodyPtr elseBody; // nullptr when there's no else clause
+    Bindings        bindings;
+    Bindings        updates;
+    ListCompBodyPtr body;
+
+    // False for what a VectorElem can express: `expr` and `each expr`.
+    bool isClause() const {
+        return kind == Kind::Each ? body->kind != Kind::Expr : kind != Kind::Expr;
+    }
 };
 
+// Evaluates to the list of everything that body contributes. A comprehension
+// among other elements, as in `[0, for (i = a) i]`, is an `each` of one.
 struct ListCompExpr {
-    std::string     var;
-    ExprPtr         source; // range or list to iterate
     ListCompBodyPtr body;
     SourceLoc       loc;
 };

@@ -141,6 +141,12 @@ void CsgEvaluator::checkEvalAbort() {
         return;
     }
 
+    if (abort.kind == Interpreter::EvalAbort::Kind::LoopLimit) {
+        d.message = abort.message;
+        if (m_scene) m_scene->evalDiags.push_back(std::move(d));
+        return;
+    }
+
     d.message = "Recursion detected calling function '" + abort.functionName + "'";
     appendFileLine(d.message, d.loc);
 

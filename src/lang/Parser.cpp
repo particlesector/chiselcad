@@ -65,6 +65,18 @@ static bool isModifierToken(TokenKind k) {
            k == TokenKind::Star || k == TokenKind::Bang;
 }
 
+// A comprehension clause among other elements is an `each` of the list that it
+// evaluates to.
+static VectorElem toVectorElem(ListCompBodyPtr body) {
+    if (body->isClause()) {
+        const SourceLoc loc = body->loc;
+        return {makeExpr(ListCompExpr{std::move(body), loc}), true};
+    }
+    if (body->kind == ListCompBody::Kind::Each)
+        return {std::move(body->body->expr), true};
+    return {std::move(body->expr), false};
+}
+
 // ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
@@ -973,13 +985,14 @@ ExprPtr Parser::parsePrimary() {
             return makeExpr(std::move(vlit));
         }
 
-        if (check(TokenKind::For))
-            return parseListComp(loc);
-
-        // A leading `each` can only start a list element, not a range
-        // (`[each x : y]` isn't meaningful), so only try the range form
-        // when the first element wasn't `each`.
-        VectorElem firstElem = parseVectorElem();
+        // A comprehension clause can only be a list element, not the start of
+        // a range.
+        ListCompBodyPtr first = parseListCompBody(/*inClause=*/false);
+        if (first->isClause() && check(TokenKind::RBracket)) {
+            advance();
+            return makeExpr(ListCompExpr{std::move(first), loc});
+        }
+        VectorElem firstElem = toVectorElem(std::move(first));
 
         if (!firstElem.isEach && check(TokenKind::Colon)) {
             // Range literal — same grammar as a `for` header's range form,
@@ -1006,7 +1019,7 @@ ExprPtr Parser::parsePrimary() {
         vlit.elements.push_back(std::move(firstElem));
         while (match(TokenKind::Comma)) {
             if (check(TokenKind::RBracket)) break;
-            vlit.elements.push_back(parseVectorElem());
+            vlit.elements.push_back(toVectorElem(parseListCompBody(/*inClause=*/false)));
         }
         expect(TokenKind::RBracket, "expected ']'");
         return makeExpr(std::move(vlit));
@@ -1200,18 +1213,7 @@ ExprPtr Parser::parseLetExpr() {
     expr.loc = kw.loc;
 
     expect(TokenKind::LParen, "expected '(' after 'let'");
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        // Binding name: ident or $special (e.g. let($fn=64) ...) — see the
-        // matching ModuleCallNode comment for why $special must be accepted
-        // here too.
-        std::string name = (check(TokenKind::Ident) || check(TokenKind::SpecialVar))
-            ? advance().text
-            : expect(TokenKind::Ident, "expected variable name").text;
-        expect(TokenKind::Equals, "expected '='");
-        auto val = parseExpr();
-        expr.bindings.push_back({std::move(name), std::move(val)});
-        if (!match(TokenKind::Comma)) break;
-    }
+    expr.bindings = parseBindings("expected variable name");
     expect(TokenKind::RParen, "expected ')'");
 
     expr.body = parseExpr();
@@ -1259,72 +1261,104 @@ ExprPtr Parser::parsePrefixCallExpr() {
 }
 
 // ---------------------------------------------------------------------------
-// parseVectorElem — one element of a vector/list literal: `expr` or
-// `each expr` (the latter flattens expr's own elements into the list).
+// parseListCompBody — one element of a list, or the body of a clause:
+//   expr | each body | if (cond) body [else body] | let (x = expr, ...) body
+//   | for (x = source, ...) body | for (x = expr, ...; cond; x = expr, ...) body
+// A clause that another one applies to may be in parentheses.
 // ---------------------------------------------------------------------------
-VectorElem Parser::parseVectorElem() {
-    if (check(TokenKind::Each)) {
-        advance(); // consume 'each'
-        return VectorElem{parseExpr(), true};
+ListCompBodyPtr Parser::parseListCompBody(bool inClause) {
+    if (inClause && check(TokenKind::LParen) && startsListCompClause(1)) {
+        advance();
+        auto inner = parseListCompBody(/*inClause=*/false);
+        expect(TokenKind::RParen, "expected ')'");
+        return inner;
     }
-    return VectorElem{parseExpr(), false};
-}
 
-// ---------------------------------------------------------------------------
-// List comprehension — [for (var = source) body]. The leading '[' and the
-// 'for' keyword have already been confirmed present (not yet consumed for
-// 'for') by the caller; this owns everything through the closing ']'.
-// ---------------------------------------------------------------------------
-ExprPtr Parser::parseListComp(SourceLoc loc) {
-    advance(); // consume 'for'
-    expect(TokenKind::LParen, "expected '(' after 'for'");
-    std::string var = expect(TokenKind::Ident, "expected loop variable").text;
-    expect(TokenKind::Equals, "expected '=' after loop variable");
-    auto source = parseExpr();
-    expect(TokenKind::RParen, "expected ')' after for-clause");
-
-    ListCompExpr comp;
-    comp.var    = std::move(var);
-    comp.source = std::move(source);
-    comp.loc    = loc;
-    comp.body   = parseListCompBody();
-
-    expect(TokenKind::RBracket, "expected ']' after list comprehension");
-    return makeExpr(std::move(comp));
-}
-
-// ---------------------------------------------------------------------------
-// parseListCompBody — one body clause of a list comprehension:
-//   expr | each expr | if (cond) body [else body]
-// Recursive so if/else/each can nest (e.g. `if (cond) each a else b`).
-// ---------------------------------------------------------------------------
-ListCompBodyPtr Parser::parseListCompBody() {
+    using Kind = ListCompBody::Kind;
     auto body = std::make_unique<ListCompBody>();
+    body->loc = peek().loc;
 
-    if (check(TokenKind::If)) {
-        advance(); // consume 'if'
+    if (match(TokenKind::If)) {
+        body->kind = Kind::If;
         expect(TokenKind::LParen, "expected '(' after 'if'");
-        body->kind      = ListCompBody::Kind::If;
         body->condition = parseExpr();
         expect(TokenKind::RParen, "expected ')' after if-condition");
-        body->thenBody = parseListCompBody();
-        if (check(TokenKind::Else)) {
-            advance(); // consume 'else'
-            body->elseBody = parseListCompBody();
+        body->thenBody = parseListCompBody(/*inClause=*/true);
+        if (match(TokenKind::Else))
+            body->elseBody = parseListCompBody(/*inClause=*/true);
+        return body;
+    }
+
+    if (match(TokenKind::Each)) {
+        body->kind = Kind::Each;
+        body->body = parseListCompBody(/*inClause=*/true);
+        return body;
+    }
+
+    if (match(TokenKind::Let)) {
+        expect(TokenKind::LParen, "expected '(' after 'let'");
+        auto bindings = parseBindings("expected variable name");
+        expect(TokenKind::RParen, "expected ')'");
+        auto inner = parseListCompBody(/*inClause=*/true);
+        if (inner->kind == Kind::Expr) {
+            // An ordinary let expression, which can also start a range.
+            const SourceLoc loc = body->loc;
+            body->expr = makeExpr(LetExpr{std::move(bindings), std::move(inner->expr), loc});
+            return body;
         }
+        body->kind = Kind::Let;
+        body->bindings = std::move(bindings);
+        body->body = std::move(inner);
         return body;
     }
 
-    if (check(TokenKind::Each)) {
-        advance(); // consume 'each'
-        body->kind = ListCompBody::Kind::Each;
-        body->expr = parseExpr();
+    if (match(TokenKind::For)) {
+        body->kind = Kind::For;
+        expect(TokenKind::LParen, "expected '(' after 'for'");
+        body->bindings = parseBindings("expected loop variable");
+        if (match(TokenKind::Semicolon)) {
+            body->kind = Kind::CFor;
+            body->condition = parseExpr();
+            expect(TokenKind::Semicolon, "expected ';' after loop condition");
+            body->updates = parseBindings("expected loop variable");
+        }
+        expect(TokenKind::RParen, "expected ')' after for-clause");
+        body->body = parseListCompBody(/*inClause=*/true);
         return body;
     }
 
-    body->kind = ListCompBody::Kind::Expr;
     body->expr = parseExpr();
     return body;
+}
+
+bool Parser::startsListCompClause(int offset) const {
+    while (peek(offset).kind == TokenKind::Let && peek(offset + 1).kind == TokenKind::LParen) {
+        // It depends on what the let applies to.
+        int depth = 0;
+        ++offset;
+        do {
+            const TokenKind k = peek(offset++).kind;
+            if (k == TokenKind::Eof)
+                return false;
+            depth += (k == TokenKind::LParen) - (k == TokenKind::RParen);
+        } while (depth > 0);
+    }
+    const TokenKind k = peek(offset).kind;
+    return k == TokenKind::For || k == TokenKind::If || k == TokenKind::Each;
+}
+
+ListCompBody::Bindings Parser::parseBindings(const char* what) {
+    ListCompBody::Bindings bindings;
+    while (!check(TokenKind::RParen) && !check(TokenKind::Semicolon) && !atEnd()) {
+        // The name can be a $-variable too, e.g. let($fn = 64) ...
+        std::string name = check(TokenKind::SpecialVar) ? advance().text
+                                                        : expect(TokenKind::Ident, what).text;
+        expect(TokenKind::Equals, "expected '='");
+        bindings.emplace_back(std::move(name), parseExpr());
+        if (!match(TokenKind::Comma))
+            break;
+    }
+    return bindings;
 }
 
 // ---------------------------------------------------------------------------

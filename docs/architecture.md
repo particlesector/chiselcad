@@ -198,7 +198,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Booleans/CSG: `union()`, `group()`, `difference()`, `intersection()`, `hull()`, `minkowski()`
 - Transforms: `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `render()`, `resize()`
 - CSG modifier characters: `#` (highlight), `%` (background), `*` (disable), `!` (root) — see §6
-- Control flow: `for` (with ranges), `if`/`else`, statement- and expression-level `let`, ternary `?:`, list comprehensions (`[for (i=range) expr]`, with `if`/`each`)
+- Control flow: `for` (with ranges), `if`/`else`, statement- and expression-level `let`, ternary `?:`, list comprehensions (`[for (i=range) expr]`, also with several variables or C-style `[for (i=0; i<n; i=i+1) expr]`; `for`, `if`/`else`, `let` and `each` nest freely)
 - Functions & modules: user-defined `function`/`module`, `children()`/`$children`, named + default args, recursion
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`

@@ -864,11 +864,8 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             return Value::fromRange(lo, step.asNumber(), hi);
         }
 
-        // ---- List comprehension: [for (var = source) body] ----
+        // ---- List comprehension ----
         else if constexpr (std::is_same_v<T, ListCompExpr>) {
-            Value sourceVal = evaluate(*node.source);
-            auto  values    = iterationValues(sourceVal);
-
             // Only the outermost comprehension in a (possibly nested) chain
             // resets the shared element budget — a nested one reuses
             // whatever the outer one has left, so the total across all
@@ -878,19 +875,8 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             if (isOutermost) m_listCompBudget = kMaxListCompElements;
             ++m_listCompDepth;
 
-            const ScopePtr outer = m_scope;
-            const auto scope = enterScope();
             std::vector<Value> out;
-            for (const Value& v : values) {
-                if (m_listCompBudget <= 0) break;
-                // Function literals made in one iteration keep that
-                // iteration's variable. (In OpenSCAD 2021.01 they all end up
-                // with the last one, which is of no use to anyone.)
-                if (m_scope->captured)
-                    replaceScope(outer);
-                setVar(node.var, v);
-                collectListCompBody(*node.body, out);
-            }
+            collectListCompBody(*node.body, out);
 
             --m_listCompDepth;
             return Value::fromVec(std::move(out));
@@ -1061,7 +1047,17 @@ void Interpreter::flattenAppend(std::vector<Value>& out, const Value& v) const {
 // collectListCompBody — one list-comprehension body clause; see
 // ListCompBody in Expr.h for the grammar this mirrors.
 // ---------------------------------------------------------------------------
-void Interpreter::collectListCompBody(const ListCompBody& body, std::vector<Value>& out) {
+void Interpreter::collectListCompBody(const ListCompBody& clause, std::vector<Value>& out) {
+    // `if` clauses are followed without recursion, to save stack.
+    const ListCompBody* selected = &clause;
+    while (selected->kind == ListCompBody::Kind::If) {
+        selected = bool(evaluate(*selected->condition)) ? selected->thenBody.get()
+                                                        : selected->elseBody.get();
+        if (!selected)
+            return;
+    }
+    const ListCompBody& body = *selected;
+
     // Checked before evaluating body.expr at all (not just before pushing
     // the result) since a nested comprehension's expense is in evaluating
     // it, not in appending its already-computed result.
@@ -1073,20 +1069,92 @@ void Interpreter::collectListCompBody(const ListCompBody& body, std::vector<Valu
         --m_listCompBudget;
         break;
     case ListCompBody::Kind::Each: {
-        Value v = evaluate(*body.expr);
-        for (auto& e : iterationValues(v)) {
-            if (m_listCompBudget <= 0) break;
-            out.push_back(std::move(e));
-            --m_listCompBudget;
-        }
+        std::vector<Value> values;
+        if (body.body->kind == ListCompBody::Kind::Expr)
+            values.push_back(evaluate(*body.body->expr));
+        else
+            collectListCompBody(*body.body, values);
+        for (const auto& v : values)
+            for (auto& e : iterationValues(v)) {
+                if (m_listCompBudget <= 0)
+                    return;
+                out.push_back(std::move(e));
+                --m_listCompBudget;
+            }
         break;
     }
     case ListCompBody::Kind::If:
-        if (bool(evaluate(*body.condition)))
-            collectListCompBody(*body.thenBody, out);
-        else if (body.elseBody)
-            collectListCompBody(*body.elseBody, out);
+        break; // handled above
+    case ListCompBody::Kind::Let: {
+        const auto scope = enterScope();
+        for (const auto& [name, value] : body.bindings)
+            assignVar(name, *value);
+        collectListCompBody(*body.body, out);
         break;
+    }
+    case ListCompBody::Kind::For:
+        collectListCompFor(body, 0, out);
+        break;
+    case ListCompBody::Kind::CFor:
+        collectListCompCFor(body, out);
+        break;
+    }
+}
+
+// The loops from body.bindings[idx] on. Each source sees the variables of the
+// loops around it. With no variables at all, `for ()` runs once, unlike the
+// statement (both like OpenSCAD).
+void Interpreter::collectListCompFor(const ListCompBody& body, std::size_t idx,
+                                     std::vector<Value>& out) {
+    if (idx == body.bindings.size()) {
+        collectListCompBody(*body.body, out);
+        return;
+    }
+    const auto& [name, source] = body.bindings[idx];
+    const std::vector<Value> values = iterationValues(evaluate(*source));
+    const ScopePtr outer = m_scope;
+    const auto scope = enterScope();
+    for (const Value& v : values) {
+        if (m_abort || m_listCompBudget <= 0)
+            break;
+        // Function literals made in one iteration keep that iteration's
+        // variable. (In OpenSCAD 2021.01 they all end up with the last one,
+        // which is of no use to anyone.)
+        if (m_scope->captured)
+            replaceScope(outer);
+        setVar(name, v);
+        collectListCompFor(body, idx + 1, out);
+    }
+}
+
+// for (bindings; condition; updates) body — the bindings and the updates each
+// run in order, so that later ones see the new values of earlier ones.
+void Interpreter::collectListCompCFor(const ListCompBody& body, std::vector<Value>& out) {
+    const ScopePtr outer = m_scope;
+    const auto scope = enterScope();
+    for (const auto& [name, value] : body.bindings)
+        assignVar(name, *value);
+
+    for (int count = 0; bool(evaluate(*body.condition)) && !m_abort; ++count) {
+        if (count == kMaxCForIterations) {
+            EvalAbort abort;
+            abort.kind = EvalAbort::Kind::LoopLimit;
+            abort.loc = body.loc;
+            abort.message = "For loop counter exceeded limit";
+            m_abort = std::move(abort);
+            return;
+        }
+        if (m_listCompBudget <= 0)
+            break;
+        collectListCompBody(*body.body, out);
+        if (m_scope->captured) {
+            // As above, leave the function literals this iteration's values.
+            auto vars = m_scope->vars;
+            replaceScope(outer);
+            m_scope->vars = std::move(vars);
+        }
+        for (const auto& [name, value] : body.updates)
+            assignVar(name, *value);
     }
 }
 

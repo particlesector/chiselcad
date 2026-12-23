@@ -732,32 +732,34 @@ TEST_CASE("Parser:basic list comprehension", "[parser]") {
     auto r = parse("x = [for (i = [0:3]) i * 2];");
     REQUIRE(r.assignments.size() == 1);
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.var == "i");
-    REQUIRE(std::holds_alternative<RangeLit>(*comp.source));
-    REQUIRE(comp.body->kind == ListCompBody::Kind::Expr);
+    REQUIRE(comp.body->kind == ListCompBody::Kind::For);
+    REQUIRE(comp.body->bindings.size() == 1);
+    REQUIRE(comp.body->bindings[0].first == "i");
+    REQUIRE(std::holds_alternative<RangeLit>(*comp.body->bindings[0].second));
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::Expr);
 }
 
 TEST_CASE("Parser:list comprehension with if filter", "[parser]") {
     auto r = parse("x = [for (i = [0:5]) if (i % 2 == 0) i];");
     REQUIRE(r.assignments.size() == 1);
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.body->kind == ListCompBody::Kind::If);
-    REQUIRE(comp.body->thenBody->kind == ListCompBody::Kind::Expr);
-    REQUIRE(comp.body->elseBody == nullptr);
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::If);
+    REQUIRE(comp.body->body->thenBody->kind == ListCompBody::Kind::Expr);
+    REQUIRE(comp.body->body->elseBody == nullptr);
 }
 
 TEST_CASE("Parser:list comprehension with if/else", "[parser]") {
     auto r = parse("x = [for (i = [0:5]) if (i % 2 == 0) i else -i];");
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.body->kind == ListCompBody::Kind::If);
-    REQUIRE(comp.body->elseBody != nullptr);
-    REQUIRE(comp.body->elseBody->kind == ListCompBody::Kind::Expr);
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::If);
+    REQUIRE(comp.body->body->elseBody != nullptr);
+    REQUIRE(comp.body->body->elseBody->kind == ListCompBody::Kind::Expr);
 }
 
 TEST_CASE("Parser:list comprehension with each in the body", "[parser]") {
     auto r = parse("x = [for (i = [0:2]) each [i, i]];");
     const auto& comp = std::get<ListCompExpr>(*r.assignments[0].value);
-    REQUIRE(comp.body->kind == ListCompBody::Kind::Each);
+    REQUIRE(comp.body->body->kind == ListCompBody::Kind::Each);
 }
 
 TEST_CASE("Parser:each as a plain list element", "[parser]") {
@@ -1520,4 +1522,16 @@ TEST_CASE("Parser:a transform warns about arguments it ignores", "[parser][issue
     CHECK(warnings("offset(radius = 1) square(1);") ==
           Warnings{"variable radius not specified as parameter of offset()"});
     CHECK(warnings("offset(1, delta = 1, chamfer = true, $fn = 6) square(1);").empty());
+}
+
+TEST_CASE("Parser:a list comprehension clause is only valid in a list", "[parser][issue108]") {
+    // Syntax errors in OpenSCAD 2021.01 as well.
+    for (const char* src : {"x = [(for (i=[1,2]) i)];", "x = for (i=[1,2]) i;",
+                            "x = [for (i=0; i<2) i];", "x = [for (i=[1,2]) i : 5];"}) {
+        INFO(src);
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
 }

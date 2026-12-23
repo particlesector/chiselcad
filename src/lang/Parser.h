@@ -83,9 +83,15 @@ private:
     template <typename Node>
     ExprPtr parsePrefixCallExpr();          // assert(args) [body] / echo(args) [body]
     ExprPtr parseFunctionLit();             // function(params) expr — a function-literal value
-    VectorElem parseVectorElem();           // one list element: expr, or `each expr`
-    ExprPtr parseListComp(SourceLoc loc);   // [for (var = source) body]
-    ListCompBodyPtr parseListCompBody();    // body clause: expr / each expr / if (..) body [else body]
+    // One element of a list, or (if inClause) what a comprehension clause
+    // applies to: a plain expression, or another clause.
+    ListCompBodyPtr parseListCompBody(bool inClause);
+    // Whether the tokens from this offset on start a comprehension clause
+    // rather than an expression. Only needed after a '('.
+    bool startsListCompClause(int offset) const;
+    // name = expr, ... — for let() and for list comprehensions. `what` names
+    // the variable in error messages.
+    ListCompBody::Bindings parseBindings(const char* what);
 
     // ---- argument helpers ------------------------------------------------
     // positionalNames: the declared parameters that positional arguments

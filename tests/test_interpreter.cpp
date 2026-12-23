@@ -1820,3 +1820,71 @@ TEST_CASE("Interpreter:leaving a scope restores the $-variables", "[interpreter]
     }
     CHECK(interp.getVar("$a").asNumber() == 1.0);
 }
+
+// ---------------------------------------------------------------------------
+// List comprehension clauses (issue #108).
+// Every expected value below was checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+static std::string listOf(std::string_view expr) {
+    INFO(expr);
+    auto ctx = loadEnvWithFuncs("function f(n) = n * 10; x = " + std::string(expr) + ";");
+    REQUIRE_FALSE(ctx.interp.evalAbort());
+    return formatEchoValue(ctx.interp.getVar("x"));
+}
+
+TEST_CASE("Interp:list comprehension with several variables", "[interpreter][issue108]") {
+    CHECK(listOf("[for (i=[0:2], j=[0:2]) i*3+j]") == "[0, 1, 2, 3, 4, 5, 6, 7, 8]");
+    CHECK(listOf("[for (i=[0:2], j=[0:i]) [i,j]]") ==
+          "[[0, 0], [1, 0], [1, 1], [2, 0], [2, 1], [2, 2]]");
+    CHECK(listOf("[for (i=[0:1], i=[5:6]) i]") == "[5, 6, 5, 6]");
+    CHECK(listOf("[for (a=[1,2], b=a*10) [a,b]]") == "[[1, 10], [2, 20]]");
+    CHECK(listOf("[for (i=[1,2], j=[]) i]") == "[]");
+    CHECK(listOf("[for () 1]") == "[1]"); // unlike the statement
+}
+
+TEST_CASE("Interp:C-style for in a list comprehension", "[interpreter][issue108]") {
+    CHECK(listOf("[for (i=0, x=1; i<5; i=i+1, x=x*2) x]") == "[1, 2, 4, 8, 16]");
+    // Updates run in order: x sees the new i in the second one.
+    CHECK(listOf("[for (i=0, x=0; i<4; x=x+i, i=i+1) [i,x]]") ==
+          "[[0, 0], [1, 0], [2, 1], [3, 3]]");
+    CHECK(listOf("[for (i=0, x=0; i<4; i=i+1, x=x+i) [i,x]]") ==
+          "[[0, 0], [1, 1], [2, 3], [3, 6]]");
+    CHECK(listOf("[for (;false;) 1]") == "[]");
+    CHECK(listOf("let (x=5) [for (i=0, x=x+1; i<2; i=i+1) x]") == "[6, 6]");
+    // The body can't change the loop variable.
+    CHECK(listOf("[for (i=0; i<3; i=i+1) let (i=i*10) i]") == "[0, 10, 20]");
+    CHECK(listOf("[for (i=0; i<3; i=i+1) if (i!=1) i else each [7,8]]") == "[0, 7, 8, 2]");
+    CHECK(listOf("[for (i=0; i<3; i=i+1) for (j=0; j<i; j=j+1) [i,j]]") ==
+          "[[1, 0], [2, 0], [2, 1]]");
+    // Function literals keep their iteration's variables, unlike in OpenSCAD.
+    CHECK(listOf("[for (g=[for (i=0, k=5; i<3; i=i+1) function() i+k]) g()]") == "[5, 6, 7]");
+}
+
+TEST_CASE("Interp:list comprehension clauses nest", "[interpreter][issue108]") {
+    CHECK(listOf("[for (i=[1,2]) for (j=[10,20]) i+j]") == "[11, 21, 12, 22]");
+    CHECK(listOf("[for (i=[1,2]) (for (j=[1,2]) j)]") == "[1, 2, 1, 2]");
+    CHECK(listOf("[for (i=[1,2]) let(b=i) if (b>1) b]") == "[2]");
+    CHECK(listOf("[for (a=[1,2]) each let(b=a) [b,b]]") == "[1, 1, 2, 2]");
+    CHECK(listOf("[each for (i=[1,2]) [i,i]]") == "[1, 1, 2, 2]");
+    CHECK(listOf("[for (i=[1]) each each [[1,2],[3]]]") == "[1, 2, 3]");
+    CHECK(listOf("[for (i=[0:2]) (if (i>0) f(i))]") == "[10, 20]");
+    CHECK(listOf("[for (i=[1,2]) (i)+1]") == "[2, 3]");
+}
+
+TEST_CASE("Interp:list comprehensions among other elements", "[interpreter][issue108]") {
+    CHECK(listOf("[1, for (i=[1,2]) i, 9, for (i=[3,4]) i]") == "[1, 1, 2, 9, 3, 4]");
+    CHECK(listOf("[if (true) 5, if (false) 6, if (false) 1 else 2]") == "[5, 2]");
+    CHECK(listOf("[let(a=3) a, let(a=4) for (i=[0:1]) a+i]") == "[3, 4, 5]");
+    CHECK(listOf("[[for (i=[1:2]) i], for (i=[1:2]) [i]]") == "[[1, 2], [1], [2]]");
+    CHECK(listOf("[each if (true) [1,2]]") == "[1, 2]");
+    CHECK(listOf("[for (i=[let(a=1) a : 3]) i]") == "[1, 2, 3]"); // still a range
+}
+
+TEST_CASE("Interp:a C-style for that never ends is an error", "[interpreter][issue108]") {
+    for (const char* src : {"x = [for (i=0; true; i=i+1) if (false) i];", "x = [for (;true;) 1];"}) {
+        INFO(src);
+        auto ctx = loadEnvWithFuncs(src);
+        REQUIRE(ctx.interp.evalAbort());
+        CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::LoopLimit);
+    }
+}
