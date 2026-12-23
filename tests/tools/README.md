@@ -18,7 +18,7 @@ free (the same set CMakeLists.txt calls out as "Sources under test" for
 
 ```bash
 g++ -std=c++20 -O1 -Isrc -Ithird_party -DCHISELCAD_RESOURCE_DIR='"resources/"' \
-    src/lang/Lexer.cpp src/lang/Parser.cpp src/lang/Interpreter.cpp \
+    src/lang/Lexer.cpp src/lang/Parser.cpp src/lang/Interpreter.cpp src/lang/Scope.cpp \
     src/lang/SourceLoader.cpp src/csg/CsgEvaluator.cpp \
     src/import/StlLoader.cpp src/import/OffLoader.cpp src/import/DxfLoader.cpp \
     src/import/SvgLoader.cpp src/import/MiniXml.cpp src/import/ZipReader.cpp \
@@ -158,7 +158,7 @@ MF_LIB=/tmp/manifold-src/build/src
 # same code MeshBuilder::buildOne() runs — not a reimplementation:
 g++ -std=c++20 -O1 -Isrc -Ithird_party -I"$MF_INC" -I"$MF_BUILD_INC" \
     -DCHISELCAD_RESOURCE_DIR='"resources/"' \
-    src/lang/Lexer.cpp src/lang/Parser.cpp src/lang/Interpreter.cpp \
+    src/lang/Lexer.cpp src/lang/Parser.cpp src/lang/Interpreter.cpp src/lang/Scope.cpp \
     src/lang/SourceLoader.cpp src/csg/CsgEvaluator.cpp src/csg/MeshEvaluator.cpp \
     src/csg/PrimitiveGen.cpp src/csg/MeshCache.cpp \
     src/import/StlLoader.cpp src/import/OffLoader.cpp src/import/DxfLoader.cpp \

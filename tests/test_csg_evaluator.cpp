@@ -3332,3 +3332,135 @@ TEST_CASE("CsgEval:text() uses the $fn in effect", "[csg][issue131]") {
     CHECK(points("$fn = 6; text(\"O\", $fn = 0);") == points("text(\"O\");"));
     CHECK(points("text(\"O\", $fn = 1/0);") == points("text(\"O\", $fn = 3);"));
 }
+
+// ---------------------------------------------------------------------------
+// Lexical scopes (issues #134, #136).
+// Every expected value below was checked against OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:local definitions see the module they're in", "[csg][issue134]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("module m() { s = 5; function f(x) = x + s; echo(f(1)); } m();") == Echoes{"6"});
+    CHECK(run("module m(s) { module n() echo(s); n(); } m(5);") == Echoes{"5"});
+    CHECK(run("module m(s) { module n() { module p() echo(s, t); t = 3; p(); } n(); } m(5);") ==
+          Echoes{"5, 3"});
+    CHECK(run("module m(s) { function f(x) = x <= 0 ? s : g(x - 1); function g(x) = f(x);"
+              "echo(f(5)); } m(8);") == Echoes{"8"});
+    CHECK(run("g = 1; module m() { g = 2; h(); module h() echo(g); } m();") == Echoes{"2"});
+    CHECK(run("module m(a) { module n(b = a) echo(b); n(); } m(1);") == Echoes{"1"});
+
+    // Each call of a recursive module has its own.
+    CHECK(run("module m(k) { module n() echo(k); if (k > 0) m(k - 1); n(); } m(2);") ==
+          Echoes{"0", "1", "2"});
+    CHECK(run("module m(p) { module n() echo(p); children(); n(); } m(1) m(2);") ==
+          Echoes{"2", "1"});
+}
+
+TEST_CASE("CsgEval:local definitions don't see where they're called", "[csg][issue134]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("module m() { x = 1; module n() echo(x); union() { x = 2; n(); } } m();") ==
+          Echoes{"1"});
+    CHECK(run("module m() { x = 1; function f() = x; union() { x = 2; echo(f()); } } m();") ==
+          Echoes{"1"});
+    CHECK(run("module n(v) echo(v); module m() { v = 4; n(); } m();") == Echoes{"undef"});
+    // Their own variables stay their own.
+    CHECK(run("module m(a) { module n() { a = 9; echo(a); } n(); echo(a); } m(1);") ==
+          Echoes{"9", "1"});
+}
+
+TEST_CASE("CsgEval:a local definition is only visible inside its module", "[csg][issue134]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    const std::string global = "module n() echo(\"global\"); function f() = \"global\";";
+    const std::string local = "module n() echo(\"local\"); function f() = \"local\";";
+    CHECK(run(global + "module m() {" + local + "n(); echo(f()); } m(); n();") ==
+          Echoes{"\"local\"", "\"local\"", "\"global\""});
+    CHECK(run(global + "module o() { n(); echo(f()); } module m() {" + local + "o(); } m();") ==
+          Echoes{"\"global\"", "\"global\""});
+    CHECK(run(global + "module m() {" + local + "children(); } m() { n(); echo(f()); }") ==
+          Echoes{"\"global\"", "\"global\""});
+    CHECK(run(global + "function g() = f(); module m() {" + local + "echo(g()); } m();") ==
+          Echoes{"\"global\""});
+}
+
+TEST_CASE("CsgEval:a function literal sees its scope's final variables", "[csg][issue136]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("f = function(v) v + k; k = 2; echo(f(1));") == Echoes{"3"});
+    CHECK(run("f = function(v) v + k; k = 2; k = 3; echo(f(1));") == Echoes{"4"});
+    CHECK(run("module m() { f = function(v) v + k; k = 2; echo(f(1)); } m();") == Echoes{"3"});
+    CHECK(run("even = function(n) n == 0 ? true : odd(n - 1);"
+              "odd = function(n) n == 0 ? false : even(n - 1); echo(even(10));") == Echoes{"true"});
+    CHECK(run("g = let(a = b) function(v) [v, a, b]; b = 5; echo(g(1));") ==
+          Echoes{"[1, undef, 5]"});
+    // Its own scope's, not the caller's.
+    CHECK(run("f = function(v) v + k; union() { k = 2; echo(f(1)); }") == Echoes{"undef"});
+    CHECK(run("module m(s) { f = function(x) x + s + t; t = 100; n(f); }"
+              "module n(f) { s = 0; echo(f(1)); } m(8);") == Echoes{"109"});
+    // Calls of the module or function it's in don't share variables.
+    CHECK(run("function add(n) = function(v) v + n; a = add(1); b = add(10);"
+              "echo(a(1), b(1), a(1));") == Echoes{"2, 11, 2"});
+    CHECK(run("module m(k) { f = function(v) v + k + j; j = k * 10; echo(f(1));"
+              "if (k > 0) m(k - 1); echo(f(1)); } m(1);") == Echoes{"12", "1", "1", "12"});
+}
+
+TEST_CASE("CsgEval:$-variables in functions are the caller's", "[csg][issue136]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("f = function() $k; module m() { $k = 4; echo(f()); } $k = 1; m(); echo(f());") ==
+          Echoes{"4", "1"});
+    CHECK(run("$k = 1; f = let($k = 2) function() $k; echo(f(), f($k = 3), let($k = 4) f());") ==
+          Echoes{"1, 3, 4"});
+    CHECK(run("function g() = $k; f = function() g(); echo(f($k = 4), $k);") == Echoes{"4, undef"});
+}
+
+TEST_CASE("CsgEval:function literals in a list comprehension keep their variable",
+          "[csg][issue136]") {
+    // Unlike OpenSCAD 2021.01, where they'd all see the last value.
+    CHECK(echoes(evaluate("h = [for (i = [1:3]) function(v) [i, v, z]]; z = 9;"
+                          "echo(h[0](1), h[2](1));")) == Echoes{"[1, 1, 9], [3, 1, 9]"});
+    CHECK(echoes(evaluate("h = [for (i = [0:2]) let(f = function() i) f];"
+                          "echo(h[0](), h[2]());")) == Echoes{"0, 2"});
+}
+
+TEST_CASE("CsgEval:children see a $-variable the module set to the value it had",
+          "[csg][issue133]") {
+    auto run = [](std::string_view src) {
+        return echoes(evaluate(src));
+    };
+    CHECK(run("$k = 0; module m() { $k = 0; children(); } m() { $k = 2; echo($k); }") ==
+          Echoes{"0"});
+    CHECK(run("$k = 0; module m() children(); m($k = 0) { $k = 2; echo($k); } echo($k);") ==
+          Echoes{"0", "0"});
+    // The innermost of nested modules decides, with children() passed on.
+    CHECK(run("module a() { $k = 1; b() { $k = 2; echo($k); children(); } }"
+              "module b() { $k = 3; children(0); children(1); } a() echo($k);") ==
+          Echoes{"3", "3"});
+    CHECK(run("module a() { $k = 1; b() { $k = 2; echo($k); children(); } }"
+              "module b() { children(0); children(1); } a() echo($k);") == Echoes{"2", "2"});
+    CHECK(run("module a() { b() { $k = 2; children(); } } module b() children();"
+              "a() { $k = 9; echo($k); }") == Echoes{"2"});
+}
+
+TEST_CASE("CsgEval:calls don't get slower with many function literals around them",
+          "[csg][issue136]") {
+    // Leaving a scope must not examine the ones around it, which are still in
+    // use. When it did, this took minutes rather than a fraction of a second.
+    std::string literals;
+    for (int i = 0; i < 1000; ++i)
+        literals += "f" + std::to_string(i) + " = function(x) x + " + std::to_string(i) + ";";
+    const std::string calls = "function g(x) = x + 1; echo(len([for (i = [1:9000]) g(i)]));"
+                              "for (i = [1:2000]) c();";
+    const std::string c = "module c() children();";
+    CHECK(echoes(evaluate(c + literals + calls)) == Echoes{"9000"});
+    CHECK(echoes(evaluate(c + "module m() {" + literals + calls + "} m();")) == Echoes{"9000"});
+    CHECK(echoes(evaluate(c + "module m() {" + literals +
+                          "for (i = [1:2000]) c() if (i == 2000) echo(f999(i)); } m();")) ==
+          Echoes{"2999"});
+}

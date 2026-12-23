@@ -7,7 +7,8 @@
 namespace chisel::lang {
 
 struct FunctionLit; // Expr.h — only referenced by pointer here
-struct ClosureEnv;  // defined below, after Value (holds Value members itself)
+struct ClosureEnv;  // defined below, after Value
+struct Scope;       // Scope.h
 
 // ---------------------------------------------------------------------------
 // Value — the runtime type produced by evaluating an expression.
@@ -33,11 +34,8 @@ struct Value {
     double rangeStep  = 1.0;
     double rangeEnd   = 0.0;
     // Function only — the closure: which FunctionLit AST node to invoke, and
-    // a snapshot of the environment visible where `function(...) ...` was
-    // written (so the closure still sees those variables later, from a
-    // different call site). A shared_ptr so copying a Value (e.g. storing it
-    // in a list, passing it as an argument) is cheap and every copy shares
-    // the same captured scope.
+    // the scope `function(...) ...` was written in. A shared_ptr so copying a
+    // Value (e.g. storing it in a list, passing it as an argument) is cheap.
     std::shared_ptr<ClosureEnv> closure;
 
     // ---- Factories --------------------------------------------------------
@@ -89,20 +87,17 @@ struct Value {
     }
 };
 
-// Defined after Value so its `vars` map can hold Value members directly;
-// Value itself only ever touches ClosureEnv through shared_ptr indirection
-// (legal with an incomplete type), so this ordering doesn't create a cycle.
+// What a function value consists of.
 struct ClosureEnv {
-    const FunctionLit*                     def = nullptr; // params + body
-    std::unordered_map<std::string, Value> vars;           // captured defining scope
-    // Set (by Interpreter::assignVar) when this closure was bound directly
-    // to a name — `name = function(...) ...;` — so its body can recurse by
-    // that name. Deliberately just a string, not a Value stored in `vars`:
-    // a Value naming this same closure would hold a shared_ptr<ClosureEnv>
-    // back to this very object, an uncollectable reference cycle that leaks
-    // it for the process lifetime. Interpreter::callClosure resolves this
-    // into a fresh, call-local binding instead.
-    std::string selfName;
+    const FunctionLit* def = nullptr; // params + body
+    // The scope the literal was written in, shared rather than copied: the
+    // body sees the variables as they are when it's called, including those
+    // assigned after the literal. CapturedScopes (Scope.h) breaks the
+    // reference cycle this makes when the closure is stored in that scope.
+    std::shared_ptr<Scope> scope;
+    // The name it was directly assigned to (`name = function(...) ...;`), if
+    // any, for error messages.
+    std::string name;
 };
 
 } // namespace chisel::lang
