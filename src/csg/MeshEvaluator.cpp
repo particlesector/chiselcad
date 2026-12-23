@@ -1,4 +1,6 @@
 #include "MeshEvaluator.h"
+
+#include "Resolution.h"
 #include <glm/glm.hpp>
 #include <algorithm>
 #include <cmath>
@@ -346,7 +348,7 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
 
             if (n.params.count("r")) {
                 double r     = getP("r", 0.0);
-                int segs = PrimitiveGen::resolveSegments(std::abs(r), getP("$fn", gen.globalFn),
+                int segs = resolveSegments(std::abs(r), getP("$fn", gen.globalFn),
                                                          getP("$fa", gen.globalFa),
                                                          getP("$fs", gen.globalFs));
                 cs = cs.Offset(r, manifold::CrossSection::JoinType::Round, 2.0, segs);
@@ -467,7 +469,7 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
                 for (const auto& pt : poly)
                     r = std::max(r,
                                  std::hypot(static_cast<double>(pt.x), static_cast<double>(pt.y)));
-            nDivs = PrimitiveGen::resolveTwistSlices(r, height, twist, fn, fa, fs) - 1;
+            nDivs = resolveTwistSlices(r, height, twist, fn, fa, fs) - 1;
         }
         bool   center = (getP("center", 0.0) != 0.0);
 
@@ -567,7 +569,7 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // every x negates and swaps min/max, so this span is the same
         // either way — no need to branch on `mirrored` here.
         double radius = maxX - minX;
-        int segs = PrimitiveGen::resolveSegments(radius, fn, fa, fs);
+        int segs = resolveSegments(radius, fn, fa, fs);
         // Real OpenSCAD scales that full-circle count down for a partial
         // sweep (floor, matching OpenSCAD's own minimum of 1) rather than
         // tessellating the whole arc at full-circle density — passing the

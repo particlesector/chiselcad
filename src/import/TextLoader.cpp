@@ -4,24 +4,12 @@
 #include "StbFontBackend.h"
 
 #include <algorithm>
-#include <cmath>
 
 namespace chisel::io {
 
-namespace {
-
-// Proportional to the font's own em size, so curve smoothness stays
-// consistent across fonts with different unitsPerEm (1000 vs. 2048 are
-// both common) rather than looking finer or coarser depending on the font.
-float defaultFlatnessFontUnits(int unitsPerEmValue) {
-    return static_cast<float>(unitsPerEmValue) / 1000.0f;
-}
-
-} // namespace
-
 RawTextOutline loadTextOutline(const std::filesystem::path& fontPath, const std::string& text,
                                double size, const std::string& halign, const std::string& valign,
-                               double spacing, double fnOverride) {
+                               double spacing, int segmentsPerCurve) {
     RawTextOutline out;
     if (text.empty())
         return out;
@@ -40,11 +28,6 @@ RawTextOutline loadTextOutline(const std::filesystem::path& fontPath, const std:
     // rather than of the em square.
     constexpr double kEmPerSize = 100.0 / 72.0;
     float scale = (upm > 0) ? static_cast<float>(size * kEmPerSize / upm) : 1.0f;
-    // Rounded down and at least 3, as for circles. The upper bound keeps the
-    // cast defined and the outline to a sane size.
-    int fixedSegments =
-        (fnOverride > 0.0) ? static_cast<int>(std::clamp(fnOverride, 3.0, 10'000.0)) : 0;
-    float flatness = defaultFlatnessFontUnits(upm);
 
     float textWidth = shaped.totalAdvance * scale;
     float xOffset = 0.0f;
@@ -72,7 +55,7 @@ RawTextOutline loadTextOutline(const std::filesystem::path& fontPath, const std:
     // "baseline" (default, and any unrecognized value): no shift.
 
     for (const ShapedGlyph& g : shaped.glyphs) {
-        GlyphOutline glyph = glyphOutline(font, g.glyphIndex, flatness, fixedSegments);
+        GlyphOutline glyph = glyphOutline(font, g.glyphIndex, segmentsPerCurve);
         for (const GlyphContour& contour : glyph.contours) {
             if (contour.size() < 3)
                 continue; // degenerate — not a fillable contour

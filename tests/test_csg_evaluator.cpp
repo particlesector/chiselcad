@@ -3318,19 +3318,29 @@ TEST_CASE("CsgEval:a bare block belongs to the enclosing one", "[csg][issue132]"
     REQUIRE(asBool(d.roots[0]).children.size() == 3);
 }
 
-TEST_CASE("CsgEval:text() uses the $fn in effect", "[csg][issue131]") {
-    auto points = [](const std::string& src) {
+TEST_CASE("CsgEval:text() uses the $fn, $fa and $fs in effect", "[csg][issue131][issue140]") {
+    // Segments per curve. "O" has 32 curves, and 6 points besides.
+    auto segments = [](const std::string& src) {
+        INFO(src);
         auto s = evaluate(src);
         REQUIRE(s.roots.size() == 1);
-        return asLeaf(s.roots[0]).polyPoints.size();
+        return (asLeaf(s.roots[0]).polyPoints.size() - 6) / 32;
     };
-    const auto six = points("text(\"O\", $fn = 6);");
-    REQUIRE(six != points("text(\"O\", $fn = 7);"));
-    CHECK(points("$fn = 6; text(\"O\");") == six);
-    CHECK(points("module m() { $fn = 6; text(\"O\"); } m();") == six);
-    CHECK(points("text(\"O\", $fn = 6.7);") == six); // rounds down, like circle()
-    CHECK(points("$fn = 6; text(\"O\", $fn = 0);") == points("text(\"O\");"));
-    CHECK(points("text(\"O\", $fn = 1/0);") == points("text(\"O\", $fn = 3);"));
+    // The same as in OpenSCAD 2021.01.
+    CHECK(segments("text(\"O\");") == 4);
+    CHECK(segments("text(\"O\", $fa = 60, $fs = 5);") == 2);
+    CHECK(segments("text(\"O\", $fa = 1, $fs = 0.1);") == 46);
+    CHECK(segments("text(\"O\", size = 1);") == 2);
+    CHECK(segments("text(\"O\", size = 100);") == 4);
+    CHECK(segments("text(\"O\", $fn = 8);") == 2);
+    CHECK(segments("text(\"O\", $fn = 40);") == 6);
+    CHECK(segments("text(\"O\", $fn = 100);") == 13);
+    CHECK(segments("text(\"O\", $fn = 1/0);") == 2);
+
+    CHECK(segments("$fn = 40; text(\"O\");") == 6);
+    CHECK(segments("module m() { $fn = 40; text(\"O\"); } m();") == 6);
+    CHECK(segments("$fn = 40; text(\"O\", $fn = 0);") == 4);
+    CHECK(segments("$fa = 60; $fs = 5; text(\"O\");") == 2);
 }
 
 // ---------------------------------------------------------------------------

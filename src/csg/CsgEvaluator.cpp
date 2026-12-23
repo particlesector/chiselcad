@@ -1,5 +1,6 @@
 #include "CsgEvaluator.h"
 
+#include "Resolution.h"
 #include "import/AmfLoader.h"
 #include "import/DxfLoader.h"
 #include "import/OffLoader.h"
@@ -1576,9 +1577,6 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     double size = 10.0, spacing = 1.0;
     std::unordered_map<std::string, double> resolution;
     storeResolution(resolution, evalSpecials(call.args));
-    double fn = resolution["$fn"];
-    if (!std::isfinite(fn))
-        fn = 3.0; // the minimum, as for circles
     std::string font, halign = "left", valign = "baseline";
     for (const auto& arg : call.args) {
         if (arg.name == "size")
@@ -1615,8 +1613,14 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
         }
     }
 
+    // OpenSCAD's rule: a glyph's curves are short, so each gets a fraction of
+    // the segments of a full circle whose radius is `size`.
+    const int circle =
+        resolveSegments(size, resolution["$fn"], resolution["$fa"], resolution["$fs"]);
+    const int segmentsPerCurve = std::max(circle / 8 + 1, 2);
+
     chisel::io::RawTextOutline outline = chisel::io::loadTextOutline(
-        fontPath, textVal.asString(), size, halign, valign, spacing, fn);
+        fontPath, textVal.asString(), size, halign, valign, spacing, segmentsPerCurve);
     if (!outline.error.empty()) {
         reportEvalError(call.loc, "text(): " + outline.error);
         return nullptr;

@@ -38,13 +38,12 @@ struct RawTextOutline {
 // so a capital letter is about `size` high. Anchored per `halign`
 // ("left"/"center"/"right" of the advance widths, default "left") and
 // `valign` ("top"/"center"/"bottom" of the glyphs in `text`, or "baseline",
-// the default). `spacing` scales each glyph's advance width (1.0 = normal). `fnOverride` > 0 fixes
-// the number of straight segments each glyph curve is split into; 0 uses
-// adaptive tolerance-based flattening (see StbFontBackend.h). An empty
+// the default). `spacing` scales each glyph's advance width (1.0 = normal). Every
+// glyph curve is split into `segmentsPerCurve` straight segments. An empty
 // `text` (or text with no drawable glyphs) yields an empty, error-free
 // result.
 RawTextOutline loadTextOutline(const std::filesystem::path& fontPath, const std::string& text,
                                double size, const std::string& halign, const std::string& valign,
-                               double spacing, double fnOverride);
+                               double spacing, int segmentsPerCurve);
 
 } // namespace chisel::io
