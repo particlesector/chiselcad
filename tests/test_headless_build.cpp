@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -653,7 +654,10 @@ TEST_CASE("runBuild: a failed assertion in a used file's assignments", "[headles
 // hull() and minkowski() of 2D shapes (#158). Compared with OpenSCAD 2021.01.
 // ---------------------------------------------------------------------------
 static BuildResult buildSource(const std::string& source) {
-    const auto path = std::filesystem::temp_directory_path() / "chiselcad_build_source.scad";
+    // ctest -j runs the tests in several processes at once.
+    static const unsigned kRun = std::random_device{}();
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("chiselcad_build_source_" + std::to_string(kRun) + ".scad");
     std::ofstream(path, std::ios::binary) << source;
     chisel::csg::MeshCache cache;
     BuildResult result = runBuild(path, {}, {}, cache);
