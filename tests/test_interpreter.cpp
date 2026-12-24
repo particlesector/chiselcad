@@ -556,11 +556,11 @@ TEST_CASE("Interp:non-tail recursion (f3a shape) is unaffected by the trampoline
     REQUIRE(ctx.interp.evalNumber(call) == Approx(5050.0));
 }
 
-TEST_CASE("Interp:evalAbort() is set once an unconditional tail call exhausts kMaxTailHops",
+TEST_CASE("Interp:evalAbort() is set once an unconditional tail call exhausts kMaxTailCalls",
           "[interp][bugfix]") {
     // Matches upstream recursion-test-function.scad's `function crash() =
     // crash();` — a bare tail self-call with no base case ever hits
-    // kMaxTailHops, not kMaxCallDepth (it never grows the native stack).
+    // kMaxTailCalls, not kMaxCallDepth (it never grows the native stack).
     auto ctx = loadEnvWithFuncs("function crash() = crash();");
     ExprNode call = makeCall("crash", {});
     Value r = ctx.interp.evaluate(call);
@@ -576,7 +576,7 @@ TEST_CASE("Interp:evalAbort() is also set by callClosure()'s kMaxCallDepth guard
     // evalFunctionBody()'s trampoline (only named m_funcDefs entries do —
     // see its own comment), so an unconditionally-recursive function
     // literal exercises callClosure()'s separate kMaxCallDepth guard
-    // instead of evalFunctionBody()'s kMaxTailHops one.
+    // instead of evalFunctionBody()'s kMaxTailCalls one.
     auto ctx = loadEnvWithFuncs("f = function(x) f(x);");
     ExprNode call = makeCall("f", {0.0});
     Value r = ctx.interp.evaluate(call);
@@ -1966,4 +1966,18 @@ TEST_CASE("Interp:a list nested very deeply is freed without recursion", "[inter
     for (int i = 0; i < 1'000'000; ++i)
         nested = Value::fromVec({nested, Value::fromNumber(i)});
     CHECK(nested.asVec().size() == 2);
+}
+
+TEST_CASE("Interp:only calls count towards the tail call limit", "[interp][issue164]") {
+    // OpenSCAD 2021.01 has the same limit.
+    auto ctx = loadEnvWithFuncs(
+        "function s(n, a = 0) = n == 0 ? a : s(n - 1, a + 1);"
+        "function t(n, a = 0) = let (b = a + 1) assert(true) n == 0 ? a : t(n - 1, b);");
+    CHECK(ctx.interp.evalNumber(makeCall("s", {1'000'000.0})) == 1'000'000.0);
+    CHECK(ctx.interp.evalNumber(makeCall("t", {400'000.0})) == 400'000.0);
+    CHECK_FALSE(ctx.interp.evalAbort());
+
+    CHECK(ctx.interp.evaluate(makeCall("s", {1'000'001.0})).isUndef());
+    REQUIRE(ctx.interp.evalAbort());
+    CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Recursion);
 }

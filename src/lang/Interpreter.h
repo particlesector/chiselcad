@@ -129,7 +129,7 @@ public:
     // opposed to every *other* Interpreter failure mode, which degrades
     // gracefully to undef and keeps going:
     //  - Recursion: a recursion guard (kMaxCallDepth or evalFunctionBody's
-    //    kMaxTailHops) tripped — "Recursion detected calling function 'X'",
+    //    kMaxTailCalls) tripped — "Recursion detected calling function 'X'",
     //    verified against a live OpenSCAD 2021.01 binary and
     //    openscad/openscad's own FunctionCall::evaluate.
     //  - AssertFailed: an assert() failed, in statement or expression form.
@@ -323,7 +323,7 @@ private:
     // measure directly (no Windows toolchain available).
     //
     // This only needs to cover genuinely *non-tail* recursion now — see
-    // evalFunctionBody()/kMaxTailHops below for tail calls, which OpenSCAD's
+    // evalFunctionBody()/kMaxTailCalls below for tail calls, which OpenSCAD's
     // own tail-recursion-tests.scad (fetched directly from openscad/openscad
     // to confirm, since it isn't in this repo) needs at depths from 2,000 to
     // 50,000 that no native-stack cap could satisfy. Checked against that
@@ -348,7 +348,7 @@ private:
     // — confirmed empirically fast enough in practice (a few hundred ms) to
     // still terminate an unconditionally-recursive tail call like
     // `function f() = f();` promptly.
-    static constexpr int kMaxTailHops = 1'000'000;
+    static constexpr int kMaxTailCalls = 1'000'000;
 
     // Backing state for evalAbort() above. Never cleared automatically, since
     // an Interpreter is constructed fresh per build/evaluation (see
@@ -372,7 +372,7 @@ private:
     // of the three recursion-abort trip sites: as a whole, for the
     // ordinary evaluate()/callClosure() kMaxCallDepth checks (nothing's been
     // pushed yet for the call that's about to be refused); with its own
-    // back() dropped, for evalFunctionBody()'s kMaxTailHops check (that
+    // back() dropped, for evalFunctionBody()'s kMaxTailCalls check (that
     // back() *is* the frame currently tail-hopping — already represented by
     // EvalAbort::functionName/loc — so including it too would duplicate the
     // trace's first line).
@@ -431,7 +431,7 @@ private:
     // at a FunctionCall naming a user-defined function, that
     // call is resolved and looped into directly: no new evaluate() stack
     // frame, so m_callDepth is never touched by a tail hop — only
-    // kMaxTailHops bounds an unconditionally-recursive tail call (e.g.
+    // kMaxTailCalls bounds an unconditionally-recursive tail call (e.g.
     // `function f() = f();`) from looping forever. Anything else — a
     // variable bound to a function-literal value (which takes priority per
     // FunctionCall's own evaluate() case), a builtin, or any other

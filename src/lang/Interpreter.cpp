@@ -592,9 +592,10 @@ template bool Interpreter::runAssert(const std::vector<ModuleArg>&, const Source
 Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
     const ExprNode* body = &startBody;
 
-    for (int hop = 0; ; ++hop) {
+    int calls = 0; // the ?:, let, assert and echo around them don't count
+    for (;;) {
         // Without this, an aborted condition reads as undef/false and could
-        // keep hopping down the else branch for kMaxTailHops iterations.
+        // keep hopping down the else branch for kMaxTailCalls calls.
         if (m_abort) return Value::undef();
         if (auto* t = std::get_if<TernaryExpr>(body)) {
             body = (bool(evaluate(*t->condition)) ? t->then : t->else_).get();
@@ -634,7 +635,7 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             if (!fn.def || fn.library)
                 break;
 
-            if (hop >= kMaxTailHops) {
+            if (calls++ == kMaxTailCalls) {
                 // m_callStack.back() is this same tail-hopping call — see
                 // m_callStack's own comment.
                 abortRecursion(call->name, call->loc, /*skipInnermost=*/true);
