@@ -110,6 +110,7 @@ chiselcad/
     │   ├── CsgEvaluator.h/cpp # AST → CSG tree (modules, functions, children(), control flow)
     │   ├── PrimitiveGen.h/cpp # Primitive/extrusion tessellation
     │   ├── MeshEvaluator.h/cpp # CSG tree → Manifold → mesh
+    │   ├── Minkowski2D.h/cpp  # minkowski() of 2-D shapes, with holes
     │   └── MeshCache.h/cpp    # LRU mesh cache, keyed by formatted params/transform
     ├── import/
     │   ├── StlLoader.h/cpp    # Render-independent binary/ASCII STL parsing

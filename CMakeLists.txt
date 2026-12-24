@@ -89,6 +89,7 @@ set(CHISELCAD_CORE_SOURCES
     src/csg/CsgEvaluator.cpp
     src/csg/PrimitiveGen.cpp
     src/csg/MeshEvaluator.cpp
+    src/csg/Minkowski2D.cpp
     src/csg/MeshCache.cpp
 
     # Headless build pipeline (parse -> CSG evaluate -> mesh) + JSON stats
