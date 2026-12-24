@@ -147,7 +147,7 @@ void CsgEvaluator::checkEvalAbort() {
         return;
     }
 
-    if (abort.kind == Interpreter::EvalAbort::Kind::LoopLimit) {
+    if (abort.kind == Interpreter::EvalAbort::Kind::Limit) {
         d.message = abort.message;
         if (m_scene) m_scene->evalDiags.push_back(std::move(d));
         return;
@@ -854,7 +854,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
         const ForClause& clause = node.clauses[idx];
 
         const std::vector<Value> values =
-            m_interp->iterationValues(m_interp->evaluate(*clause.source));
+            m_interp->iterationValues(m_interp->evaluate(*clause.source), node.loc);
 
         // Each iteration gets its own scope, like in OpenSCAD.
         for (const Value& v : values) {
@@ -1107,7 +1107,7 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
             for (const auto& e : idxVal.asVec())
                 if (e.isNumber()) indices.push_back(static_cast<int>(e.asNumber()));
         } else if (idxVal.isRange()) {
-            for (const auto& v : m_interp->expandRange(idxVal.asRange()))
+            for (const auto& v : m_interp->expandRange(idxVal.asRange(), call.loc, "for children"))
                 if (v.isNumber()) indices.push_back(static_cast<int>(v.asNumber()));
         }
     }

@@ -1050,7 +1050,7 @@ TEST_CASE("Interp:range bounds can reference variables", "[interp][bugfix]") {
 
 TEST_CASE("Interp:expandRange produces the inclusive stepped sequence", "[interp][bugfix]") {
     Interpreter interp;
-    auto vals = interp.expandRange({0.0, 2.0, 6.0});
+    auto vals = interp.expandRange({0.0, 2.0, 6.0}, {});
     REQUIRE(vals.size() == 4);
     REQUIRE(vals[0].asNumber() == Approx(0.0));
     REQUIRE(vals[1].asNumber() == Approx(2.0));
@@ -1060,7 +1060,7 @@ TEST_CASE("Interp:expandRange produces the inclusive stepped sequence", "[interp
 
 TEST_CASE("Interp:expandRange with negative step counts down", "[interp][bugfix]") {
     Interpreter interp;
-    auto vals = interp.expandRange({10.0, -5.0, 0.0});
+    auto vals = interp.expandRange({10.0, -5.0, 0.0}, {});
     REQUIRE(vals.size() == 3);
     REQUIRE(vals[0].asNumber() == Approx(10.0));
     REQUIRE(vals[2].asNumber() == Approx(0.0));
@@ -1068,7 +1068,7 @@ TEST_CASE("Interp:expandRange with negative step counts down", "[interp][bugfix]
 
 TEST_CASE("Interp:expandRange with a zero step is empty, not infinite", "[interp][bugfix]") {
     Interpreter interp;
-    REQUIRE(interp.expandRange({0.0, 0.0, 10.0}).empty());
+    REQUIRE(interp.expandRange({0.0, 0.0, 10.0}, {}).empty());
 }
 
 TEST_CASE("Interp:len() on a range counts its elements", "[interp][bugfix]") {
@@ -1243,16 +1243,6 @@ TEST_CASE("Interp:a range is not equal to an expanded vector with the same value
     // rangeStart/step/end, matching OpenSCAD treating range and list as
     // distinct types.
     REQUIRE(bool(evalVal("[0:2] == [0,1,2]")) == false);
-}
-
-TEST_CASE("Interp:nested list comprehensions share a joint element budget, not each capped independently", "[interp][bugfix]") {
-    // Each range is well within kMaxRangeCount (10000) on its own, so
-    // without a joint budget across nesting levels this would realize
-    // ~1e8 Values (10000*10000). The shared cap must cut it off far short
-    // of completing all outer iterations.
-    Value v = evalVal("[for (i=[0:9999]) [for (j=[0:9999]) i+j]]");
-    REQUIRE(v.isVector());
-    REQUIRE(v.asVec().size() < 10000);
 }
 
 // ---------------------------------------------------------------------------
@@ -1885,17 +1875,21 @@ TEST_CASE("Interp:list comprehensions among other elements", "[interpreter][issu
 }
 
 TEST_CASE("Interp:each doesn't count elements twice", "[interpreter][issue108]") {
-    // Well within the limit of 1,000,000 elements, but not if counted twice.
+    // 600,000 elements are within what 9,100,000 others leave of the limit of
+    // 10,000,000, but not if they're counted twice.
     const std::string loop = "for (i=[0:599], j=[0:999])";
     for (const std::string& list :
          {"[each " + loop + " i]", "[" + loop + " each if (true) i]",
           "[each each " + loop + " i]", "[each [" + loop + " i]]",
           "[for (k=[0]) each [" + loop + " i]]", "[" + loop + " each [i]]"}) {
         INFO(list);
-        CHECK(evalNum("len(" + list + ")") == 600000);
+        CHECK(evalNum("let (r = rands(0, 1, 700000)) len([for (once=[0]) [[for (k=[1:13]) each r], " +
+                      list + "]][0][1])") == 600000);
     }
-    // Elements inside others still count: this stops after 100 of them.
-    CHECK(evalNum("len([for (i=[0:999]) each [[for (j=[0:9999]) j]]])") == 100);
+    // Elements inside others still count.
+    auto ctx = loadEnvWithFuncs("x = [for (i=[0:100]) each [[for (j=[0:99999]) j], 0]];");
+    REQUIRE(ctx.interp.evalAbort());
+    CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Limit);
 }
 
 TEST_CASE("Interp:a C-style for that never ends is an error", "[interpreter][issue108]") {
@@ -1903,7 +1897,7 @@ TEST_CASE("Interp:a C-style for that never ends is an error", "[interpreter][iss
         INFO(src);
         auto ctx = loadEnvWithFuncs(src);
         REQUIRE(ctx.interp.evalAbort());
-        CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::LoopLimit);
+        CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Limit);
     }
 }
 
@@ -1980,4 +1974,82 @@ TEST_CASE("Interp:only calls count towards the tail call limit", "[interp][issue
     CHECK(ctx.interp.evaluate(makeCall("s", {1'000'001.0})).isUndef());
     REQUIRE(ctx.interp.evalAbort());
     CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Recursion);
+}
+
+// ---------------------------------------------------------------------------
+// Long ranges and lists (#163)
+// ---------------------------------------------------------------------------
+// The value of an expression, and the warnings and the error it gives.
+struct Outcome {
+    Value value;
+    std::vector<Interpreter::Warning> warnings;
+    std::string error;
+};
+static Outcome run(std::string_view expr) {
+    const std::string source = "v = " + std::string(expr) + ";";
+    Lexer lexer(source);
+    Parser parser(lexer.tokenize());
+    const auto result = parser.parse();
+    REQUIRE_FALSE(parser.hasErrors());
+    Interpreter interp;
+    interp.loadFunctions(result);
+    interp.loadAssignments(result);
+    return {interp.getVar("v"), interp.takeWarnings(),
+            interp.evalAbort() ? interp.evalAbort()->message : ""};
+}
+
+TEST_CASE("Interp:long ranges and lists are complete", "[interp][issue163]") {
+    CHECK(evalNum("len([for (i = [0:20000]) i])") == 20001);
+    CHECK(evalNum("len([each [0:20000]])") == 20001);
+    CHECK(evalNum("len([for (a = [0:1099], b = [0:999]) a])") == 1'100'000);
+    CHECK(evalNum("len(rands(0, 1, 3000000))") == 3'000'000);
+    CHECK(evalNum("len([0:20000])") == 20001);
+    CHECK(evalNum("[0:20000][15000]") == 15000);
+    CHECK(evalVal("[0:20000][20001]").isUndef());
+    CHECK(evalNum("len([for (i = [0:999998]) i])") == 999'999);
+    // Without adding up rounding errors
+    CHECK(evalNum("[for (i = [0:0.1:50000]) i][500000]") == 50000);
+}
+
+TEST_CASE("Interp:a range that's too long gives a warning and no values", "[interp][issue163]") {
+    // Like OpenSCAD 2021.01, including the counts
+    for (const auto& [range, count] :
+         {std::pair{"[0:999999]", "1000000"}, {"[0:-1:-2000000]", "2000001"},
+          {"[0:0:5]", "4294967295"}, {"[0:1/0]", "4294967295"}, {"[0:1e300]", "4294967295"}}) {
+        for (const char* form : {"for (i = R) i", "each R", "for (j = [1]) each R"}) {
+            std::string expr = std::string("[") + form + "]";
+            expr.replace(expr.find('R'), 1, range);
+            INFO(expr);
+            const Outcome o = run(expr);
+            CHECK(o.value.isVector());
+            CHECK(o.value.asVec().empty());
+            REQUIRE(o.warnings.size() == 1);
+            CHECK(o.warnings[0].message ==
+                  std::string("Bad range parameter in for statement: too many elements (") + count +
+                      ")");
+        }
+    }
+}
+
+TEST_CASE("Interp:the number of values in a range", "[interp][issue163]") {
+    // All as in OpenSCAD 2021.01
+    for (const auto& [range, count] :
+         {std::pair{"[0:0.01:0.07]", 8}, {"[0:0.1:0.7]", 8}, {"[0:0.1:0.3]", 4}, {"[0:0.7:4.9]", 8},
+          {"[1:0.1:1.9999999999]", 10}, {"[0:1/3:1]", 4}, {"[5:0:5]", 0}, {"[5:1/0:9]", 1},
+          {"[5:-1/0:9]", 0}, {"[5:-1/0:0]", 1}, {"[5:-1:5]", 1}, {"[10:-0.1:0]", 101},
+          {"[0:3:10]", 4}, {"[0:0/0:3]", 0}, {"[0:1:0/0]", 0}}) {
+        INFO(range);
+        const Outcome o = run(std::string("[for (i = ") + range + ") i]");
+        CHECK(o.value.asVec().size() == static_cast<std::size_t>(count));
+        CHECK(o.warnings.empty());
+    }
+}
+
+TEST_CASE("Interp:a list that's far too long is an error", "[interp][issue163]") {
+    for (const char* expr : {"[for (i = [0:99999]) [for (j = [0:99999]) 0]]",
+                             "[for (i = [0:99999]) each [for (j = [0:99999]) 0]]",
+                             "[for (i = [0:99999]) each [0:99999]]", "rands(0, 1, 10000001)"}) {
+        INFO(expr);
+        CHECK(run(expr).error == "List has more than 10000000 elements");
+    }
 }

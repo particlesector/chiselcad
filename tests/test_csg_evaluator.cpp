@@ -2989,15 +2989,19 @@ TEST_CASE("CsgEval:a reversed range warns once per place in the source", "[csg][
 TEST_CASE("CsgEval:ranges that are not swapped", "[csg][issue119]") {
     using Echoes = std::vector<std::string>;
     const char* unswapped[] = {
-        "for (i = [3:1:0]) echo(i);",  "for (i = [0:-1:3]) echo(i);",
-        "for (i = [5:1/0]) echo(i);",  "for (i = [0:0:3]) echo(i);",
-        "for (i = [5:\"a\"]) echo(i);", "for (i = [undef:3]) echo(i);",
-        "for (i = [1:undef:3]) echo(i);", "for (i = [0:1/0]) echo(i);",
-        "for (i = [0:0/0]) echo(i);",  "for (i = [0:0/0:3]) echo(i);",
+        "for (i = [3:1:0]) echo(i);",     "for (i = [0:-1:3]) echo(i);",
+        "for (i = [5:\"a\"]) echo(i);",   "for (i = [undef:3]) echo(i);",
+        "for (i = [1:undef:3]) echo(i);", "for (i = [0:0/0]) echo(i);",
+        "for (i = [0:0/0:3]) echo(i);",
     };
     for (const char* src : unswapped) {
         REQUIRE(echoesOf(src).empty());
         REQUIRE(evaluate(src).evalDiags.empty());
+    }
+    // Endless ones give a warning about it, and no others.
+    for (const char* src : {"for (i = [5:1/0]) echo(i);", "for (i = [0:0:3]) echo(i);"}) {
+        REQUIRE(echoesOf(src).empty());
+        REQUIRE(evaluate(src).evalDiags.size() == 1);
     }
     REQUIRE(echoesOf("for (i = [2:-1:0]) echo(i);") == Echoes{"ECHO: 2", "ECHO: 1", "ECHO: 0"});
     REQUIRE(echoesOf("for (i = [3:3]) echo(i);") == Echoes{"ECHO: 3"});
@@ -3780,4 +3784,31 @@ TEST_CASE("CsgEval:file-scope assignments see the default resolution", "[csg]") 
     CHECK(s.globalFa == Approx(6.0));
     CHECK(s.globalFn == Approx(3.0));
     CHECK(s.globalFs == Approx(2.0));
+}
+
+// ---------------------------------------------------------------------------
+// Long ranges in statements (#163)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:for runs for all of a long range, or not at all", "[csg][issue163]") {
+    // OpenSCAD 2021.01 already refuses 10,000 values here.
+    auto s = evaluate("for (i = [0:12000]) if (i >= 11999) cube(1);");
+    REQUIRE(s.roots.size() == 1);
+    CHECK(std::get<CsgBoolean>(*s.roots[0]).children.size() == 2);
+    CHECK(s.evalDiags.empty());
+
+    for (const char* loop : {"for", "intersection_for"}) {
+        INFO(loop);
+        s = evaluate(std::string(loop) + " (i = [0:1000000]) cube(1);");
+        CHECK(s.roots.empty());
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+        CHECK(s.evalDiags[0].message ==
+              "Bad range parameter in for statement: too many elements (1000001)");
+    }
+
+    s = evaluate("module m() children([0:1000000]); m() cube(1);");
+    CHECK(s.roots.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].message ==
+          "Bad range parameter for children: too many elements (1000001)");
 }

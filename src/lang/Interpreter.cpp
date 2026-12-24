@@ -522,6 +522,20 @@ void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc
     m_abort = std::move(abort);
 }
 
+void Interpreter::abortLimit(const SourceLoc& loc, std::string message) {
+    if (m_abort)
+        return;
+    EvalAbort abort;
+    abort.kind = EvalAbort::Kind::Limit;
+    abort.loc = loc;
+    abort.message = std::move(message);
+    m_abort = std::move(abort);
+}
+
+void Interpreter::abortListTooLong(const SourceLoc& loc) {
+    abortLimit(loc, "List has more than " + std::to_string(kMaxListElements) + " elements");
+}
+
 // ---------------------------------------------------------------------------
 // echo() / assert() — shared by the statement and expression forms
 // ---------------------------------------------------------------------------
@@ -686,7 +700,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             elems.reserve(node.elements.size());
             for (const auto& e : node.elements) {
                 Value v = evaluate(*e.value);
-                if (e.isEach) flattenAppend(elems, v);
+                if (e.isEach) flattenAppend(elems, v, node.loc);
                 else          elems.push_back(std::move(v));
             }
             return Value::fromVec(std::move(elems));
@@ -813,9 +827,10 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                 return Value::fromString(std::move(ch));
             }
             if (target.isRange()) {
-                auto vals = expandRange(target.asRange());
-                if (static_cast<std::size_t>(i) >= vals.size()) return Value::undef();
-                return vals[static_cast<std::size_t>(i)];
+                const Value::Range& range = target.asRange();
+                const double length = rangeLength(range);
+                if (!std::isfinite(length) || i >= length) return Value::undef();
+                return Value::fromNumber(range.start + i * range.step);
             }
             return Value::undef();
         }
@@ -905,11 +920,10 @@ Value Interpreter::evaluate(const ExprNode& expr) {
         else if constexpr (std::is_same_v<T, ListCompExpr>) {
             // Only the outermost comprehension in a (possibly nested) chain
             // resets the shared element budget — a nested one reuses
-            // whatever the outer one has left, so the total across all
-            // nesting levels of this expression stays bounded even though
-            // each range's own kMaxRangeCount cap is per-range, not joint.
+            // whatever the outer one has left, so that the total across all
+            // nesting levels of this expression stays bounded.
             const bool isOutermost = (m_listCompDepth == 0);
-            if (isOutermost) m_listCompBudget = kMaxListCompElements;
+            if (isOutermost) m_listCompBudget = kMaxListElements;
             ++m_listCompDepth;
 
             std::vector<Value> out;
@@ -979,7 +993,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             allArgs.reserve(orderedArgs.size());
             for (auto& [n, v] : orderedArgs) if (n.empty())  allArgs.push_back(v);
             for (auto& [n, v] : orderedArgs) if (!n.empty()) allArgs.push_back(v);
-            if (auto result = callBuiltin(node.name, allArgs))
+            if (auto result = callBuiltin(node.name, allArgs, node.loc))
                 return std::move(*result);
             warn(node.loc, "Ignoring unknown function '" + node.name + "'");
             return Value::undef();
@@ -1040,34 +1054,50 @@ std::array<double, 3> Interpreter::evalVec3(const ExprNode& expr) {
 }
 
 // ---------------------------------------------------------------------------
-// expandRange — [start:step:end] -> the concrete sequence of values it
-// denotes. Mirrors OpenSCAD's inclusive-endpoint, direction-aware stepping:
-// step > 0 counts up while v <= end (with a small epsilon so a step that
-// lands numerically just short of end due to float error still includes
-// it); step < 0 counts down while v >= end. A step of exactly 0 denotes an
-// empty range (not an infinite loop), and so does a bound that isn't finite:
-// OpenSCAD refuses to iterate those ("too many elements").
+// rangeLength / expandRange — see Interpreter.h. Both like OpenSCAD's RangeType.
 // ---------------------------------------------------------------------------
-std::vector<Value> Interpreter::expandRange(const Value::Range& range) const {
+double Interpreter::rangeLength(const Value::Range& range) {
     const auto& [start, step, end] = range;
+    if (std::isnan(start) || std::isnan(step) || std::isnan(end))
+        return 0.0;
+    if (step < 0.0 ? start < end : start > end)
+        return 0.0;
+    if (start == end)
+        return step == 0.0 ? 0.0 : 1.0;
+    if (std::isinf(step))
+        return 1.0;
+    constexpr double kInfinity = std::numeric_limits<double>::infinity();
+    if (step == 0.0 || std::isinf(start) || std::isinf(end))
+        return kInfinity;
+    // 0.3 / 0.1 is just below 3, but [0:0.1:0.3] includes the 0.3.
+    return std::floor(std::nextafter((end - start) / step, kInfinity)) + 1.0;
+}
+
+std::vector<Value> Interpreter::expandRange(const Value::Range& range, const SourceLoc& loc,
+                                            const char* user) {
+    const double length = rangeLength(range);
+    if (length >= kMaxRangeLength) {
+        // OpenSCAD's largest possible count stands for an infinite one, too.
+        constexpr double kMaxReported = std::numeric_limits<std::uint32_t>::max();
+        warn(loc, std::string("Bad range parameter ") + user + ": too many elements (" +
+                      std::to_string(static_cast<std::uint32_t>(std::min(length, kMaxReported))) +
+                      ")");
+        return {};
+    }
     std::vector<Value> values;
-    if (step == 0.0 || std::isnan(step) || !std::isfinite(start) || !std::isfinite(end))
-        return values;
-    if (step > 0.0)
-        for (double v = start; v <= end + 1e-10 && static_cast<int>(values.size()) < kMaxRangeCount; v += step)
-            values.push_back(Value::fromNumber(v));
-    else
-        for (double v = start; v >= end - 1e-10 && static_cast<int>(values.size()) < kMaxRangeCount; v += step)
-            values.push_back(Value::fromNumber(v));
+    values.reserve(static_cast<std::size_t>(length));
+    // Not by adding up the steps, whose rounding errors would add up as well.
+    for (int i = 0; i < length; ++i)
+        values.push_back(Value::fromNumber(i == 0 ? range.start : range.start + i * range.step));
     return values;
 }
 
 // ---------------------------------------------------------------------------
 // iterationValues / flattenAppend — see Interpreter.h
 // ---------------------------------------------------------------------------
-std::vector<Value> Interpreter::iterationValues(const Value& v) const {
+std::vector<Value> Interpreter::iterationValues(const Value& v, const SourceLoc& loc) {
     if (v.isVector()) return v.asVec();
-    if (v.isRange())  return expandRange(v.asRange());
+    if (v.isRange())  return expandRange(v.asRange(), loc);
     if (v.isUndef())  return {};
     if (v.isString()) {
         std::vector<Value> chars;
@@ -1082,8 +1112,8 @@ std::vector<Value> Interpreter::iterationValues(const Value& v) const {
     return {v};
 }
 
-void Interpreter::flattenAppend(std::vector<Value>& out, const Value& v) const {
-    for (auto& e : iterationValues(v)) out.push_back(std::move(e));
+void Interpreter::flattenAppend(std::vector<Value>& out, const Value& v, const SourceLoc& loc) {
+    for (auto& e : iterationValues(v, loc)) out.push_back(std::move(e));
 }
 
 // ---------------------------------------------------------------------------
@@ -1104,7 +1134,10 @@ void Interpreter::collectListCompBody(const ListCompBody& clause, std::vector<Va
     // Checked before evaluating body.expr at all (not just before pushing
     // the result) since a nested comprehension's expense is in evaluating
     // it, not in appending its already-computed result.
-    if (m_listCompBudget <= 0) return;
+    if (m_listCompBudget <= 0) {
+        abortListTooLong(body.loc);
+        return;
+    }
 
     switch (body.kind) {
     case ListCompBody::Kind::Expr:
@@ -1121,10 +1154,12 @@ void Interpreter::collectListCompBody(const ListCompBody& clause, std::vector<Va
         // Whatever a comprehension has just produced is paid for already.
         long long prepaid = before - m_listCompBudget;
         for (const auto& v : values)
-            for (auto& e : iterationValues(v)) {
+            for (auto& e : iterationValues(v, body.loc)) {
                 long long& budget = prepaid > 0 ? prepaid : m_listCompBudget;
-                if (budget <= 0)
+                if (budget <= 0) {
+                    abortListTooLong(body.loc);
                     return;
+                }
                 out.push_back(std::move(e));
                 --budget;
             }
@@ -1158,11 +1193,11 @@ void Interpreter::collectListCompFor(const ListCompBody& body, std::size_t idx,
         return;
     }
     const auto& [name, source] = body.bindings[idx];
-    const std::vector<Value> values = iterationValues(evaluate(*source));
+    const std::vector<Value> values = iterationValues(evaluate(*source), body.loc);
     const ScopePtr outer = m_scope;
     const auto scope = enterScope();
     for (const Value& v : values) {
-        if (m_abort || m_listCompBudget <= 0)
+        if (m_abort)
             break;
         // Function literals made in one iteration keep that iteration's
         // variable. (In OpenSCAD 2021.01 they all end up with the last one,
@@ -1184,15 +1219,9 @@ void Interpreter::collectListCompCFor(const ListCompBody& body, std::vector<Valu
 
     for (int count = 0; bool(evaluate(*body.condition)) && !m_abort; ++count) {
         if (count == kMaxCForIterations) {
-            EvalAbort abort;
-            abort.kind = EvalAbort::Kind::LoopLimit;
-            abort.loc = body.loc;
-            abort.message = "For loop counter exceeded limit";
-            m_abort = std::move(abort);
+            abortLimit(body.loc, "For loop counter exceeded limit");
             return;
         }
-        if (m_listCompBudget <= 0)
-            break;
         collectListCompBody(*body.body, out);
         if (m_scope->captured) {
             // As above, leave the function literals this iteration's values.
@@ -1258,7 +1287,8 @@ Value Interpreter::callClosure(const Value& fnVal,
 // Built-in functions
 // ---------------------------------------------------------------------------
 std::optional<Value> Interpreter::callBuiltin(const std::string& name,
-                                              const std::vector<Value>& args) const {
+                                              const std::vector<Value>& args,
+                                              const SourceLoc& loc) {
     auto num = [&](std::size_t i) -> double {
         return (i < args.size() && args[i].isNumber()) ? args[i].asNumber() : 0.0;
     };
@@ -1374,8 +1404,7 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
             if (args[0].isVector()) return Value::fromNumber(static_cast<double>(args[0].asVec().size()));
             if (args[0].isString()) return Value::fromNumber(static_cast<double>(utf8Length(args[0].asString())));
             if (args[0].isRange())
-                return Value::fromNumber(static_cast<double>(
-                    expandRange(args[0].asRange()).size()));
+                return Value::fromNumber(rangeLength(args[0].asRange()));
         }
         return Value::undef();
     }
@@ -1424,8 +1453,11 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         double countArg = num(2);
         if (!std::isfinite(countArg) || countArg <= 0 || minVal > maxVal)
             return Value::fromVec({});
-        constexpr double kMaxCount = 1'000'000.0; // sane cap against runaway allocation
-        int count = static_cast<int>(std::min(countArg, kMaxCount));
+        if (countArg > static_cast<double>(kMaxListElements)) {
+            abortListTooLong(loc);
+            return Value::undef();
+        }
+        const int count = static_cast<int>(countArg);
         std::mt19937_64 rng;
         if (args.size() >= 4 && args[3].isNumber())
             rng.seed(static_cast<uint64_t>(args[3].asNumber()));

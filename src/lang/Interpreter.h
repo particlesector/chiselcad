@@ -133,13 +133,14 @@ public:
     //    verified against a live OpenSCAD 2021.01 binary and
     //    openscad/openscad's own FunctionCall::evaluate.
     //  - AssertFailed: an assert() failed, in statement or expression form.
-    //  - LoopLimit: a C-style `for` in a list comprehension didn't end.
+    //  - Limit: a C-style `for` in a list comprehension didn't end, or a list
+    //    got too long.
     struct EvalAbort {
-        enum class Kind { Recursion, AssertFailed, LoopLimit };
+        enum class Kind { Recursion, AssertFailed, Limit };
         Kind        kind = Kind::Recursion;
         SourceLoc   loc;
         std::string functionName; // Recursion: the function being called
-        std::string message;      // AssertFailed: the formatted message, if any; LoopLimit: the error
+        std::string message;      // AssertFailed: the formatted message, if any; Limit: the error
         // Recursion: the call chain *above* the abort site, innermost first —
         // used to build OpenSCAD's "TRACE: called by 'X' in file F, line L"
         // lines (one per frame; the abort site itself, functionName/loc, is
@@ -205,15 +206,17 @@ public:
     // scope the literal shares.
     void assignVar(const std::string& name, const ExprNode& valueExpr);
 
-    // Expands a range's [start:step:end] bounds into the concrete sequence
-    // of values it denotes — shared by for-loops (both the `for (v =
-    // [a:b:c])` literal form and `for (v = expr)` when expr is a Range
-    // value) and list comprehensions. Empty if step is 0. Capped at
-    // kMaxRangeCount so a runaway range (e.g. a typo'd step) can't exhaust
-    // memory the way an unbounded for-loop already can't (see ForNode's own
-    // matching cap in CsgEvaluator.cpp).
-    static constexpr int kMaxRangeCount = 10000;
-    std::vector<Value> expandRange(const Value::Range& range) const;
+    // How many values a range stands for: infinity if they never end, e.g. for
+    // a step of 0.
+    static double rangeLength(const Value::Range& range);
+
+    // The values of a range. With kMaxRangeLength values or more, there's a
+    // warning and no values at all, rather than only some of them. OpenSCAD does
+    // the same, but in statements already from 10,000 values on. `user` completes
+    // the warning, "Bad range parameter <user>: ...".
+    static constexpr double kMaxRangeLength = 1'000'000;
+    std::vector<Value> expandRange(const Value::Range& range, const SourceLoc& loc,
+                                   const char* user = "in for statement");
 
     // Expands a value into the sequence of per-iteration values a for-loop
     // or list-comprehension for-clause visits for it: a Range expands via
@@ -221,8 +224,8 @@ public:
     // visits each element of pts); a String iterates its characters; undef
     // is no iterations at all; anything else is a single iteration of that
     // value unchanged. Shared by CsgEvaluator::evalFor, `each` and
-    // ListCompExpr below.
-    std::vector<Value> iterationValues(const Value& v) const;
+    // ListCompExpr below. loc is the loop's, for expandRange()'s warning.
+    std::vector<Value> iterationValues(const Value& v, const SourceLoc& loc);
 
     // Module-call-name stack backing parent_module()/$parent_modules. Module
     // calls are evaluated by CsgEvaluator, not here, so CsgEvaluator pushes/
@@ -360,6 +363,10 @@ private:
     // m_callStack below for when that's needed.
     void abortRecursion(const std::string& fnName, const SourceLoc& loc, bool skipInnermost = false);
 
+    // Records an abort of kind Limit.
+    void abortLimit(const SourceLoc& loc, std::string message);
+    void abortListTooLong(const SourceLoc& loc);
+
     std::vector<std::string> m_echoMessages; // see takeEchoMessages()
 
     std::vector<Warning> m_warnings;
@@ -378,16 +385,14 @@ private:
     // trace's first line).
     std::vector<CallFrame> m_callStack;
 
-    // Guards against a nested list comprehension's element count multiplying
-    // out of control — each individual range is already capped at
-    // kMaxRangeCount, but that cap is per-range, so
-    // `[for (i=[0:9999]) [for (j=[0:9999]) i+j]]` would otherwise allocate
-    // ~1e8 Values despite neither range exceeding its own cap. m_listCompBudget
-    // is shared across an entire (possibly nested) comprehension expression —
-    // reset only when the outermost one starts (m_listCompDepth == 0) — and
-    // decremented per element actually produced by collectListCompBody, so
-    // the total across all nesting levels of one expression is bounded.
-    static constexpr long long kMaxListCompElements = 1'000'000;
+    // The most elements a list comprehension or rands() may make. More are an
+    // error: OpenSCAD has no such limit, and would run out of memory. A nested
+    // comprehension's elements count as well, because
+    // `[for (i=[0:99999]) [for (j=[0:99999]) i+j]]` has 1e10 of them with two
+    // ranges of modest length. So m_listCompBudget is shared across an entire
+    // comprehension: it's reset when the outermost one starts (m_listCompDepth ==
+    // 0), and decremented for each element that collectListCompBody makes.
+    static constexpr long long kMaxListElements = 10'000'000;
     long long m_listCompBudget = 0;
     int m_listCompDepth = 0;
 
@@ -396,7 +401,8 @@ private:
     static constexpr int kMaxCForIterations = 1'000'000;
 
     // Null if there's no such function.
-    std::optional<Value> callBuiltin(const std::string& name, const std::vector<Value>& args) const;
+    std::optional<Value> callBuiltin(const std::string& name, const std::vector<Value>& args,
+                                     const SourceLoc& loc);
 
     // Invokes a closure Value (see Value::Tag::Function): binds fnVal's
     // params against orderedArgs the same way a named FunctionDef call does
@@ -499,7 +505,7 @@ private:
     // Appends v's per-iteration values (see iterationValues()) onto out —
     // used by `each` in both a plain list literal and a list-comprehension
     // body.
-    void flattenAppend(std::vector<Value>& out, const Value& v) const;
+    void flattenAppend(std::vector<Value>& out, const Value& v, const SourceLoc& loc);
 
     // Evaluates one list-comprehension body clause (see ListCompBody in
     // Expr.h), appending whatever it contributes onto out (subject to
