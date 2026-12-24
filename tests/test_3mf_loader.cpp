@@ -72,3 +72,23 @@ TEST_CASE("ThreeMfLoader:missing file reports an error, not a crash", "[3mf-load
     auto mesh = loadThreeMfMesh(fixture("import/does_not_exist.3mf"));
     REQUIRE_FALSE(mesh.error.empty());
 }
+
+TEST_CASE("ThreeMfLoader:reads ZIP64 archives", "[3mf-loader][issue176]") {
+    // Like those of lib3mf, which OpenSCAD uses: all sizes and positions are in the
+    // ZIP64 records.
+    auto mesh = loadThreeMfMesh(fixture("import/tetra_zip64.3mf"));
+    REQUIRE(mesh.error.empty());
+    CHECK(mesh.positions.size() == 4);
+    CHECK(mesh.indices.size() == 12);
+}
+
+TEST_CASE("ThreeMfLoader:damaged sizes and positions are reported", "[3mf-loader][issue175]") {
+    // A position that overflows if anything is added to it; a claim of 16 TB; and
+    // one of 900 MB in a file with a few hundred bytes.
+    for (const char* file : {"zip64_bad_offset.3mf", "claims_16tb.3mf", "wrong_size.3mf"}) {
+        INFO(file);
+        auto mesh = loadThreeMfMesh(fixture(std::string("import/") + file));
+        CHECK_FALSE(mesh.error.empty());
+        CHECK(mesh.positions.empty());
+    }
+}

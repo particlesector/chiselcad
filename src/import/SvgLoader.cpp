@@ -358,6 +358,9 @@ std::vector<std::vector<glm::vec2>> parsePathData(const std::string& d) {
             closedByZ = true;
             closeSubpath();
             cur = subpathStart;
+            // Z takes no numbers, so one that follows can't repeat it: the path
+            // ends there, as the SVG specification says for an error.
+            cmd = 0;
             break;
         }
         default:

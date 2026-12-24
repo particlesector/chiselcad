@@ -1016,8 +1016,21 @@ TEST_CASE("Interp:str never leaks nan text with a sign glitch", "[interp]") {
     REQUIRE(evalVal("str(0/0)").asString() == "nan");
 }
 
-TEST_CASE("Interp:chr rejects huge/non-finite codepoints", "[interp]") {
-    REQUIRE(evalVal("chr(1e20)").isUndef());
+TEST_CASE("Interp:chr leaves out whatever isn't a character", "[interp][issue186]") {
+    for (const char* expr : {"chr(1e20)", "chr(1/0)", "chr(0/0)", "chr(0)", "chr(-1)", "chr(55296)",
+                             "chr(1114112)", "chr(\"a\")", "chr(undef)", "chr()", "chr([])"}) {
+        INFO(expr);
+        const Value v = evalVal(expr);
+        REQUIRE(v.isString());
+        CHECK(v.asString().empty());
+    }
+}
+
+TEST_CASE("Interp:chr takes lists, ranges and several arguments", "[interp][issue186]") {
+    CHECK(evalVal("chr([66, 67])").asString() == "BC");
+    CHECK(evalVal("chr([65:70])").asString() == "ABCDEF");
+    CHECK(evalVal("chr(65, 66)").asString() == "AB");
+    CHECK(evalVal("chr(65, [66, [67:68], [\"x\", 233]])").asString() == "ABCD\xC3\xA9");
 }
 
 // ---------------------------------------------------------------------------
@@ -2092,4 +2105,81 @@ TEST_CASE("Interp:numbers are printed like in OpenSCAD", "[interp][issue155]") {
         CHECK(formatEchoValue(evalVal(expr)) == text);
         CHECK(evalVal(std::string("str(") + expr + ")").asString() == text);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Comparisons (#169) and builtins (#185, #187, #188, #189). The expected values
+// are OpenSCAD 2021.01's, except where noted.
+// ---------------------------------------------------------------------------
+static std::string printed(std::string_view expr) {
+    return evalVal("str(" + std::string(expr) + ")").asString();
+}
+
+TEST_CASE("Interp:strings, lists, booleans and ranges can be ordered", "[interp][issue169]") {
+    for (const char* expr :
+         {R"("a" < "b")", R"(!("b" < "a"))", R"("ab" > "a")", R"("a" <= "a")", R"("é" > "z")",
+          "[1, 2] < [1, 3]", "[1] < [1, 0]", "[2] > [1, 9]", "[1, [2]] >= [1, [2]]", "!([] < [])",
+          "false < true", "!(true < false)", "true >= true", "[1:3] < [1:4]", "[1:3] <= [1:3]",
+          "[0:9] < [1:3]", "1 < 2", "!(0/0 < 1)", "!(0/0 >= 0/0)"}) {
+        INFO(expr);
+        const Outcome o = run(expr);
+        CHECK(o.value.isTrue());
+        CHECK(o.warnings.empty());
+    }
+    CHECK(printed(R"([for (w = ["pear", "fig"]) if (w < "m") w])") == R"(["fig"])");
+}
+
+TEST_CASE("Interp:comparing different types gives undef and a warning", "[interp][issue169]") {
+    for (const auto& [expr, warning] :
+         {std::pair<const char*, const char*>{"true < 2", "undefined operation (bool < number)"},
+          {R"("a" >= 1)", "undefined operation (string >= number)"},
+          {"undef > 1", "undefined operation (undefined > number)"},
+          {R"([1] <= ["a"])", "undefined operation (vector <= vector)"}}) {
+        INFO(expr);
+        const Outcome o = run(expr);
+        CHECK(o.value.isUndef());
+        REQUIRE(o.warnings.size() == 1);
+        CHECK(o.warnings[0].message == warning);
+    }
+}
+
+TEST_CASE("Interp:log with a base", "[interp][issue185]") {
+    CHECK(evalNum("log(100)") == Approx(2.0));
+    CHECK(evalNum("log(3, 81)") == Approx(4.0));
+    // Exact, so that floor() works; OpenSCAD gives 2.9999999999999996 for some.
+    CHECK(evalNum("log(2, 8)") == 3.0);
+    CHECK(evalNum("log(10, 1000)") == 3.0);
+}
+
+TEST_CASE("Interp:math functions need numbers", "[interp][issue187]") {
+    for (const char* expr :
+         {"abs(true)", "sqrt(undef)", R"(sin("30"))", "floor([1])", R"(round("x"))", R"(exp("a"))",
+          R"(pow(2, "a"))", "atan2(1)", "sqrt()", R"(log(2, "a"))", R"(log("a", 2))"}) {
+        INFO(expr);
+        const Outcome o = run(expr);
+        CHECK(o.value.isUndef());
+        CHECK(o.warnings.size() == 1);
+    }
+    CHECK(run("sqrt(widht)").warnings[0].message ==
+          "sqrt(): argument 1 must be a number, not undefined");
+}
+
+TEST_CASE("Interp:search counts characters, not bytes", "[interp][issue188]") {
+    CHECK(printed(R"(search("é", "aébé", 0))") == "[[1, 3]]");
+    CHECK(printed(R"(search("b", "éb"))") == "[1]");
+    CHECK(printed(R"(search("é", [["é", 1]]))") == "[0]");
+}
+
+TEST_CASE("Interp:search leaves out characters without a match", "[interp][issue188]") {
+    CHECK(printed(R"(search("az", [["a", 1]]))") == "[0]");
+    CHECK(printed(R"(search("bb", "aaaa"))") == "[]");
+    // But not the elements of a list, or with another number of matches
+    CHECK(printed("search([1, 1000], [1, 2])") == "[0, []]");
+    CHECK(printed(R"(search("az", [["a", 1]], 0))") == "[[0], []]");
+}
+
+TEST_CASE("Interp:is_num is false for a NaN", "[interp][issue189]") {
+    CHECK_FALSE(evalVal("is_num(0/0)").isTrue());
+    CHECK(evalVal("is_num(1/0)").isTrue());
+    CHECK(evalVal("is_num(1)").isTrue());
 }

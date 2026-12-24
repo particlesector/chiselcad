@@ -62,7 +62,6 @@ private:
     // recomputed on every edit.
     csg::MeshCache           m_meshCache;
 
-    std::thread             m_thread;
     std::mutex              m_workMutex;
     std::condition_variable m_workCv;
 
@@ -90,6 +89,10 @@ private:
     std::mutex                   m_resultMutex;
     std::unique_ptr<BuildResult> m_pendingResult;
     int                          m_pendingGen = -1;
+
+    // Last, because the thread uses all of the above as soon as it's started, and
+    // members are initialised in the order they're declared in.
+    std::thread m_thread;
 };
 
 } // namespace chisel::app

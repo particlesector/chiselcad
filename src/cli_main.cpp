@@ -15,9 +15,7 @@
 #include "app/BuildStats.h"
 #include "app/HeadlessBuild.h"
 #include "csg/MeshCache.h"
-#include "export/StlExporter.h"
 
-#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <spdlog/spdlog.h>
@@ -78,15 +76,7 @@ int main(int argc, char** argv) {
             std::cerr << "Not exporting STL: build did not succeed ("
                       << (result.errorMsg.empty() ? "see diagnostics" : result.errorMsg) << ")\n";
         } else {
-            // Exclude any '%'-tagged background/reference geometry appended
-            // after the real model's indices — see BuildResult::realIndexCount
-            // and Application::exportStl(), which this mirrors.
-            std::vector<uint32_t> exportIndices(
-                result.indices.begin(),
-                result.indices.begin() +
-                    std::min<std::size_t>(result.realIndexCount, result.indices.size()));
-
-            auto err = chisel::io::exportBinaryStl(outStlPath, result.verts, exportIndices);
+            auto err = chisel::app::exportStl(result, outStlPath);
             if (!err.empty()) {
                 std::cerr << "STL export failed: " << err << "\n";
                 outputFailed = true;

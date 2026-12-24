@@ -149,6 +149,7 @@ chiselcad/
         ├── RingBuffer.h       # Lock-free SPSC — defined but currently unused (§7.3)
         ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors
         ├── PathUtf8.h         # UTF-8-correct string -> std::filesystem::path
+        ├── PolygonMesh.h/cpp  # Splitting (concave) faces into triangles, turning inside-out meshes round
         ├── PathSuffix.h       # Case-insensitive filename-suffix matching (import()/surface() format dispatch)
         └── Log.h              # spdlog wrapper
 ```
@@ -570,8 +571,11 @@ uses for `projection()` — so the outer extrude re-extrudes a well-defined
 
 Each **root** node is evaluated independently and returned as a separate
 `manifold::Manifold` (so objects nested inside other objects stay visible,
-matching OpenSCAD's semantics) — the caller concatenates vertex buffers
-across roots. Note there is no `std::stop_token` parameter here: this
+matching OpenSCAD's preview) — the caller concatenates vertex buffers
+across roots. OpenSCAD also puts an implicit `union()` around the file, so if
+the bounding boxes of any two roots overlap or touch, `runBuild()` merges all of
+them as well. That mesh (`BuildResult::mergedVerts`) isn't shown, but it's what
+the STL export and the volume/area/triangle statistics use. Note there is no `std::stop_token` parameter here: this
 function runs to completion once called; cancellation of a stale build
 happens one level up, at `MeshBuilder`'s phase checkpoints (§7.2), not by
 interrupting an in-progress Manifold operation.

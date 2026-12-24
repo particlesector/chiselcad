@@ -72,3 +72,22 @@ TEST_CASE("OffLoader:missing file reports an error, not a crash", "[off-loader][
     REQUIRE_FALSE(mesh.error.empty());
     REQUIRE(mesh.positions.empty());
 }
+
+TEST_CASE("OffLoader:counts that the file can't contain are reported", "[off-loader][issue175]") {
+    CHECK_FALSE(loadOffMesh(fixture("import/huge_counts.off")).error.empty());
+    CHECK_FALSE(loadOffMesh(fixture("import/huge_face.off")).error.empty());
+}
+
+TEST_CASE("OffLoader:a concave face is covered once", "[off-loader][issue172]") {
+    const auto mesh = loadOffMesh(fixture("import/concave.off"));
+    REQUIRE(mesh.error.empty());
+    REQUIRE(mesh.indices.size() == 12);
+    double area = 0.0;
+    for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const auto& a = mesh.positions[mesh.indices[i]];
+        area += glm::length(glm::cross(mesh.positions[mesh.indices[i + 1]] - a,
+                                       mesh.positions[mesh.indices[i + 2]] - a)) /
+                2;
+    }
+    CHECK(area == Catch::Approx(500.0));
+}

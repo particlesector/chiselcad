@@ -93,6 +93,10 @@ private:
     // '%'-tagged background/reference roots appended after it (see
     // BuildResult::realIndexCount) — exportStl() only writes this prefix.
     uint32_t                      m_realIndexCount = 0;
+    // What exportStl() writes instead if top-level objects overlap — see
+    // BuildResult::mergedVerts.
+    std::vector<render::Vertex> m_mergedVerts;
+    std::vector<uint32_t> m_mergedIndices;
 
     // True when the current file is a loaded STL (no build pipeline)
     bool     m_isStlFile    = false;

@@ -61,6 +61,13 @@ struct BuildResult {
     // indices.size() when the scene has no background roots.
     uint32_t                     realIndexCount = 0;
 
+    // The union of the real roots, if any of them overlap or touch; empty if not.
+    // `verts` keeps the roots apart, so that a part inside another one stays
+    // visible, but an exported model has to be one solid. The statistics above
+    // are those of the union as well.
+    std::vector<render::Vertex> mergedVerts;
+    std::vector<uint32_t> mergedIndices;
+
     // True iff errorMsg is empty and no diagnostic is DiagLevel::Error —
     // the single check both the CLI's exit code and a future compat-suite
     // "did this build succeed" assertion should use.
@@ -93,6 +100,8 @@ using AbortFn = std::function<bool()>;
 // (cli_main.cpp) calls it directly and blocks. `cache` is caller-owned so
 // MeshBuilder can persist one across rebuilds (see MeshBuilder::m_meshCache)
 // while a one-shot caller can just pass a fresh, local MeshCache.
+//
+// Doesn't throw: whatever goes wrong is in the result's errorMsg and diags.
 // ---------------------------------------------------------------------------
 BuildResult runBuild(const std::filesystem::path& path,
                       const ViewportState& viewport,
@@ -100,5 +109,16 @@ BuildResult runBuild(const std::filesystem::path& path,
                       csg::MeshCache& cache,
                       const ProgressFn& onProgress = {},
                       const AbortFn& shouldAbort = {});
+
+// Writes the model of a successful build to a binary STL file: the merged roots, or
+// else the real part of `verts`. Returns an error message, empty if it worked.
+std::string exportStl(const BuildResult& result, const std::filesystem::path& outPath);
+
+// The same for a caller that only keeps these parts of the result, like the GUI.
+std::string exportStl(const std::filesystem::path& outPath,
+                      const std::vector<render::Vertex>& verts,
+                      const std::vector<uint32_t>& indices, uint32_t realIndexCount,
+                      const std::vector<render::Vertex>& mergedVerts,
+                      const std::vector<uint32_t>& mergedIndices);
 
 } // namespace chisel::app
