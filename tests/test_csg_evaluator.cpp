@@ -2,6 +2,7 @@
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
 #include "lang/SourceLoader.h"
+#include "util/Stack.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -3890,8 +3891,14 @@ TEST_CASE("CsgEval:child() gives a warning, and can be replaced", "[csg][issue15
 }
 
 TEST_CASE("CsgEval:using a list nested too deeply is an error, not a crash", "[csg][issue152]") {
+    // Deep enough for the stack that there is, which differs between systems: each
+    // level takes more than 32 bytes. f() can't make more than 1,000,000 calls.
+    const std::size_t depth = chisel::util::stackLeft() / 32;
+    if (depth > 900'000)
+        SKIP("The stack is too large to fill");
+    const std::string n = std::to_string(depth);
     const std::string deep = "function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);\n"
-                             "a = f(200000); b = f(200000);\n";
+                             "a = f(" + n + "); b = f(" + n + ");\n";
     CHECK(echoesOf(deep + "echo(len(a));") == std::vector<std::string>{"ECHO: 1"});
     for (const char* use : {"echo(a);", "echo(str(a));", "echo(a == b);", "echo(-a);",
                             "echo(a + b);", "echo(2 * a);", "assert(false, a);"}) {
