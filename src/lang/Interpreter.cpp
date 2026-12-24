@@ -52,7 +52,21 @@ std::string utf8CharAt(const std::string& s, std::size_t codepointIdx) {
     return {};
 }
 
+// Thrown by the functions below that go through nested lists, which may be nested
+// too deeply for the stack: `function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);`
+// Interpreter turns it into an abort.
+struct NestedTooDeeply {};
+constexpr const char* kListNestedTooDeeply = "List is nested too deeply";
 } // namespace
+
+// More than enough for whatever runs until the next check of the stack. OpenSCAD
+// keeps the same amount in reserve.
+static constexpr std::size_t kStackReserve = 128 * 1024;
+
+static void checkNesting() {
+    if (chisel::util::stackLeft() < kStackReserve / 2) // evaluate() has left all of it
+        throw NestedTooDeeply{};
+}
 
 // A number as echo() and str() print it: with six significant digits, and in full
 // from 0.00001 up to 999999. The same as OpenSCAD 2021.01.
@@ -112,6 +126,7 @@ std::string formatEchoValue(const Value& v) {
     case Value::Tag::String:
         return "\"" + v.asString() + "\"";
     case Value::Tag::Vector: {
+        checkNesting();
         std::string s = "[";
         for (const Value& e : v.asVec()) {
             if (s.size() > 1)
@@ -149,6 +164,7 @@ static bool valEqRec(const Value& a, const Value& b) {
     if (a.isBool())   return a.asBool()   == b.asBool();
     if (a.isString()) return a.asString() == b.asString();
     if (a.isVector()) {
+        checkNesting();
         const auto& av = a.asVec();
         const auto& bv = b.asVec();
         if (av.size() != bv.size()) return false;
@@ -260,6 +276,7 @@ static Value arithmetic(BinaryExpr::Op op, const Value& a, const Value& b) {
         }
     }
 
+    checkNesting();
     const bool mul = op == BinaryExpr::Op::Mul;
     const bool div = op == BinaryExpr::Op::Div;
     std::vector<Value> out;
@@ -287,6 +304,7 @@ static Value arithmetic(BinaryExpr::Op op, const Value& a, const Value& b) {
 static Value negate(const Value& v) {
     if (v.isNumber()) return Value::fromNumber(-v.asNumber());
     if (!v.isVector()) return Value::undef();
+    checkNesting();
     std::vector<Value> out;
     out.reserve(v.asVec().size());
     for (const Value& e : v.asVec()) out.push_back(negate(e));
@@ -538,10 +556,22 @@ void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc
     m_abort = std::move(abort);
 }
 
+static SourceLoc locationOf(const ExprNode& expr) {
+    return std::visit([](const auto& node) { return node.loc; }, expr);
+}
+
+std::string Interpreter::format(const Value& v, const SourceLoc& loc) {
+    try {
+        return formatEchoValue(v);
+    } catch (const NestedTooDeeply&) {
+        abortLimit(loc, kListNestedTooDeeply);
+        return {};
+    }
+}
+
 void Interpreter::abortStackFull(const ExprNode& expr) {
     if (m_callStack.empty()) {
-        const SourceLoc loc = std::visit([](const auto& node) { return node.loc; }, expr);
-        abortLimit(loc, "Expression is nested too deeply");
+        abortLimit(locationOf(expr), "Expression is nested too deeply");
         return;
     }
     // The innermost call is reported itself, so it's left out of the ones around it.
@@ -588,7 +618,7 @@ void Interpreter::runEcho(const std::vector<Arg>& args) {
         msg += first ? " " : ", ";
         first = false;
         if (!arg.name.empty()) msg += arg.name + " = ";
-        msg += formatEchoValue(v);
+        msg += format(v, locationOf(*arg.value));
     }
     // Also reached with no arguments at all, possibly after an earlier abort.
     if (!m_abort) m_echoMessages.push_back(std::move(msg));
@@ -620,7 +650,7 @@ bool Interpreter::runAssert(const std::vector<Arg>& args, const SourceLoc& loc) 
     EvalAbort abort;
     abort.kind = EvalAbort::Kind::AssertFailed;
     abort.loc  = loc;
-    if (message) abort.message = formatEchoValue(*message);
+    if (message) abort.message = format(*message, loc);
     m_abort = std::move(abort);
     return false;
 }
@@ -706,13 +736,19 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
 // ---------------------------------------------------------------------------
 Value Interpreter::evaluate(const ExprNode& expr) {
     if (m_abort) return Value::undef();
-    // More than enough for whatever runs until the next check. OpenSCAD keeps the
-    // same amount in reserve.
-    constexpr std::size_t kStackReserve = 128 * 1024;
     if (chisel::util::stackLeft() < kStackReserve) {
         abortStackFull(expr);
         return Value::undef();
     }
+    try {
+        return evaluateNode(expr);
+    } catch (const NestedTooDeeply&) {
+        abortLimit(locationOf(expr), kListNestedTooDeeply);
+        return Value::undef();
+    }
+}
+
+Value Interpreter::evaluateNode(const ExprNode& expr) {
     return std::visit([&](const auto& node) -> Value {
         using T = std::decay_t<decltype(node)>;
 

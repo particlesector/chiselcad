@@ -3887,3 +3887,19 @@ TEST_CASE("CsgEval:child() gives a warning, and can be replaced", "[csg][issue15
     s = evaluate("module m() intersection() { cube(1); child(4); } m() cube(1);");
     CHECK(s.roots.size() == 1);
 }
+
+TEST_CASE("CsgEval:using a list nested too deeply is an error, not a crash", "[csg][issue152]") {
+    const std::string deep = "function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);\n"
+                             "a = f(200000); b = f(200000);\n";
+    CHECK(echoesOf(deep + "echo(len(a));") == std::vector<std::string>{"ECHO: 1"});
+    for (const char* use : {"echo(a);", "echo(str(a));", "echo(a == b);", "echo(-a);",
+                            "echo(a + b);", "echo(2 * a);", "assert(false, a);"}) {
+        INFO(use);
+        const auto s = evaluate(deep + use + " cube(1);");
+        CHECK(s.roots.empty());
+        CHECK(s.echoMessages.empty());
+        REQUIRE(s.evalDiags.size() == 1);
+        const std::string message = s.evalDiags[0].message;
+        CHECK((message == "List is nested too deeply" || message.starts_with("assert failed")));
+    }
+}

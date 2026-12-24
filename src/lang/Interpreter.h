@@ -332,6 +332,11 @@ private:
     // m_callStack below for when that's needed.
     void abortRecursion(const std::string& fnName, const SourceLoc& loc, bool skipInnermost = false);
 
+    // evaluate() without its checks.
+    Value evaluateNode(const ExprNode& expr);
+    // formatEchoValue(), or an abort if the value is nested too deeply.
+    std::string format(const Value& v, const SourceLoc& loc);
+
     // Records an abort because the stack is nearly full.
     void abortStackFull(const ExprNode& expr);
 
