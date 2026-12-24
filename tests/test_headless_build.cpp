@@ -703,3 +703,52 @@ TEST_CASE("runBuild: 2D hull and minkowski inside an extrusion", "[headless][iss
     CHECK(buildSource("rotate_extrude() hull() { translate([5,0]) circle(1); translate([9,0]) "
                       "square(1); }").volume == Approx(367.3507).epsilon(1e-5));
 }
+
+TEST_CASE("runBuild: a size of 0 or less gives no geometry", "[headless][issue177]") {
+    for (const char* src :
+         {"difference() { cube(5); cylinder(r = 0, h = 9); }", "cube(5); cylinder(h = 0, r = 2);",
+          "cube(5); translate([9, 0, 0]) cube([1, 1, 0]);", "cube(5); sphere(0);",
+          "cube(5); linear_extrude(0) square(2);", "cube(5); cube(1e-60); cube(1e60);"}) {
+        INFO(src);
+        const BuildResult result = buildSource(src);
+        CHECK(result.ok());
+        CHECK(result.diags.empty());
+        CHECK(result.volume == Approx(125.0));
+        CHECK(result.triCount == 12);
+    }
+    for (const char* src : {"cube(5); cube(-1);", "cube(5); cylinder(h = -1, r = 2);",
+                            "cube(5); cylinder(h = 1, r = -2);", "cube(5); sphere(-1);"}) {
+        INFO(src);
+        const BuildResult result = buildSource(src);
+        CHECK(result.ok());
+        CHECK(result.volume == Approx(125.0));
+        REQUIRE(result.diags.size() == 1);
+        CHECK(result.diags[0].level == chisel::lang::DiagLevel::Warning);
+    }
+    // A cone still has a point
+    CHECK(buildSource("cylinder(h = 3, r1 = 2, r2 = 0);").volume > 10.0);
+}
+
+TEST_CASE("runBuild: a polyhedron with all faces the wrong way round", "[headless][issue171]") {
+    const std::string source =
+        "module p() polyhedron([[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],"
+        "[10,10,10],[0,10,10]], [[3,2,1,0],[0,1,5,4],[4,5,6,7],[1,2,6,5],[2,3,7,6],[3,0,4,7]]);";
+    const auto sum = buildSource(source + "union() { translate([5,5,5]) cube(10); p(); }");
+    CHECK(sum.ok());
+    CHECK(sum.volume == Approx(1875.0));
+    REQUIRE(sum.diags.size() == 1);
+    CHECK(sum.diags[0].level == chisel::lang::DiagLevel::Warning);
+    CHECK(sum.diags[0].loc.col > 0);
+    CHECK(buildSource(source + "difference() { translate([5,5,5]) cube(10); p(); }").volume ==
+          Approx(875.0));
+}
+
+TEST_CASE("runBuild: a polyhedron with concave faces", "[headless][issue172]") {
+    const auto result = buildSource(
+        "polyhedron([[30,0,0],[30,10,0],[10,10,0],[10,30,0],[0,30,0],[0,0,0],[30,0,5],[30,10,5],"
+        "[10,10,5],[10,30,5],[0,30,5],[0,0,5]], [[0,1,2,3,4,5],[11,10,9,8,7,6],[6,7,1,0],"
+        "[7,8,2,1],[8,9,3,2],[9,10,4,3],[10,11,5,4],[11,6,0,5]]);");
+    CHECK(result.ok());
+    CHECK(result.volume == Approx(2500.0));
+    CHECK(result.surfaceArea == Approx(1600.0));
+}

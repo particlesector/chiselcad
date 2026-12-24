@@ -123,17 +123,23 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         double x = getParam(p, "x", 1.0);
         double y = getParam(p, "y", 1.0);
         double z = getParam(p, "z", 1.0);
+        // Nothing with a side of 0 either, which is a common way to switch a
+        // feature off, or with a negative one. As floats, because that's what
+        // Manifold gets: a tiny size can still become 0, and a huge one infinite.
+        const float fx = static_cast<float>(x);
+        const float fy = static_cast<float>(y);
+        const float fz = static_cast<float>(z);
+        if (fx <= 0.0f || fy <= 0.0f || fz <= 0.0f)
+            return {};
         // A non-finite dimension (e.g. `cube(1/0)`) isn't a shape Manifold
         // can construct — real OpenSCAD rejects it outright and renders no
         // geometry at all (confirmed live: `cube(1/0)` exports an empty
         // STL, no warning). Without this check, an infinite param sometimes
         // reaches Manifold::Cube() and comes back with a non-empty but
         // garbage/degenerate mesh instead (docs/roadmap.md, issue #88).
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+        if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz))
             return {};
-        return manifold::Manifold::Cube(
-            {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)},
-            leaf.center);
+        return manifold::Manifold::Cube({fx, fy, fz}, leaf.center);
     }
 
     // ------------------------------------------------------------------
@@ -191,8 +197,10 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
             return {};
         // A negative radius also renders as nothing in OpenSCAD, but
         // Manifold::Cylinder() takes a negative top radius to mean "same as
-        // the bottom one".
-        if (r1 < 0.0 || r2 < 0.0)
+        // the bottom one". Without a height, or with both radii 0, there's no
+        // volume, and Manifold reports an error. One radius of 0 is a cone.
+        if (r1 < 0.0 || r2 < 0.0 || static_cast<float>(h) <= 0.0f ||
+            static_cast<float>(std::max(r1, r2)) <= 0.0f)
             return {};
         double fn = getParam(p, "$fn", globalFn);
         double fa = getParam(p, "$fa", globalFa);

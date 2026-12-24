@@ -149,6 +149,7 @@ chiselcad/
         ├── RingBuffer.h       # Lock-free SPSC — defined but currently unused (§7.3)
         ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors
         ├── PathUtf8.h         # UTF-8-correct string -> std::filesystem::path
+        ├── PolygonMesh.h/cpp  # Splitting (concave) faces into triangles, turning inside-out meshes round
         ├── PathSuffix.h       # Case-insensitive filename-suffix matching (import()/surface() format dispatch)
         └── Log.h              # spdlog wrapper
 ```

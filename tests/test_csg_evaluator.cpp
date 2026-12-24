@@ -3934,3 +3934,13 @@ TEST_CASE("CsgEval:using a list nested too deeply is an error, not a crash", "[c
         CHECK((message == "List is nested too deeply" || message.starts_with("assert failed")));
     }
 }
+
+TEST_CASE("CsgEval:scale() leaves out axes that aren't given", "[csg][issue170]") {
+    const auto s = evaluate("scale([2, 3]) cube(1); scale([]) cube(1);");
+    REQUIRE(s.roots.size() == 2);
+    const auto& scaled = std::get<CsgLeaf>(*s.roots[0]).transform;
+    CHECK(scaled[0][0] == 2.0f);
+    CHECK(scaled[1][1] == 3.0f);
+    CHECK(scaled[2][2] == 1.0f);
+    CHECK(std::get<CsgLeaf>(*s.roots[1]).transform == glm::mat4(1.0f));
+}

@@ -115,6 +115,7 @@ set(CHISELCAD_CORE_SOURCES
     src/import/TextLoader.cpp
 
     # Util
+    src/util/PolygonMesh.cpp
     src/util/ResourcePaths.cpp
     ${PLATFORM_UTIL_SOURCES}
 )
@@ -303,6 +304,7 @@ set(CHISELCAD_TEST_SOURCES
     tests/test_font_library.cpp
     tests/test_text_loader.cpp
     tests/test_headless_build.cpp
+    tests/test_polygon_mesh.cpp
 )
 
 add_executable(chiselcad_tests ${CHISELCAD_TEST_SOURCES})

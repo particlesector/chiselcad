@@ -460,6 +460,9 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // volume 10000, i.e. a 10x10 profile times height 100 (docs/
         // roadmap.md v3.9).
         double height = getP("height", getP("h", getP("_pos0", 100.0)));
+        // Like a primitive without a height; Manifold would report an error.
+        if (static_cast<float>(height) <= 0.0f)
+            return {};
         double twist  = -getP("twist",  0.0); // OpenSCAD uses left-hand rule; Manifold uses right-hand
         float  scaleX = static_cast<float>(getP("scale_x", 1.0));
         float  scaleY = static_cast<float>(getP("scale_y", 1.0));

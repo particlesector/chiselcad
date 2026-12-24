@@ -1,6 +1,5 @@
 #include "CsgEvaluator.h"
 
-#include "Resolution.h"
 #include "import/AmfLoader.h"
 #include "import/DxfLoader.h"
 #include "import/OffLoader.h"
@@ -9,8 +8,10 @@
 #include "import/SvgLoader.h"
 #include "import/TextLoader.h"
 #include "import/ThreeMfLoader.h"
+#include "Resolution.h"
 #include "util/PathSuffix.h"
 #include "util/PathUtf8.h"
+#include "util/PolygonMesh.h"
 #include "util/ResourcePaths.h"
 #include "util/Stack.h"
 
@@ -534,6 +535,20 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     }
     }
 
+    // A size of 0 is a normal way to leave a part out, but a negative one is
+    // probably a mistake. Both give no geometry.
+    if (leaf.kind == CsgLeaf::Kind::Cube || leaf.kind == CsgLeaf::Kind::Sphere ||
+        leaf.kind == CsgLeaf::Kind::Cylinder)
+        for (const char* name : {"x", "y", "z", "h", "r", "r1", "r2"})
+            if (const auto it = leaf.params.find(name);
+                it != leaf.params.end() && it->second < 0.0) {
+                const char* shape = leaf.kind == CsgLeaf::Kind::Cube     ? "cube"
+                                    : leaf.kind == CsgLeaf::Kind::Sphere ? "sphere"
+                                                                         : "cylinder";
+                m_interp->warn(p.loc, std::string(shape) + "(): a negative size gives no geometry");
+                break;
+            }
+
     return makeLeaf(std::move(leaf));
 }
 
@@ -676,7 +691,9 @@ glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
     Value rotVal = t.vec ? m_interp->evaluate(*t.vec) : Value::undef();
     auto vec = [&]() -> std::array<double, 3> {
         if (rotVal.isVector()) {
-            std::array<double, 3> r = {0.0, 0.0, 0.0};
+            // scale([2, 3]) leaves z as it is
+            const double missing = t.kind == TransformNode::Kind::Scale ? 1.0 : 0.0;
+            std::array<double, 3> r = {missing, missing, missing};
             for (std::size_t i = 0; i < 3 && i < rotVal.asVec().size(); ++i)
                 if (rotVal.asVec()[i].isNumber())
                     r[i] = rotVal.asVec()[i].asNumber();
@@ -1514,6 +1531,8 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
         return nullptr;
     }
 
+    chisel::util::orientOutwards(positions, indices);
+
     CsgLeaf leaf;
     leaf.kind = CsgLeaf::Kind::Mesh;
     leaf.transform = xform;
@@ -1699,8 +1718,8 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
 
 // ---------------------------------------------------------------------------
 // polyhedron(points=[[x,y,z],...], faces=[[i,j,k,...],...]) — builds a Mesh-
-// shaped leaf directly from caller-supplied vertices/faces, fan-
-// triangulating each (assumed planar/convex) face; PrimitiveGen's existing
+// shaped leaf directly from caller-supplied vertices/faces, triangulating
+// each (possibly concave) face; PrimitiveGen's existing
 // Mesh/Polyhedron case (index-bounds checking + MeshGL::Merge() weld, see
 // PrimitiveGen.cpp) handles the rest unchanged, same as import()/surface().
 // `triangles=` is accepted as an alias for `faces=` (OpenSCAD's older name
@@ -1760,6 +1779,7 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
             return nullptr;
         }
         const auto& fv = face.asVec();
+        const std::size_t firstIndex = indices.size();
         std::vector<uint32_t> faceIdx;
         faceIdx.reserve(fv.size());
         for (const auto& idxVal : fv) {
@@ -1775,22 +1795,20 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
             }
             faceIdx.push_back(static_cast<uint32_t>(i));
         }
-        // Fan-triangulate from the face's first vertex — OpenSCAD faces are
-        // assumed planar/convex, matching OpenSCAD's own triangulation for
-        // that common case. OpenSCAD's documented polyhedron() convention
-        // lists each face's vertices clockwise as seen from outside the
-        // solid; Manifold (like most engines) expects counter-clockwise
-        // from outside, so the last two indices are swapped to flip each
-        // triangle's winding — without this, every polyhedron() came out
+        chisel::util::triangulateFace(positions, faceIdx, indices);
+        // OpenSCAD's documented polyhedron() convention lists each face's
+        // vertices clockwise as seen from outside the solid; Manifold (like
+        // most engines) expects counter-clockwise from outside, so the last
+        // two indices of each triangle are swapped — without this, every polyhedron() came out
         // with inverted normals and exactly negated volume (confirmed via
         // corpus comparison against real OpenSCAD's STL export: see
         // docs/roadmap.md v3.9).
-        for (std::size_t i = 1; i + 1 < faceIdx.size(); ++i) {
-            indices.push_back(faceIdx[0]);
-            indices.push_back(faceIdx[i + 1]);
-            indices.push_back(faceIdx[i]);
-        }
+        for (std::size_t i = firstIndex; i + 2 < indices.size(); i += 3)
+            std::swap(indices[i + 1], indices[i + 2]);
     }
+    if (chisel::util::orientOutwards(positions, indices))
+        m_interp->warn(call.loc, "polyhedron(): all faces are the wrong way round; their points "
+                                 "must be listed clockwise, seen from outside");
 
     CsgLeaf leaf;
     leaf.kind = CsgLeaf::Kind::Polyhedron;
