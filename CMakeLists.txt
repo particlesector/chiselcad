@@ -314,7 +314,12 @@ set(CHISELCAD_TEST_SOURCES
     tests/test_headless_build.cpp
     tests/test_mesh_builder.cpp
     tests/test_polygon_mesh.cpp
-    src/app/MeshBuilder.cpp # part of the GUI, but doesn't need any of its libraries
+    tests/test_gui_parts.cpp
+
+    # Parts of the GUI that don't need any of its libraries
+    src/app/Config.cpp
+    src/app/MeshBuilder.cpp
+    ${PLATFORM_SOURCES}
 )
 
 add_executable(chiselcad_tests ${CHISELCAD_TEST_SOURCES})

@@ -21,6 +21,9 @@ public:
     FileWatcher(const FileWatcher&) = delete;
     FileWatcher& operator=(const FileWatcher&) = delete;
 
+    // False if the system refused to watch the file's folder.
+    bool isWatching() const;
+
     void poll();
 
 private:

@@ -105,7 +105,11 @@ void VulkanContext::createInstance() {
     }
 #endif
 
-    VK_CHECK(vkCreateInstance(&ci, nullptr, &m_instance));
+    const VkResult created = vkCreateInstance(&ci, nullptr, &m_instance);
+    if (created == VK_ERROR_INCOMPATIBLE_DRIVER)
+        throw std::runtime_error("No usable Vulkan driver found. Installing the current driver "
+                                 "for the graphics card may help.");
+    VK_CHECK(created);
 }
 
 // ---------------------------------------------------------------------------

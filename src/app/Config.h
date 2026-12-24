@@ -17,7 +17,7 @@ struct Config {
     float  cameraTargetX  = 0.0f;
     float  cameraTargetY  = 0.0f;
     float  cameraTargetZ  = 0.0f;
-    std::string lastFilePath;
+    std::string lastFilePath; // UTF-8
 
     double globalFn       = 0.0;
     double globalFs       = 2.0;
@@ -28,6 +28,7 @@ struct Config {
     bool   warnOverlappingRoots = false;
 
     static Config load(const std::filesystem::path& path);
+    // Replaces the file only once the new one is complete.
     void          save(const std::filesystem::path& path) const;
 
     static std::filesystem::path defaultPath();

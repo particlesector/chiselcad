@@ -1,5 +1,8 @@
 #include "DiagnosticsPanel.h"
+
 #include "ExternalEditor.h"
+#include "util/PathUtf8.h"
+
 #include <imgui.h>
 
 namespace chisel::editor {
@@ -42,7 +45,7 @@ void DiagnosticsPanel::drawInline() {
 
             if (ImGui::Selectable(label)) {
                 std::filesystem::path filePath =
-                    d.filePath.empty() ? m_scadPath : std::filesystem::path(d.filePath);
+                    d.filePath.empty() ? m_scadPath : util::utf8ToPath(d.filePath);
                 if (!filePath.empty())
                     openInExternalEditor(filePath,
                         static_cast<int>(d.loc.line + 1),
