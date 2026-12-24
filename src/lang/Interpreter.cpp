@@ -3,15 +3,18 @@
 #include "DegreeTrig.h"
 #include "util/Stack.h"
 #include "util/Utf8.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <random>
 #include <string_view>
+#include <unordered_map>
 
 static constexpr double kPi = 3.14159265358979323846;
 
@@ -19,6 +22,7 @@ namespace chisel::lang {
 
 using chisel::util::decodeUtf8At;
 using chisel::util::encodeUtf8;
+using chisel::util::isCharacter;
 
 // ---------------------------------------------------------------------------
 // UTF-8 helpers backing len()/indexing on strings: OpenSCAD counts and indexes
@@ -177,6 +181,68 @@ static bool valEqRec(const Value& a, const Value& b) {
     if (a.isFunction())
         return a.asClosure() == b.asClosure(); // identity: same closure instance
     return a.isUndef(); // both Undef, since tags already matched
+}
+
+// ---------------------------------------------------------------------------
+// Ordering for <, <=, > and >=: strings by code point (which is the order of
+// their UTF-8 bytes), false before true, lists and ranges by their first
+// difference, and a list before a longer one that starts with it. A NaN is
+// neither less than, equal to nor greater than anything. nullopt if the two
+// can't be compared, e.g. a number with a string.
+// ---------------------------------------------------------------------------
+static std::optional<std::partial_ordering> compareValues(const Value& a, const Value& b) {
+    if (a.tag() != b.tag())
+        return std::nullopt;
+    switch (a.tag()) {
+    case Value::Tag::Number:
+        return a.asNumber() <=> b.asNumber();
+    case Value::Tag::Bool:
+        return a.asBool() <=> b.asBool();
+    case Value::Tag::String:
+        return a.asString().compare(b.asString()) <=> 0;
+    case Value::Tag::Range: {
+        const Value::Range& x = a.asRange();
+        const Value::Range& y = b.asRange();
+        if (const auto order = x.start <=> y.start; order != 0)
+            return order;
+        if (const auto order = x.step <=> y.step; order != 0)
+            return order;
+        return x.end <=> y.end;
+    }
+    case Value::Tag::Vector: {
+        checkNesting();
+        const auto& x = a.asVec();
+        const auto& y = b.asVec();
+        for (std::size_t i = 0; i < std::min(x.size(), y.size()); ++i)
+            if (const auto order = compareValues(x[i], y[i]); !order || *order != 0)
+                return order;
+        return x.size() <=> y.size();
+    }
+    case Value::Tag::Function:
+    case Value::Tag::Undef:
+        break;
+    }
+    return std::nullopt;
+}
+
+static const char* typeName(const Value& v) {
+    switch (v.tag()) {
+    case Value::Tag::Number:
+        return "number";
+    case Value::Tag::Bool:
+        return "bool";
+    case Value::Tag::String:
+        return "string";
+    case Value::Tag::Range:
+        return "range";
+    case Value::Tag::Vector:
+        return "vector";
+    case Value::Tag::Function:
+        return "function";
+    case Value::Tag::Undef:
+        break;
+    }
+    return "undefined";
 }
 
 // ---------------------------------------------------------------------------
@@ -843,17 +909,34 @@ Value Interpreter::evaluateNode(const ExprNode& expr) {
             default: break;
             }
 
-            // Ordering (number × number)
-            if (lv.isNumber() && rv.isNumber()) {
-                const double l = lv.asNumber(), r = rv.asNumber();
-                switch (node.op) {
-                case BinaryExpr::Op::Lt: return Value::fromBool(l < r);
-                case BinaryExpr::Op::Le: return Value::fromBool(l <= r);
-                case BinaryExpr::Op::Gt: return Value::fromBool(l > r);
-                case BinaryExpr::Op::Ge: return Value::fromBool(l >= r);
-                default: break;
-                }
+            const auto order = compareValues(lv, rv);
+            const char* symbol = "";
+            switch (node.op) {
+            case BinaryExpr::Op::Lt:
+                if (order)
+                    return Value::fromBool(*order < 0);
+                symbol = "<";
+                break;
+            case BinaryExpr::Op::Le:
+                if (order)
+                    return Value::fromBool(*order <= 0);
+                symbol = "<=";
+                break;
+            case BinaryExpr::Op::Gt:
+                if (order)
+                    return Value::fromBool(*order > 0);
+                symbol = ">";
+                break;
+            case BinaryExpr::Op::Ge:
+                if (order)
+                    return Value::fromBool(*order >= 0);
+                symbol = ">=";
+                break;
+            default:
+                break;
             }
+            warn(node.loc, std::string("undefined operation (") + typeName(lv) + " " + symbol +
+                               " " + typeName(rv) + ")");
             return Value::undef();
         }
 
@@ -1367,35 +1450,102 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
     auto num = [&](std::size_t i) -> double {
         return (i < args.size() && args[i].isNumber()) ? args[i].asNumber() : 0.0;
     };
+    // Whether the first `count` arguments are numbers, with a warning if not: a
+    // misspelled variable would otherwise become 0 without a hint.
+    auto areNumbers = [&](std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (i < args.size() && args[i].isNumber())
+                continue;
+            warn(loc,
+                 name + "(): argument " + std::to_string(i + 1) +
+                     (i < args.size() ? std::string(" must be a number, not ") + typeName(args[i])
+                                      : std::string(" is missing")));
+            return false;
+        }
+        return true;
+    };
 
-    // ---- Math ----
+    // ---- Math and trig (degrees) ----
     // A domain-erroring math result (e.g. sqrt(-1), ln(0)) is a legitimate
     // nan/inf Number, not undef — matching real OpenSCAD, which lets these
     // propagate as IEEE 754 values (confirmed against a live 2021.01 build:
     // sqrt(-1) => nan, ln(0) => -inf, etc.), not collapse to undef.
-    if (name == "abs")   return args.size() >= 1 ? Value::fromNumber(std::abs(num(0)))  : Value::undef();
-    if (name == "sqrt")  return args.size() >= 1 ? Value::fromNumber(std::sqrt(num(0))) : Value::undef();
-    if (name == "pow")   return args.size() >= 2 ? Value::fromNumber(std::pow(num(0), num(1))) : Value::undef();
-    if (name == "floor") return args.size() >= 1 ? Value::fromNumber(std::floor(num(0))) : Value::undef();
-    if (name == "ceil")  return args.size() >= 1 ? Value::fromNumber(std::ceil(num(0)))  : Value::undef();
-    if (name == "round") return args.size() >= 1 ? Value::fromNumber(std::round(num(0))) : Value::undef();
-    if (name == "exp")   return args.size() >= 1 ? Value::fromNumber(std::exp(num(0)))  : Value::undef();
-    // OpenSCAD's log() is base-10; natural log is the separate ln() builtin
-    // (easy to get backwards since C's log() is natural log).
-    if (name == "log")   return args.size() >= 1 ? Value::fromNumber(std::log10(num(0))): Value::undef();
-    if (name == "ln")    return args.size() >= 1 ? Value::fromNumber(std::log(num(0)))  : Value::undef();
-    if (name == "sign")  return args.size() >= 1
-                               ? Value::fromNumber(num(0) > 0.0 ? 1.0 : num(0) < 0.0 ? -1.0 : 0.0)
-                               : Value::undef();
-
-    // ---- Trig (degrees) ----
-    if (name == "sin")   return args.size() >= 1 ? Value::fromNumber(sinDegrees(num(0))) : Value::undef();
-    if (name == "cos")   return args.size() >= 1 ? Value::fromNumber(cosDegrees(num(0))) : Value::undef();
-    if (name == "tan")   return args.size() >= 1 ? Value::fromNumber(tanDegrees(num(0))) : Value::undef();
-    if (name == "asin")  return args.size() >= 1 ? Value::fromNumber(asinDegrees(num(0))) : Value::undef();
-    if (name == "acos")  return args.size() >= 1 ? Value::fromNumber(acosDegrees(num(0))) : Value::undef();
-    if (name == "atan")  return args.size() >= 1 ? Value::fromNumber(atanDegrees(num(0))) : Value::undef();
-    if (name == "atan2") return args.size() >= 2 ? Value::fromNumber(atan2Degrees(num(0), num(1))) : Value::undef();
+    using Unary = double (*)(double);
+    static const std::unordered_map<std::string_view, Unary> kUnary = {
+        {"abs",
+         [](double x) {
+             return std::abs(x);
+         }},
+        {"sqrt",
+         [](double x) {
+             return std::sqrt(x);
+         }},
+        {"floor",
+         [](double x) {
+             return std::floor(x);
+         }},
+        {"ceil",
+         [](double x) {
+             return std::ceil(x);
+         }},
+        {"round",
+         [](double x) {
+             return std::round(x);
+         }},
+        {"exp",
+         [](double x) {
+             return std::exp(x);
+         }},
+        {"ln",
+         [](double x) {
+             return std::log(x);
+         }},
+        {"sign",
+         [](double x) {
+             return x > 0.0 ? 1.0 : x < 0.0 ? -1.0 : 0.0;
+         }},
+        {"sin",
+         [](double x) {
+             return sinDegrees(x);
+         }},
+        {"cos",
+         [](double x) {
+             return cosDegrees(x);
+         }},
+        {"tan",
+         [](double x) {
+             return tanDegrees(x);
+         }},
+        {"asin",
+         [](double x) {
+             return asinDegrees(x);
+         }},
+        {"acos",
+         [](double x) {
+             return acosDegrees(x);
+         }},
+        {"atan",
+         [](double x) {
+             return atanDegrees(x);
+         }},
+    };
+    if (const auto it = kUnary.find(name); it != kUnary.end())
+        return areNumbers(1) ? Value::fromNumber(it->second(num(0))) : Value::undef();
+    if (name == "pow")
+        return areNumbers(2) ? Value::fromNumber(std::pow(num(0), num(1))) : Value::undef();
+    if (name == "atan2")
+        return areNumbers(2) ? Value::fromNumber(atan2Degrees(num(0), num(1))) : Value::undef();
+    // log(x) is base-10, unlike C's; the natural logarithm is ln().
+    if (name == "log") {
+        if (args.size() < 2)
+            return areNumbers(1) ? Value::fromNumber(std::log10(num(0))) : Value::undef();
+        if (!areNumbers(2))
+            return Value::undef();
+        // log(base, x). Rounding errors would make log(2, 8) slightly less than
+        // 3 with some logarithms, and its floor() 2.
+        const double base = num(0), x = num(1);
+        return Value::fromNumber(base == 2.0 ? std::log2(x) : std::log10(x) / std::log10(base));
+    }
 
     // ---- min/max — variadic ----
     if (name == "min" || name == "max") {
@@ -1502,12 +1652,26 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         return Value::fromString(std::move(out));
     }
     if (name == "chr") {
-        if (args.size() >= 1 && args[0].isNumber()) {
-            double v = args[0].asNumber();
-            if (std::isfinite(v) && v >= 0 && v <= 0x10FFFF)
-                return Value::fromString(encodeUtf8(static_cast<uint32_t>(v)));
-        }
-        return Value::undef();
+        // The characters of all arguments, including those in lists and ranges.
+        // Anything that isn't a character is left out.
+        std::string out;
+        auto append = [&](const Value& v, const auto& self) -> void {
+            if (v.isNumber()) {
+                const double n = v.asNumber();
+                if (n >= 1.0 && n < 0x110000 && isCharacter(static_cast<uint32_t>(n)))
+                    out += encodeUtf8(static_cast<uint32_t>(n));
+            } else if (v.isVector()) {
+                checkNesting();
+                for (const Value& e : v.asVec())
+                    self(e, self);
+            } else if (v.isRange()) {
+                for (const Value& e : expandRange(v.asRange(), loc, "in chr()"))
+                    self(e, self);
+            }
+        };
+        for (const Value& arg : args)
+            append(arg, append);
+        return Value::fromString(std::move(out));
     }
     if (name == "ord") {
         if (args.size() >= 1 && args[0].isString() && !args[0].asString().empty()) {
@@ -1577,7 +1741,10 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
     // ---- Type predicates ----
     if (name == "is_undef")  return args.size() >= 1 ? Value::fromBool(args[0].isUndef())  : Value::undef();
     if (name == "is_bool")   return args.size() >= 1 ? Value::fromBool(args[0].isBool())   : Value::undef();
-    if (name == "is_num")    return args.size() >= 1 ? Value::fromBool(args[0].isNumber()) : Value::undef();
+    if (name == "is_num")
+        return args.size() >= 1
+                   ? Value::fromBool(args[0].isNumber() && !std::isnan(args[0].asNumber()))
+                   : Value::undef();
     if (name == "is_string") return args.size() >= 1 ? Value::fromBool(args[0].isString()) : Value::undef();
     if (name == "is_list")   return args.size() >= 1 ? Value::fromBool(args[0].isVector()) : Value::undef();
     if (name == "is_function") return args.size() >= 1 ? Value::fromBool(args[0].isFunction()) : Value::undef();
@@ -1624,7 +1791,12 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         int indexCol = 0;
         if (args.size() >= 4 && args[3].isNumber()) indexCol = static_cast<int>(args[3].asNumber());
 
-        std::size_t targetSize = target.isString() ? target.asString().size() : target.asVec().size();
+        // One value per character of a string, so that positions are the same as
+        // in s[i] and len(s).
+        const std::vector<Value> targetChars =
+            target.isString() ? iterationValues(target, loc) : std::vector<Value>{};
+        const std::size_t targetSize =
+            target.isString() ? targetChars.size() : target.asVec().size();
         // needleIsVector: a vector needle (as opposed to a scalar/string
         // char) is compared against the *whole* row rather than a single
         // extracted column, even at the default index_col_num=0 — matching
@@ -1632,7 +1804,7 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         // index 1 by comparing whole rows, not row[0].
         auto elementAt = [&](std::size_t i, bool needleIsVector) -> Value {
             if (target.isString())
-                return Value::fromString(std::string(1, target.asString()[i]));
+                return targetChars[i];
             const Value& e = target.asVec()[i];
             if (e.isVector()) {
                 if (indexCol == -1 || needleIsVector) return e; // compare against the whole row
@@ -1666,10 +1838,11 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         // against search("e", "abcdabcd", 0) == [[]] for the nested case).
         //
         // With the default num_returns_per_match=1, each decomposed element's
-        // result is inlined directly into the outer vector — a found index,
-        // or [] if that element had no match (matching OpenSCAD:
-        // search("abe", table) == [0, 1, 8], search([1,3,1000], table) ==
-        // [0, 1, []]). Any other num_returns_per_match (0 = all matches, or
+        // result is inlined directly into the outer vector as the found index
+        // (matching OpenSCAD: search("abe", table) == [0, 1, 8]). For an element
+        // without a match, a list gives [] (search([1,3,1000], table) ==
+        // [0, 1, []]), but a character of a string is left out
+        // (search("az", [["a",1]]) == [0]). Any other num_returns_per_match (0 = all matches, or
         // >1) instead nests each element's matches in its own sub-vector
         // (search("abe", table, 0) == [[0,4,9,10], [1,5], [8]]).
         //
@@ -1678,23 +1851,23 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         // match_value can be matched as one unit against table rows rather
         // than decomposed per-element — so the per-element decomposition
         // above must not kick in for it.
-        bool decomposeString = matchVal.isString() &&
-            (matchVal.asString().size() > 1 || numReturns != 1);
+        const std::vector<Value> matchChars =
+            matchVal.isString() ? iterationValues(matchVal, loc) : std::vector<Value>{};
+        bool decomposeString = matchVal.isString() && (matchChars.size() > 1 || numReturns != 1);
         bool decompose = indexCol != -1 && (decomposeString || matchVal.isVector());
         if (decompose) {
             std::vector<Value> outer;
             auto pushNeedle = [&](const Value& needle) {
                 auto matches = searchOne(needle);
-                if (numReturns == 1)
-                    outer.push_back(matches.empty() ? Value::fromVec({}) : matches[0]);
-                else
+                if (numReturns != 1)
                     outer.push_back(Value::fromVec(std::move(matches)));
+                else if (!matches.empty())
+                    outer.push_back(matches[0]);
+                else if (!matchVal.isString())
+                    outer.push_back(Value::fromVec({}));
             };
-            if (matchVal.isString()) {
-                for (char c : matchVal.asString()) pushNeedle(Value::fromString(std::string(1, c)));
-            } else {
-                for (const auto& needle : matchVal.asVec()) pushNeedle(needle);
-            }
+            for (const Value& needle : matchVal.isString() ? matchChars : matchVal.asVec())
+                pushNeedle(needle);
             return Value::fromVec(std::move(outer));
         }
         return Value::fromVec(searchOne(matchVal));
