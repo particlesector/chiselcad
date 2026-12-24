@@ -1079,12 +1079,28 @@ TEST_CASE("Interp:a range literal is truthy", "[interp][bugfix]") {
     REQUIRE(bool(evalVal("[0:5]")) == true);
 }
 
-TEST_CASE("Interp:indexing into a range yields the nth expanded value", "[interp][bugfix]") {
-    REQUIRE(evalNum("[0:2:10][3]") == Approx(6.0));
+// As in OpenSCAD 2021.01
+TEST_CASE("Interp:indexing into a range yields its start, step and end", "[interp][bugfix]") {
+    CHECK(evalNum("[5:2:20][0]") == 5);
+    CHECK(evalNum("[5:2:20][1]") == 2);
+    CHECK(evalNum("[5:2:20][2]") == 20);
+    CHECK(evalNum("[1:3][1]") == 1);
+    CHECK(evalNum("[5:2:20][2.9]") == 20);
+    // Even if there are no values, or endless ones
+    CHECK(evalNum("[3:1:0][2]") == 0);
+    CHECK(evalVal("[0:1/0][2]").asNumber() == std::numeric_limits<double>::infinity());
+    for (const char* index : {"3", "-1", "1/0", "0/0", "\"a\"", "true", "undef"}) {
+        INFO(index);
+        CHECK(evalVal(std::string("[5:2:20][") + index + "]").isUndef());
+    }
 }
 
-TEST_CASE("Interp:indexing past the end of a range is undef", "[interp][bugfix]") {
-    REQUIRE(evalVal("[0:2:10][100]").isUndef());
+TEST_CASE("Interp:an index is rounded towards 0", "[interp][bugfix]") {
+    CHECK(evalNum("[5:2:20][-0.5]") == 5);
+    CHECK(evalNum("[10, 11, 12][-0.5]") == 10);
+    CHECK(evalNum("[10, 11, 12][1.9]") == 11);
+    CHECK(evalVal("[10, 11, 12][-1]").isUndef());
+    CHECK(evalVal("\"abc\"[-0.5]").asString() == "a");
 }
 
 // ---------------------------------------------------------------------------
@@ -2005,9 +2021,6 @@ TEST_CASE("Interp:long ranges and lists are complete", "[interp][issue163]") {
     CHECK(evalNum("len([for (a = [0:1099], b = [0:999]) a])") == 1'100'000);
     CHECK(evalNum("len(rands(0, 1, 3000000))") == 3'000'000);
     CHECK(evalNum("len([0:20000])") == 20001);
-    CHECK(evalNum("[0:20000][15000]") == 15000);
-    CHECK(evalVal("[0:20000][20001]").isUndef());
-    CHECK(evalNum("[5:1/0:10][0]") == 5);
     CHECK(evalNum("len([for (i = [0:999998]) i])") == 999'999);
     // Without adding up rounding errors
     CHECK(evalNum("[for (i = [0:0.1:50000]) i][500000]") == 50000);

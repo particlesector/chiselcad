@@ -882,7 +882,8 @@ Value Interpreter::evaluateNode(const ExprNode& expr) {
             Value idx    = evaluate(*node.index);
             if (!idx.isNumber()) return Value::undef();
             double idxNum = idx.asNumber();
-            if (!std::isfinite(idxNum) || idxNum < 0 ||
+            // Rounded towards 0, so that -0.5 is the first one as well
+            if (!std::isfinite(idxNum) || idxNum <= -1 ||
                 idxNum > static_cast<double>(std::numeric_limits<int>::max()))
                 return Value::undef();
             int i = static_cast<int>(idxNum);
@@ -897,11 +898,14 @@ Value Interpreter::evaluateNode(const ExprNode& expr) {
                 return Value::fromString(std::move(ch));
             }
             if (target.isRange()) {
+                // Its three parts, not the values it stands for
                 const Value::Range& range = target.asRange();
-                const double length = rangeLength(range);
-                if (!std::isfinite(length) || i >= length) return Value::undef();
-                // The step can be infinite, and 0 times that is NaN.
-                return Value::fromNumber(i == 0 ? range.start : range.start + i * range.step);
+                switch (i) {
+                case 0: return Value::fromNumber(range.start);
+                case 1: return Value::fromNumber(range.step);
+                case 2: return Value::fromNumber(range.end);
+                default: return Value::undef();
+                }
             }
             return Value::undef();
         }
