@@ -900,7 +900,8 @@ Value Interpreter::evaluateNode(const ExprNode& expr) {
                 const Value::Range& range = target.asRange();
                 const double length = rangeLength(range);
                 if (!std::isfinite(length) || i >= length) return Value::undef();
-                return Value::fromNumber(range.start + i * range.step);
+                // The step can be infinite, and 0 times that is NaN.
+                return Value::fromNumber(i == 0 ? range.start : range.start + i * range.step);
             }
             return Value::undef();
         }

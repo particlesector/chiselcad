@@ -2007,6 +2007,7 @@ TEST_CASE("Interp:long ranges and lists are complete", "[interp][issue163]") {
     CHECK(evalNum("len([0:20000])") == 20001);
     CHECK(evalNum("[0:20000][15000]") == 15000);
     CHECK(evalVal("[0:20000][20001]").isUndef());
+    CHECK(evalNum("[5:1/0:10][0]") == 5);
     CHECK(evalNum("len([for (i = [0:999998]) i])") == 999'999);
     // Without adding up rounding errors
     CHECK(evalNum("[for (i = [0:0.1:50000]) i][500000]") == 50000);

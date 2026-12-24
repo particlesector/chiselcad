@@ -665,6 +665,9 @@ TEST_CASE("runBuild: 2D hull and minkowski inside an extrusion", "[headless][iss
     for (const auto& [shape, volume] : {
              std::pair<std::string, double>
              {"hull() { square(1); translate([5,0]) square(1); }", 6.0},
+             // As in OpenSCAD, the sum with an empty shape is empty.
+             {"minkowski() { square(10); sphere(1); }", 0.0},
+             {"hull() { square(10); square(0); }", 100.0},
              {"offset(delta=1) hull() { square(1); translate([5,0]) square(1); }", 24.0},
              {"hull() { " + frame + " }", 100.0},
              {"minkowski() { square(5); circle(1); }", 45.9331},

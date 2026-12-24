@@ -2,12 +2,14 @@
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
 #include "lang/SourceLoader.h"
-#include "util/Stack.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 using namespace chisel::lang;
 using namespace chisel::csg;
@@ -3825,11 +3827,38 @@ static std::string repeat(std::string_view text, int count) {
     return out;
 }
 
+// evaluate() with a stack of 8 MiB, whatever the system's limit is. On Windows, the
+// executable has that much anyway.
+static CsgScene evaluateWith8MiBStack(std::string_view src) {
+    struct Job {
+        ParseResult parsed;
+        CsgScene scene;
+    } job{parse(src), {}};
+    auto run = [](void* arg) -> void* {
+        Job& j = *static_cast<Job*>(arg);
+        CsgEvaluator ev;
+        j.scene = ev.evaluate(j.parsed);
+        return nullptr;
+    };
+#ifdef _WIN32
+    run(&job);
+#else
+    pthread_attr_t attr;
+    REQUIRE(pthread_attr_init(&attr) == 0);
+    REQUIRE(pthread_attr_setstacksize(&attr, 8 * 1024 * 1024) == 0);
+    pthread_t thread;
+    REQUIRE(pthread_create(&thread, &attr, run, &job) == 0);
+    pthread_attr_destroy(&attr);
+    REQUIRE(pthread_join(thread, nullptr) == 0);
+#endif
+    return std::move(job.scene);
+}
+
 TEST_CASE("CsgEval:recursion inside nested brackets is an error, not a crash", "[csg][issue152]") {
     const int depth = 300;
-    const auto s = evaluate("function f(n) = n <= 0 ? 0 : " + repeat("[", depth) + "f(n - 1)" +
-                            repeat("]", depth) + repeat("[0]", depth) + " + 1;\n" +
-                            "echo(f(290)); cube(1);");
+    const auto s = evaluateWith8MiBStack(
+        "function f(n) = n <= 0 ? 0 : " + repeat("[", depth) + "f(n - 1)" + repeat("]", depth) +
+        repeat("[0]", depth) + " + 1;\n" + "echo(f(290)); cube(1);");
     CHECK(s.roots.empty());
     CHECK(s.echoMessages.empty());
     REQUIRE(s.evalDiags.size() == 1);
@@ -3839,8 +3868,8 @@ TEST_CASE("CsgEval:recursion inside nested brackets is an error, not a crash", "
 }
 
 TEST_CASE("CsgEval:recursion inside nested blocks is an error, not a crash", "[csg][issue152]") {
-    const auto s = evaluate("module m(n) if (n > 0) " + repeat("union() { ", 400) + "m(n - 1);" +
-                            repeat("}", 400) + "\nm(99); cube(1);");
+    const auto s = evaluateWith8MiBStack("module m(n) if (n > 0) " + repeat("union() { ", 400) +
+                                         "m(n - 1);" + repeat("}", 400) + "\nm(99); cube(1);");
     CHECK(s.roots.empty());
     REQUIRE(s.evalDiags.size() == 1);
     CHECK(s.evalDiags[0].message == "module recursion limit exceeded calling 'm'");
@@ -3891,19 +3920,13 @@ TEST_CASE("CsgEval:child() gives a warning, and can be replaced", "[csg][issue15
 }
 
 TEST_CASE("CsgEval:using a list nested too deeply is an error, not a crash", "[csg][issue152]") {
-    // Deep enough for the stack that there is, which differs between systems: each
-    // level takes more than 32 bytes. f() can't make more than 1,000,000 calls.
-    const std::size_t depth = chisel::util::stackLeft() / 32;
-    if (depth > 900'000)
-        SKIP("The stack is too large to fill");
-    const std::string n = std::to_string(depth);
     const std::string deep = "function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);\n"
-                             "a = f(" + n + "); b = f(" + n + ");\n";
+                             "a = f(200000); b = f(200000);\n";
     CHECK(echoesOf(deep + "echo(len(a));") == std::vector<std::string>{"ECHO: 1"});
     for (const char* use : {"echo(a);", "echo(str(a));", "echo(a == b);", "echo(-a);",
                             "echo(a + b);", "echo(2 * a);", "assert(false, a);"}) {
         INFO(use);
-        const auto s = evaluate(deep + use + " cube(1);");
+        const auto s = evaluateWith8MiBStack(deep + use + " cube(1);");
         CHECK(s.roots.empty());
         CHECK(s.echoMessages.empty());
         REQUIRE(s.evalDiags.size() == 1);
