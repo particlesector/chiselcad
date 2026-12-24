@@ -4,6 +4,8 @@
 #include "util/Stack.h"
 #include "util/Utf8.h"
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -52,78 +54,91 @@ std::string utf8CharAt(const std::string& s, std::size_t codepointIdx) {
 
 } // namespace
 
-// Textual representation used by str() for any argument that isn't itself a
-// top-level string (str()'s caller special-cases that: a bare string arg is
-// appended verbatim/unquoted, but a string nested inside a vector — handled
-// here — is quoted, matching OpenSCAD: str("hi") == "hi" but
-// str([1,"hi"]) == "[1, \"hi\"]"). formatEchoValue() below is the echo()/
-// assert() counterpart.
-static std::string formatValueRec(const Value& v) {
-    if (v.isNumber()) {
-        double n = v.asNumber();
-        if (std::isnan(n)) return "nan";
-        if (std::isinf(n)) return n < 0 ? "-inf" : "inf";
-        char buf[32];
-        constexpr double kMaxExactInt = 9.007199254740992e15; // 2^53
-        if (std::abs(n) < kMaxExactInt && n == static_cast<long long>(n))
-            std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(n));
-        else
-            std::snprintf(buf, sizeof(buf), "%g", n);
-        return buf;
+// A number as echo() and str() print it: with six significant digits, and in full
+// from 0.00001 up to 999999. The same as OpenSCAD 2021.01.
+static std::string formatNumber(double n) {
+    if (std::isnan(n))
+        return "nan";
+    if (std::isinf(n))
+        return n < 0 ? "-inf" : "inf";
+    if (n == 0.0)
+        return "0"; // also for -0
+
+    constexpr int kDigits = 6;
+    // "d.ddde+dd", with that many decimals
+    auto scientific = [](double v, int decimals) {
+        std::array<char, 64> buf;
+        const auto end = std::to_chars(buf.data(), buf.data() + buf.size(), v,
+                                       std::chars_format::scientific, decimals);
+        return std::string(buf.data(), end.ptr);
+    };
+    // OpenSCAD rounds a number exactly half-way between two others away from zero,
+    // but to_chars() to the even one: 123456.5 becomes 123457, not 123456.
+    std::string text = scientific(std::abs(n), 40);
+    const std::string_view rest = std::string_view(text).substr(kDigits + 1, 41 - kDigits);
+    double rounded = std::abs(n);
+    if (rest[0] == '5' && rest.find_first_not_of('0', 1) == std::string_view::npos)
+        rounded = std::nextafter(rounded, std::numeric_limits<double>::infinity());
+    text = scientific(rounded, kDigits - 1);
+
+    const std::size_t e = text.find('e');
+    const int exponent = std::stoi(text.substr(e + 1));
+    std::string digits = text.substr(0, 1) + text.substr(2, e - 2);
+    digits.erase(digits.find_last_not_of('0') + 1);
+
+    std::string out = n < 0 ? "-" : "";
+    if (exponent < -5 || exponent >= kDigits) {
+        out += digits.substr(0, 1);
+        if (digits.size() > 1)
+            out += "." + digits.substr(1);
+        return out + (exponent < 0 ? "e-" : "e+") + std::to_string(std::abs(exponent));
     }
-    if (v.isBool())   return v.asBool() ? "true" : "false";
-    if (v.isString()) return "\"" + v.asString() + "\"";
-    if (v.isVector()) {
-        std::string s = "[";
-        for (std::size_t i = 0; i < v.asVec().size(); ++i) {
-            if (i > 0) s += ", ";
-            s += formatValueRec(v.asVec()[i]);
-        }
-        return s + "]";
-    }
-    if (v.isRange())
-        return "[" + formatValueRec(Value::fromNumber(v.asRange().start)) + " : " +
-               formatValueRec(Value::fromNumber(v.asRange().step)) + " : " +
-               formatValueRec(Value::fromNumber(v.asRange().end)) + "]";
-    if (v.isFunction()) {
-        std::string s = "function(";
-        if (v.asClosure() && v.asClosure()->def) {
-            const auto& params = v.asClosure()->def->params;
-            for (std::size_t i = 0; i < params.size(); ++i) {
-                if (i > 0) s += ", ";
-                s += params[i].name;
-            }
-        }
-        return s + ")";
-    }
-    return "undef";
+    if (exponent < 0)
+        return out + "0." + std::string(static_cast<std::size_t>(-exponent - 1), '0') + digits;
+    const std::size_t whole = static_cast<std::size_t>(exponent) + 1;
+    if (digits.size() <= whole)
+        return out + digits + std::string(whole - digits.size(), '0');
+    return out + digits.substr(0, whole) + "." + digits.substr(whole);
 }
 
-// Same shape as formatValueRec(), except that integral numbers of 1e15 and
-// beyond print in %g form (1e+15), as real OpenSCAD's echo() does.
+// str() uses this as well, except for an argument that is a string itself: that's
+// added without the quotes.
 std::string formatEchoValue(const Value& v) {
-    if (v.isNumber()) {
-        const double n = v.asNumber();
-        if (std::isfinite(n) && std::abs(n) >= 1e15) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%g", n);
-            return buf;
-        }
-        return formatValueRec(v);
-    }
-    if (v.isVector()) {
+    switch (v.tag()) {
+    case Value::Tag::Number:
+        return formatNumber(v.asNumber());
+    case Value::Tag::Bool:
+        return v.asBool() ? "true" : "false";
+    case Value::Tag::String:
+        return "\"" + v.asString() + "\"";
+    case Value::Tag::Vector: {
         std::string s = "[";
-        for (std::size_t i = 0; i < v.asVec().size(); ++i) {
-            if (i > 0) s += ", ";
-            s += formatEchoValue(v.asVec()[i]);
+        for (const Value& e : v.asVec()) {
+            if (s.size() > 1)
+                s += ", ";
+            s += formatEchoValue(e);
         }
         return s + "]";
     }
-    if (v.isRange())
-        return "[" + formatEchoValue(Value::fromNumber(v.asRange().start)) + " : " +
-               formatEchoValue(Value::fromNumber(v.asRange().step)) + " : " +
-               formatEchoValue(Value::fromNumber(v.asRange().end)) + "]";
-    return formatValueRec(v);
+    case Value::Tag::Range: {
+        const auto& [start, step, end] = v.asRange();
+        return "[" + formatNumber(start) + " : " + formatNumber(step) + " : " + formatNumber(end) +
+               "]";
+    }
+    case Value::Tag::Function: {
+        std::string s = "function(";
+        if (v.asClosure() && v.asClosure()->def)
+            for (const auto& param : v.asClosure()->def->params) {
+                if (s.back() != '(')
+                    s += ", ";
+                s += param.name;
+            }
+        return s + ")";
+    }
+    case Value::Tag::Undef:
+        break;
+    }
+    return "undef";
 }
 
 // Structural equality used by the `==`/`!=` fallback for non-numeric,
@@ -1442,10 +1457,7 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
     if (name == "str") {
         std::string out;
         for (const auto& arg : args)
-            // A bare string argument is appended unquoted; every other type
-            // (including a string nested inside a vector/range) goes through
-            // the quoting/bracketing formatter — see formatValueRec.
-            out += arg.isString() ? arg.asString() : formatValueRec(arg);
+            out += arg.isString() ? arg.asString() : formatEchoValue(arg);
         return Value::fromString(std::move(out));
     }
     if (name == "chr") {

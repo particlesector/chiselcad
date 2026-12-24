@@ -15,7 +15,7 @@
 namespace chisel::lang {
 
 // Formats a value the way echo() prints it (strings quoted, ranges spelled
-// `[start : step : end]`) — also used for assert() messages.
+// `[start : step : end]`) — also used for assert() messages and str().
 std::string formatEchoValue(const Value& v);
 
 // ---------------------------------------------------------------------------
