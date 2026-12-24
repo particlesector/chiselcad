@@ -2,13 +2,16 @@
 
 #include "csg/CsgEvaluator.h"
 #include "csg/MeshEvaluator.h"
+#include "export/StlExporter.h"
 #include "lang/Interpreter.h"
 #include "lang/SourceLoader.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <glm/glm.hpp>
 #include <manifold/manifold.h>
+#include <new>
 #include <spdlog/spdlog.h>
 
 namespace chisel::app {
@@ -55,12 +58,31 @@ static void manifoldToMesh(const manifold::Manifold& m, const glm::vec3& tint,
     }
 }
 
-BuildResult runBuild(const std::filesystem::path& path,
-                      const ViewportState& viewport,
-                      const BuildOptions& options,
-                      csg::MeshCache& cache,
-                      const ProgressFn& onProgress,
-                      const AbortFn& shouldAbort) {
+// Whether any two of the meshes might share some space: their bounding boxes
+// overlap or touch.
+static bool anyBoxesTouch(const std::vector<manifold::Manifold>& meshes) {
+    std::vector<manifold::Box> boxes;
+    boxes.reserve(meshes.size());
+    for (const auto& m : meshes)
+        if (!m.IsEmpty())
+            boxes.push_back(m.BoundingBox());
+    // Sorted by x, so that each box is only compared with the few that begin
+    // before it ends.
+    std::sort(boxes.begin(), boxes.end(),
+              [](const auto& a, const auto& b) { return a.min.x < b.min.x; });
+    for (std::size_t i = 0; i < boxes.size(); ++i)
+        for (std::size_t j = i + 1; j < boxes.size() && boxes[j].min.x <= boxes[i].max.x; ++j)
+            if (boxes[i].DoesOverlap(boxes[j]))
+                return true;
+    return false;
+}
+
+// The pipeline itself. Whatever it throws is reported by runBuild(), together with
+// the diagnostics that are in `result` by then.
+static void runBuildSteps(BuildResult& result, const std::filesystem::path& path,
+                          const ViewportState& viewport, const BuildOptions& options,
+                          csg::MeshCache& cache, const ProgressFn& onProgress,
+                          const AbortFn& shouldAbort) {
     using Clock = std::chrono::steady_clock;
     auto t0 = Clock::now();
     auto elapsedMs = [&] {
@@ -71,8 +93,6 @@ BuildResult runBuild(const std::filesystem::path& path,
         if (onProgress)
             onProgress(p);
     };
-
-    BuildResult result;
 
     // ---- Phase: Parsing ----
     progress(BuildPhase::Parsing);
@@ -103,11 +123,11 @@ BuildResult runBuild(const std::filesystem::path& path,
     if (hasError) {
         result.errorMsg = "Parse errors";
         progress(BuildPhase::Error);
-        return result;
+        return;
     }
 
     if (aborted())
-        return result;
+        return;
 
     // ---- Phase: Evaluating CSG ----
     progress(BuildPhase::Evaluating);
@@ -137,25 +157,18 @@ BuildResult runBuild(const std::filesystem::path& path,
         result.diags.push_back(std::move(d));
 
     if (aborted())
-        return result;
+        return;
 
     // ---- Phase: Meshing (Manifold — the slow part) ----
     progress(BuildPhase::Meshing);
     csg::MeshEvaluator meshEval(cache);
     meshEval.useManifoldSphere = options.useManifoldSphere;
-    std::vector<manifold::Manifold> rootMeshes;
-    try {
-        rootMeshes = meshEval.evaluate(scene);
-    } catch (const std::exception& e) {
-        result.errorMsg = std::string("Mesh error: ") + e.what();
-        progress(BuildPhase::Error);
-        return result;
-    }
+    const std::vector<manifold::Manifold> rootMeshes = meshEval.evaluate(scene);
     for (auto& d : meshEval.diagnostics())
         result.diags.push_back(d);
 
     if (aborted())
-        return result;
+        return;
 
     // ---- Phase: Converting to vertex buffers ----
     progress(BuildPhase::Converting);
@@ -174,16 +187,6 @@ BuildResult runBuild(const std::filesystem::path& path,
         const bool isBackground = ri >= scene.roots.size();
         const auto& m = rootMeshes[ri];
         rootVertStart.push_back(static_cast<uint32_t>(result.verts.size()));
-
-        if (!isBackground) {
-            result.volume += m.Volume();
-            result.surfaceArea += m.SurfaceArea();
-
-            auto rawMesh = m.GetMeshGL();
-            result.triCount += static_cast<uint32_t>(rawMesh.triVerts.size() / 3);
-            result.vertCount += static_cast<uint32_t>(
-                rawMesh.numProp > 0 ? rawMesh.vertProperties.size() / rawMesh.numProp : 0);
-        }
 
         const csg::CsgNode& srcNode =
             isBackground ? *scene.backgroundRoots[ri - scene.roots.size()] : *scene.roots[ri];
@@ -208,6 +211,34 @@ BuildResult runBuild(const std::filesystem::path& path,
     }
     if (scene.backgroundRoots.empty())
         result.realIndexCount = static_cast<uint32_t>(result.indices.size());
+
+    // ---- The model as a whole: the union of the roots ----
+    // OpenSCAD has an implicit union() around the file. The roots are only merged
+    // for the statistics and the export, and only if it can make a difference.
+    std::vector<manifold::Manifold> model(
+        rootMeshes.begin(), rootMeshes.begin() + static_cast<std::ptrdiff_t>(scene.roots.size()));
+    if (aborted())
+        return;
+    if (anyBoxesTouch(model)) {
+        manifold::Manifold merged = manifold::Manifold::BatchBoolean(model, manifold::OpType::Add);
+        if (merged.Status() == manifold::Manifold::Error::NoError) {
+            manifoldToMesh(merged, render::kDefaultVertexColor, result.mergedVerts,
+                           result.mergedIndices);
+            model.assign(1, std::move(merged));
+        } else {
+            lang::Diagnostic warn;
+            warn.level = lang::DiagLevel::Warning;
+            warn.message = "Overlapping top-level objects could not be merged; volume, area and "
+                           "STL export count them separately";
+            result.diags.push_back(std::move(warn));
+        }
+    }
+    for (const auto& m : model) {
+        result.volume += m.Volume();
+        result.surfaceArea += m.SurfaceArea();
+        result.triCount += static_cast<uint32_t>(m.NumTri());
+        result.vertCount += static_cast<uint32_t>(m.NumVert());
+    }
 
     // ---- Optional: pairwise overlap detection ----
     // Background ('%') roots are deliberately excluded: overlapping a
@@ -235,7 +266,7 @@ BuildResult runBuild(const std::filesystem::path& path,
 
         for (std::size_t i = 0; i < scene.roots.size(); ++i) {
             if (aborted())
-                return result;
+                return;
             auto [mn1, mx1] = rootAABB(i);
             for (std::size_t j = i + 1; j < scene.roots.size(); ++j) {
                 auto [mn2, mx2] = rootAABB(j);
@@ -278,8 +309,40 @@ BuildResult runBuild(const std::filesystem::path& path,
         "[mesh] Render: {:.3f}s  |  {} facets  |  {} vertices  |  volume: {:.4f}  |  area: {:.4f}",
         result.elapsedMs / 1000.0, fmtN(result.triCount), fmtN(result.vertCount), result.volume,
         result.surfaceArea);
+}
 
-    return result;
+BuildResult runBuild(const std::filesystem::path& path, const ViewportState& viewport,
+                     const BuildOptions& options, csg::MeshCache& cache,
+                     const ProgressFn& onProgress, const AbortFn& shouldAbort) {
+    BuildResult result;
+    // Nothing may escape: in the GUI this runs on a thread of its own, where an
+    // exception ends the application.
+    try {
+        runBuildSteps(result, path, viewport, options, cache, onProgress, shouldAbort);
+        return result;
+    } catch (const std::bad_alloc&) {
+        result.errorMsg = "Not enough memory to build this model";
+    } catch (const std::exception& e) {
+        result.errorMsg = std::string("Build failed: ") + e.what();
+    }
+    BuildResult failed; // without any half-finished geometry
+    failed.errorMsg = std::move(result.errorMsg);
+    failed.diags = std::move(result.diags);
+    lang::Diagnostic d;
+    d.level = lang::DiagLevel::Error;
+    d.message = failed.errorMsg;
+    failed.diags.push_back(std::move(d));
+    if (onProgress)
+        onProgress(BuildPhase::Error);
+    return failed;
+}
+
+std::string exportStl(const BuildResult& result, const std::filesystem::path& outPath) {
+    if (!result.mergedIndices.empty())
+        return io::exportBinaryStl(outPath, result.mergedVerts, result.mergedIndices);
+    const std::vector<uint32_t> realIndices(result.indices.begin(),
+                                            result.indices.begin() + result.realIndexCount);
+    return io::exportBinaryStl(outPath, result.verts, realIndices);
 }
 
 } // namespace chisel::app

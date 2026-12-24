@@ -174,6 +174,8 @@ void Application::run() {
                 m_meshVerts      = result->verts;
                 m_meshIndices    = result->indices;
                 m_realIndexCount = result->realIndexCount;
+                m_mergedVerts = std::move(result->mergedVerts);
+                m_mergedIndices = std::move(result->mergedIndices);
                 m_renderer.uploadMesh(m_ctx, m_vma, result->verts, result->indices);
             }
         }
@@ -371,6 +373,8 @@ void Application::loadStlFile(const std::filesystem::path& path) {
     m_meshVerts      = mesh.verts;
     m_meshIndices    = mesh.indices;
     m_realIndexCount = static_cast<uint32_t>(mesh.indices.size());
+    m_mergedVerts.clear();
+    m_mergedIndices.clear();
 
     // Compute AABB and fit camera
     glm::vec3 bmin{ 1e30f,  1e30f,  1e30f};
@@ -405,7 +409,9 @@ void Application::exportStl() {
         m_meshIndices.begin(),
         m_meshIndices.begin() + std::min<size_t>(m_realIndexCount, m_meshIndices.size()));
 
-    auto err = io::exportBinaryStl(outPath, m_meshVerts, exportIndices);
+    auto err = m_mergedIndices.empty()
+                   ? io::exportBinaryStl(outPath, m_meshVerts, exportIndices)
+                   : io::exportBinaryStl(outPath, m_mergedVerts, m_mergedIndices);
     if (!err.empty()) {
         m_exportError = err;
         spdlog::error("STL export failed: {}", err);

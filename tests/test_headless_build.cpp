@@ -3,6 +3,7 @@
 #include "csg/CsgEvaluator.h"
 #include "csg/MeshCache.h"
 #include "csg/MeshEvaluator.h"
+#include "import/StlLoader.h"
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
 
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -751,4 +753,53 @@ TEST_CASE("runBuild: a polyhedron with concave faces", "[headless][issue172]") {
     CHECK(result.ok());
     CHECK(result.volume == Approx(2500.0));
     CHECK(result.surfaceArea == Approx(1600.0));
+}
+
+// The volume inside an exported STL file, which counts overlapping parts twice.
+static double exportedVolume(const BuildResult& result) {
+    const auto path = std::filesystem::temp_directory_path() / "chiselcad_export_test.stl";
+    REQUIRE(exportStl(result, path).empty());
+    const auto mesh = chisel::io::loadStlRaw(path);
+    std::filesystem::remove(path);
+    REQUIRE(mesh.error.empty());
+    double volume = 0.0;
+    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+        volume += glm::dot(mesh.positions[mesh.indices[i]],
+                           glm::cross(mesh.positions[mesh.indices[i + 1]],
+                                      mesh.positions[mesh.indices[i + 2]])) /
+                  6.0;
+    return volume;
+}
+
+TEST_CASE("runBuild: overlapping top-level objects are merged for the export",
+          "[headless][issue173]") {
+    const auto overlapping = buildSource("cube(10); translate([5, 0, 0]) cube(10);");
+    CHECK(overlapping.volume == Approx(1500.0));
+    CHECK(overlapping.surfaceArea == Approx(800.0));
+    CHECK(exportedVolume(overlapping) == Approx(1500.0));
+    CHECK(overlapping.indices.size() == 2 * 36); // still shown as two
+
+    // One inside the other, with a background object that isn't part of the model
+    const auto nested =
+        buildSource("cube(10); translate([2, 2, 2]) cube(1); %translate([5, 5, 5]) cube(10);");
+    CHECK(nested.volume == Approx(1000.0));
+    CHECK(exportedVolume(nested) == Approx(1000.0));
+
+    const auto separate = buildSource("cube(10); translate([20, 0, 0]) cube(10); %cube(3);");
+    CHECK(separate.volume == Approx(2000.0));
+    CHECK(separate.mergedIndices.empty());
+    CHECK(exportedVolume(separate) == Approx(2000.0));
+}
+
+TEST_CASE("runBuild: an exception becomes a diagnostic", "[headless][issue175]") {
+    chisel::csg::MeshCache cache;
+    const auto fail = [](BuildPhase phase) {
+        if (phase == BuildPhase::Meshing)
+            throw std::length_error("too long");
+    };
+    const auto result = runBuild(fixture("headless/cube.scad"), {}, {}, cache, fail);
+    CHECK_FALSE(result.ok());
+    CHECK(result.errorMsg == "Build failed: too long");
+    REQUIRE(result.diags.size() == 1);
+    CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
 }
