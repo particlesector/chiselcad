@@ -13,6 +13,15 @@ static const char* levelName(lang::DiagLevel level) {
     return "info";
 }
 
+std::string formatDiagnostic(const lang::Diagnostic& d) {
+    std::string text;
+    if (!d.filePath.empty())
+        text = d.filePath + ":";
+    if (!d.filePath.empty() || d.loc != lang::SourceLoc{})
+        text += std::to_string(d.loc.line + 1) + ":" + std::to_string(d.loc.col + 1) + ": ";
+    return text + levelName(d.level) + ": " + d.message;
+}
+
 std::string buildResultToJson(const BuildResult& result, int indent) {
     nlohmann::json j;
     j["ok"] = result.ok();

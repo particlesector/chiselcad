@@ -12,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <random>
 #include <stdexcept>
@@ -816,4 +817,71 @@ TEST_CASE("runBuild: an exception becomes a diagnostic", "[headless][issue175]")
             throw 42;
     };
     CHECK_FALSE(runBuild(fixture("headless/cube.scad"), {}, {}, cache, failOddly).ok());
+}
+
+// ---------------------------------------------------------------------------
+// Exported triangles
+// ---------------------------------------------------------------------------
+TEST_CASE("HeadlessBuild:exported STL files have no NaN normals or needless triangles",
+          "[headless-build][stl]") {
+    using chisel::render::Vertex;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const glm::vec3 a(0, 0, 0), b(1, 0, 0), c(2, 0, 0), d(0, 1, 0), up(0, 0, 1), bad(nan, nan, nan);
+    const std::vector<Vertex> verts = {
+        {a, up, {}},  {b, up, {}},  {d, up, {}},  // a normal triangle
+        {a, bad, {}}, {b, bad, {}}, {b, bad, {}}, // two equal corners
+        {a, bad, {}}, {b, bad, {}}, {c, bad, {}}, // corners on a line, but still needed
+        {a, bad, {}}, {b, bad, {}}, {d, bad, {}}, // only the normal is wrong
+    };
+    const std::vector<uint32_t> indices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("chiselcad_normals_" + std::to_string(std::random_device{}()) + ".stl");
+    REQUIRE(exportStl(path, verts, indices, 12, {}, {}).empty());
+
+    std::ifstream f(path, std::ios::binary);
+    f.seekg(80);
+    uint32_t count = 0;
+    f.read(reinterpret_cast<char*>(&count), 4);
+    REQUIRE(count == 3);
+    std::vector<glm::vec3> normals;
+    for (uint32_t i = 0; i < count; ++i) {
+        glm::vec3 n;
+        f.read(reinterpret_cast<char*>(&n), 12);
+        f.seekg(38, std::ios::cur);
+        normals.push_back(n);
+    }
+    f.close();
+    std::filesystem::remove(path);
+    CHECK(normals == std::vector<glm::vec3>{up, glm::vec3(0), glm::vec3(0)});
+}
+
+TEST_CASE("HeadlessBuild:importing a folder fails only that import()", "[headless-build]") {
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("chiselcad_folders_" + std::to_string(std::random_device{}()));
+    for (const std::string call :
+         {"import(\"d.svg\")", "import(\"d.3mf\")", "import(\"d.amf\")", "import(\"d.stl\")",
+          "import(\"d.off\")", "import(\"d.dxf\")", "surface(\"d.png\")", "surface(\"d.dat\")"}) {
+        CAPTURE(call);
+        const auto name = call.substr(call.find('"') + 1, 5);
+        std::filesystem::create_directories(dir / name);
+        std::ofstream(dir / "main.scad") << call << "; cube(1);";
+        chisel::csg::MeshCache cache;
+        const BuildResult result = runBuild(dir / "main.scad", {}, {}, cache);
+        CHECK(result.volume == Approx(1.0));
+        REQUIRE(result.diags.size() == 1);
+        CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
+        CHECK(result.diags[0].message.find("this is a folder") != std::string::npos);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("BuildStats:diagnostics are formatted for the command line", "[build-stats]") {
+    chisel::lang::Diagnostic d;
+    d.level = chisel::lang::DiagLevel::Warning;
+    d.message = "text";
+    CHECK(formatDiagnostic(d) == "warning: text");
+    d.filePath = "a.scad";
+    d.loc.line = 4;
+    d.loc.col = 2;
+    CHECK(formatDiagnostic(d) == "a.scad:5:3: warning: text");
 }

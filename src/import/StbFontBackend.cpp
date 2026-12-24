@@ -1,5 +1,6 @@
 #include "StbFontBackend.h"
 
+#include "util/PathUtf8.h"
 #include "util/Utf8.h"
 
 #include <algorithm>
@@ -119,18 +120,18 @@ LoadedFont loadFont(const std::filesystem::path& path, std::string& error) {
 
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) {
-        error = "Cannot open file: " + path.string();
+        error = "Cannot open file: " + chisel::util::pathToUtf8(path);
         return out;
     }
     auto size = f.tellg();
     if (size <= 0) {
-        error = "Font file is empty: " + path.string();
+        error = "Font file is empty: " + chisel::util::pathToUtf8(path);
         return out;
     }
     f.seekg(0);
     out.fileData.resize(static_cast<size_t>(size));
     if (!f.read(reinterpret_cast<char*>(out.fileData.data()), size)) {
-        error = "Failed to read file: " + path.string();
+        error = "Failed to read file: " + chisel::util::pathToUtf8(path);
         out.fileData.clear();
         return out;
     }
@@ -141,7 +142,7 @@ LoadedFont loadFont(const std::filesystem::path& path, std::string& error) {
         out.fileData.size() < kMinSize ? -1 : stbtt_GetFontOffsetForIndex(out.fileData.data(), 0);
     if (offset < 0 || !hasAllTables(out.fileData, offset) ||
         (!stbtt_InitFont(&out.info, out.fileData.data(), offset) && !useSymbolMap(out))) {
-        error = "Not a recognized TrueType/OpenType font: " + path.string();
+        error = "Not a recognized TrueType/OpenType font: " + chisel::util::pathToUtf8(path);
         out.fileData.clear();
         return out;
     }

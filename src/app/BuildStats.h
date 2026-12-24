@@ -4,6 +4,10 @@
 
 namespace chisel::app {
 
+// "file:line:col: level: message", or without the parts that the diagnostic lacks.
+// Lines and columns count from 1.
+std::string formatDiagnostic(const lang::Diagnostic& d);
+
 // Serializes a BuildResult to the JSON shape used by `chiselcad_cli --stats`
 // and (eventually) by Catch2-based compat-suite tests comparing against a
 // recorded golden.json — see docs/roadmap.md's compat-suite discussion.

@@ -1,7 +1,9 @@
-#include <catch2/catch_test_macros.hpp>
-#include "lang/SourceLoader.h"
 #include "lang/AST.h"
 #include "lang/Interpreter.h"
+#include "lang/SourceLoader.h"
+#include "util/LibraryDirs.h"
+
+#include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <stdexcept>
 
@@ -201,4 +203,45 @@ TEST_CASE("SourceLoader:redefined builtins across include and use", "[source-loa
     REQUIRE_FALSE(hasError(included.diagnostics));
     CHECK(isUserCall(body(included, "plain").at(0)));
     CHECK_FALSE(isUserCall(body(included, "plain").at(1)));
+}
+
+// ---------------------------------------------------------------------------
+// Library folders
+// ---------------------------------------------------------------------------
+TEST_CASE("SourceLoader:files that aren't next to the script are found in the library folders",
+          "[source-loader][library-dirs]") {
+    const std::vector<std::filesystem::path> dirs = {fixture("library_dirs/missing"),
+                                                     fixture("library_dirs/first"),
+                                                     fixture("library_dirs/second")};
+    const auto loaded = loadSource(fixture("library_dirs/project/main.scad"), dirs);
+    REQUIRE_FALSE(hasError(loaded.diagnostics));
+
+    std::vector<std::filesystem::path> files(loaded.files.begin(), loaded.files.end());
+    for (auto& file : files)
+        file = file.lexically_relative(fixture("library_dirs"));
+    // The first folder wins, but a file next to the script comes before all of them.
+    CHECK(files == std::vector<std::filesystem::path>{
+                       "project/main.scad", "first/Lib/boxes.scad", "first/Lib/helper.scad",
+                       "second/Lib/sizes.scad", "project/local.scad"});
+}
+
+TEST_CASE("SourceLoader:the error for a missing library lists the folders searched",
+          "[source-loader][library-dirs]") {
+    const auto loaded =
+        loadSource(fixture("library_dirs/project/main.scad"), {fixture("library_dirs/missing")});
+    REQUIRE(hasError(loaded.diagnostics));
+    CHECK(loaded.diagnostics[0].message.find("library folders searched: ") != std::string::npos);
+    CHECK(loaded.diagnostics[0].message.find("missing") != std::string::npos);
+}
+
+TEST_CASE("LibraryDirs:a search path is split at its separators", "[library-dirs]") {
+    using chisel::util::splitSearchPath;
+    using Paths = std::vector<std::filesystem::path>;
+#ifdef _WIN32
+    CHECK(splitSearchPath(L"C:\\a;;C:\\b c;") == Paths{"C:\\a", "C:\\b c"});
+    CHECK(splitSearchPath(L"").empty());
+#else
+    CHECK(splitSearchPath("/a::/b c:") == Paths{"/a", "/b c"});
+    CHECK(splitSearchPath("").empty());
+#endif
 }

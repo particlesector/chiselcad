@@ -127,7 +127,7 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
 void CsgEvaluator::appendFileLine(std::string& msg, const lang::SourceLoc& loc) const {
     std::string fp = resolveFilePath(loc.fileId);
     if (!fp.empty())
-        msg += " in file " + std::filesystem::path(fp).filename().string() + ", line " +
+        msg += " in file " + util::pathToUtf8(util::utf8ToPath(fp).filename()) + ", line " +
                std::to_string(loc.line + 1);
 }
 
@@ -1462,8 +1462,14 @@ CsgEvaluator::resolveFilePathArg(const ModuleCallNode& call, std::string_view bu
         // the file it's written in, not the root file being built.
         std::string callerFile = resolveFilePath(call.loc.fileId);
         std::filesystem::path dir =
-            callerFile.empty() ? baseDir : std::filesystem::path(callerFile).parent_path();
+            callerFile.empty() ? baseDir : util::utf8ToPath(callerFile).parent_path();
         filePath = dir / filePath;
+    }
+    // Some streams throw when a folder is read, others just seem to be empty.
+    if (std::error_code ec; std::filesystem::is_directory(filePath, ec)) {
+        reportEvalError(call.loc, std::string(builtinName) + "(): this is a folder, not a file: " +
+                                      util::pathToUtf8(filePath));
+        return std::nullopt;
     }
     return filePath;
 }
@@ -1550,7 +1556,7 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
     } else {
         reportEvalError(
             call.loc,
-            "import(): unsupported file format '" + filePath->extension().string() +
+            "import(): unsupported file format '" + util::pathToUtf8(filePath->extension()) +
                 "' — only .stl, .off, .3mf, .amf, .dxf, and .svg are currently supported");
         return nullptr;
     }
@@ -1621,8 +1627,7 @@ std::filesystem::path CsgEvaluator::findFont(const ModuleCallNode& call, const s
     std::filesystem::path path = chisel::util::utf8ToPath(font);
     if (path.is_relative()) {
         const std::string callerFile = resolveFilePath(call.loc.fileId);
-        path = (callerFile.empty() ? baseDir : std::filesystem::path(callerFile).parent_path()) /
-               path;
+        path = (callerFile.empty() ? baseDir : util::utf8ToPath(callerFile).parent_path()) / path;
     }
     if (chisel::util::isFontFile(path))
         return path;

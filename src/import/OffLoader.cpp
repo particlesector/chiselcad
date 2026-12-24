@@ -1,5 +1,6 @@
 #include "OffLoader.h"
 
+#include "util/PathUtf8.h"
 #include "util/PolygonMesh.h"
 
 #include <fstream>
@@ -40,7 +41,7 @@ RawOffMesh loadOffMesh(const std::filesystem::path& path) {
 
     std::ifstream f(path);
     if (!f) {
-        out.error = "Cannot open file: " + path.string();
+        out.error = "Cannot open file: " + chisel::util::pathToUtf8(path);
         return out;
     }
 

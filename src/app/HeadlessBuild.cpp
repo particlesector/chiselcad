@@ -5,6 +5,8 @@
 #include "export/StlExporter.h"
 #include "lang/Interpreter.h"
 #include "lang/SourceLoader.h"
+#include "util/LibraryDirs.h"
+#include "util/PathUtf8.h"
 
 #include <algorithm>
 #include <chrono>
@@ -46,7 +48,11 @@ static void manifoldToMesh(const manifold::Manifold& m, const glm::vec3& tint,
         };
 
         glm::vec3 p0 = vp(i0), p1 = vp(i1), p2 = vp(i2);
-        glm::vec3 n = glm::normalize(glm::cross(p1 - p0, p2 - p0));
+        // In double precision, so that only a triangle without an area has none.
+        const glm::dvec3 d0(p0);
+        const glm::dvec3 cross = glm::cross(glm::dvec3(p1) - d0, glm::dvec3(p2) - d0);
+        const double length = glm::length(cross);
+        const glm::vec3 n = length > 0.0 ? glm::vec3(cross / length) : glm::vec3(0, 0, 1);
 
         uint32_t base = static_cast<uint32_t>(verts.size());
         verts.push_back({p0, n, tint});
@@ -96,7 +102,7 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
 
     // ---- Phase: Parsing ----
     progress(BuildPhase::Parsing);
-    spdlog::info("[mesh] Parsing {}", path.string());
+    spdlog::info("[mesh] Parsing {}", chisel::util::pathToUtf8(path));
 
     // Reads the root file, lexes/parses it, and recursively resolves any
     // include<>/use<> directives (in it or its includes) into one merged
@@ -106,7 +112,7 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     // diagnostics (assert()/import()/surface()/text() errors) resolve their
     // AST node's SourceLoc::fileId back to a filePath the same way, so
     // DiagnosticsPanel's jump-to-file works across files for both.
-    lang::LoadedSource loaded = lang::loadSource(path);
+    lang::LoadedSource loaded = lang::loadSource(path, util::libraryDirs());
     auto& ast = loaded.result;
 
     bool hasError = false;

@@ -135,6 +135,7 @@ chiselcad/
     │   ├── GpuMesh.h/cpp      # Vertex/index buffers (single pair, wait-idle on upload — §10)
     │   ├── Pipeline.h/cpp     # Solid / Wireframe / SolidEdges pipelines
     │   ├── Camera.h/cpp       # Arcball orbit
+    │   ├── DepthRange.h       # Clipping planes that fit the size of the scene
     │   ├── Renderer.h/cpp
     │   └── shaders/
     │       ├── mesh.vert/frag       # Multi-light Blinn-Phong + rim + ACES tonemap
@@ -148,7 +149,8 @@ chiselcad/
         ├── Debouncer.h        # Unimplemented stub — not used today
         ├── RingBuffer.h       # Lock-free SPSC — defined but currently unused (§7.3)
         ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors
-        ├── PathUtf8.h         # UTF-8-correct string -> std::filesystem::path
+        ├── PathUtf8.h         # UTF-8-correct string <-> std::filesystem::path
+        ├── LibraryDirs.h/cpp  # The library folders that include/use search
         ├── PolygonMesh.h/cpp  # Splitting (concave) faces into triangles, turning inside-out meshes round
         ├── PathSuffix.h       # Case-insensitive filename-suffix matching (import()/surface() format dispatch)
         └── Log.h              # spdlog wrapper
@@ -208,7 +210,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Functions & modules: user-defined `function`/`module`, `children()`/`$children` (and the deprecated `child()`), named + default args, recursion
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`
-- File I/O: `include <>`, `use <>` (via `SourceLoader`, see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
+- File I/O: `include <>`, `use <>` (via `SourceLoader`, which also searches the library folders given by `util::libraryDirs()`; see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
 - Diagnostics: `echo()`, `assert()` — as statements and as chained expressions (`assert(cond, msg) expr`)
 - Quality: `$fn`, `$fs`, `$fa` — both global (file-scope) and per-node overrides
 - Literals: numbers, strings, vectors `[x,y,z]`, `true`/`false`, `undef`

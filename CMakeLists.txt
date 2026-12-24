@@ -115,6 +115,7 @@ set(CHISELCAD_CORE_SOURCES
     src/import/TextLoader.cpp
 
     # Util
+    src/util/LibraryDirs.cpp
     src/util/PolygonMesh.cpp
     src/util/ResourcePaths.cpp
     ${PLATFORM_UTIL_SOURCES}

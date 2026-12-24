@@ -1,4 +1,6 @@
 #pragma once
+#include "util/PathUtf8.h"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -13,7 +15,7 @@ namespace chisel::util {
 // dot) as having *no* extension, per the standard's "dotfile" rule, which is
 // wrong for format dispatch on a user-supplied import()/surface() path.
 inline bool hasSuffixCI(const std::filesystem::path& path, std::string_view suffix) {
-    std::string filename = path.filename().string();
+    std::string filename = pathToUtf8(path.filename());
     for (char& c : filename)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     std::string lowerSuffix(suffix);
