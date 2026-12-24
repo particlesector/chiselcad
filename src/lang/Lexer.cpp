@@ -4,6 +4,7 @@
 
 
 #include <cassert>
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <unordered_map>
@@ -83,6 +84,18 @@ std::vector<Token> Lexer::tokenize() {
         // String literals
         if (c == '"') {
             tokens.push_back(scanString(startOffset));
+            continue;
+        }
+
+        // A name that starts with a digit
+        if (std::isdigit(static_cast<unsigned char>(c)) && nameLength() > numberLength()) {
+            Token name = scanIdentOrKeyword(startOffset);
+            const std::string msg = "DEPRECATED: Variable names starting with digits ('" +
+                                    name.text + "') will be removed in future releases";
+            if (std::none_of(m_diags.begin(), m_diags.end(),
+                             [&](const Diagnostic& d) { return d.message == msg; }))
+                addWarning(msg, name.loc);
+            tokens.push_back(std::move(name));
             continue;
         }
 
@@ -300,35 +313,49 @@ Token Lexer::makeToken(TokenKind kind, uint32_t startOffset, std::string text) c
 // ---------------------------------------------------------------------------
 // Scanners
 // ---------------------------------------------------------------------------
+// The length of the letters, digits and underscores from here on.
+std::size_t Lexer::nameLength() const {
+    int n = 0;
+    while (std::isalnum(static_cast<unsigned char>(peek(n))) || peek(n) == '_')
+        ++n;
+    return static_cast<std::size_t>(n);
+}
+
+// The length of the number that starts here.
+std::size_t Lexer::numberLength() const {
+    int n = 0;
+    auto skipDigits = [&] {
+        while (std::isdigit(static_cast<unsigned char>(peek(n))))
+            ++n;
+    };
+    skipDigits();
+
+    // Fractional part — OpenSCAD allows a trailing dot with no digits after
+    // it (e.g. `3.`), so only require a leading digit before the dot.
+    if (peek(n) == '.') {
+        ++n;
+        skipDigits();
+    }
+
+    // Exponent — only with at least one digit, so that a bare 'e'/'-'/'+' isn't
+    // silently swallowed into a truncated number.
+    if (peek(n) == 'e' || peek(n) == 'E') {
+        const int sign = peek(n + 1) == '+' || peek(n + 1) == '-' ? 1 : 0;
+        if (std::isdigit(static_cast<unsigned char>(peek(n + 1 + sign)))) {
+            n += 1 + sign;
+            skipDigits();
+        }
+    }
+    return static_cast<std::size_t>(n);
+}
+
 Token Lexer::scanNumber(uint32_t startOffset) {
     // Capture line/col at start
     uint32_t startLine = m_line;
     uint32_t startCol = m_col;
 
-    // Integer part
-    while (std::isdigit(static_cast<unsigned char>(peek())))
+    for (std::size_t n = numberLength(); n > 0; --n)
         advance();
-
-    // Fractional part — OpenSCAD allows a trailing dot with no digits after
-    // it (e.g. `3.`), so only require a leading digit before the dot.
-    if (peek() == '.') {
-        advance(); // consume '.'
-        while (std::isdigit(static_cast<unsigned char>(peek())))
-            advance();
-    }
-
-    // Exponent — only consume 'e'/'E' (and an optional sign) if at least one
-    // digit follows; otherwise leave them unconsumed so a bare 'e'/'-'/'+'
-    // isn't silently swallowed into a truncated number.
-    if ((peek() == 'e' || peek() == 'E') && (std::isdigit(static_cast<unsigned char>(peek(1))) ||
-                                             ((peek(1) == '+' || peek(1) == '-') &&
-                                              std::isdigit(static_cast<unsigned char>(peek(2)))))) {
-        advance();
-        if (peek() == '+' || peek() == '-')
-            advance();
-        while (std::isdigit(static_cast<unsigned char>(peek())))
-            advance();
-    }
 
     Token t;
     t.kind = TokenKind::Number;

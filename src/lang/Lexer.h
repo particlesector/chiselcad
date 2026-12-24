@@ -33,6 +33,10 @@ class Lexer {
     Token makeToken(TokenKind kind, uint32_t startOffset, std::string text) const;
 
     // ---- scanners ---------------------------------------------------------
+    // As in OpenSCAD, whichever of the two is longer decides whether something is
+    // a number or a name that starts with a digit: `1e3` and `1e3x`.
+    std::size_t nameLength() const;
+    std::size_t numberLength() const;
     Token scanNumber(uint32_t startOffset);
     Token scanIdentOrKeyword(uint32_t startOffset);
     Token scanSpecialVar(uint32_t startOffset);

@@ -175,20 +175,11 @@ TEST_CASE("Lexer:out-of-range numeric literal saturates instead of throwing", "[
     REQUIRE(std::isinf(tNeg[1].numberValue()));
 }
 
-TEST_CASE("Lexer:bare 'e' after number is not consumed as exponent", "[lexer]") {
-    // No digits follow 'e', so it must not be swallowed into the number —
-    // it should tokenize as a separate identifier.
-    auto t = kinds("5e;");
-    REQUIRE(t == std::vector{TokenKind::Number, TokenKind::Ident, TokenKind::Semicolon});
-}
-
 TEST_CASE("Lexer:exponent sign without digits does not eat a following operator", "[lexer]") {
-    // Previously `2e-h` would swallow the '-' into a truncated "2e-" number,
-    // silently dropping the intended binary minus. It must now tokenize as
-    // Number(2) Ident(e) Minus Ident(h).
+    // Without digits after it, the 'e' isn't an exponent, so this is the name 2e
+    // (see #160), a minus and an h. `2e-` used to be read as a number.
     auto t = kinds("2e-h");
-    REQUIRE(t ==
-            std::vector{TokenKind::Number, TokenKind::Ident, TokenKind::Minus, TokenKind::Ident});
+    REQUIRE(t == std::vector{TokenKind::Ident, TokenKind::Minus, TokenKind::Ident});
 }
 
 TEST_CASE("Lexer:negative number", "[lexer]") {
@@ -597,4 +588,48 @@ TEST_CASE("Lexer:hexadecimal string escapes", "[lexer][issue150]") {
     // A line break is left out even without a backslash.
     CHECK(text("\"a\nb\r\nc\"") == "abc");
     CHECK(text(R"("\\x41")") == "\\x41");
+}
+
+// ---------------------------------------------------------------------------
+// Names that start with a digit (#160). As in OpenSCAD 2021.01, but the warning
+// is from later versions.
+// ---------------------------------------------------------------------------
+TEST_CASE("Lexer:names may start with a digit", "[lexer][issue160]") {
+    for (const char* name : {"8a", "2x", "8bit_char", "1e", "1e3x", "0x10", "1_000", "3_"}) {
+        INFO(name);
+        Lexer lexer(name);
+        const auto t = lexer.tokenize();
+        REQUIRE(t.size() == 2);
+        CHECK(t[0].kind == TokenKind::Ident);
+        CHECK(t[0].text == name);
+        CHECK_FALSE(lexer.hasErrors());
+        REQUIRE(lexer.diagnostics().size() == 1);
+        CHECK(lexer.diagnostics()[0].message ==
+              std::string("DEPRECATED: Variable names starting with digits ('") + name +
+                  "') will be removed in future releases");
+    }
+
+    Lexer repeated("8a + 8a");
+    repeated.tokenize();
+    CHECK(repeated.diagnostics().size() == 1);
+}
+
+TEST_CASE("Lexer:numbers are still numbers", "[lexer][issue160]") {
+    for (const char* number : {"8", "007", "1e3", "1E+3", "1e-3", "1.", "1.5", "1.e2", ".5", ".5e1"}) {
+        INFO(number);
+        Lexer lexer(number);
+        const auto t = lexer.tokenize();
+        REQUIRE(t.size() == 2);
+        CHECK(t[0].kind == TokenKind::Number);
+        CHECK(t[0].text == number);
+        CHECK(lexer.diagnostics().empty());
+    }
+    // Two tokens each, and so a syntax error later on
+    for (const char* src : {"1.5x", "1e-3x", ".5e", "1.x"}) {
+        INFO(src);
+        const auto t = lex(src);
+        REQUIRE(t.size() == 2);
+        CHECK(t[0].kind == TokenKind::Number);
+        CHECK(t[1].kind == TokenKind::Ident);
+    }
 }
