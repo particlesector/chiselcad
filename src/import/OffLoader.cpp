@@ -1,5 +1,7 @@
 #include "OffLoader.h"
 
+#include "util/PolygonMesh.h"
+
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -83,6 +85,14 @@ RawOffMesh loadOffMesh(const std::filesystem::path& path) {
         return out;
     }
 
+    // Don't reserve memory for more than the file can contain: a vertex takes at
+    // least 6 bytes, "0 0 0" and a line break.
+    std::error_code ec;
+    const auto fileSize = std::filesystem::file_size(path, ec);
+    if (ec || static_cast<unsigned long long>(numVerts) > fileSize / 6 + 1) {
+        out.error = "OFF file is too short for its " + std::to_string(numVerts) + " vertices";
+        return out;
+    }
     out.positions.reserve(static_cast<std::size_t>(numVerts));
     for (long long i = 0; i < numVerts; ++i) {
         auto line = nextContentLine(f);
@@ -128,7 +138,7 @@ RawOffMesh loadOffMesh(const std::filesystem::path& path) {
             out.error = "OFF file: face " + std::to_string(i) + " has fewer than 3 vertices";
             return out;
         }
-        if (static_cast<long long>(toks.size()) < n + 1) {
+        if (static_cast<unsigned long long>(n) >= toks.size()) {
             out.error =
                 "OFF file: face " + std::to_string(i) + " lists fewer indices than declared";
             return out;
@@ -152,14 +162,8 @@ RawOffMesh loadOffMesh(const std::filesystem::path& path) {
             faceIdx.push_back(static_cast<uint32_t>(vi));
         }
 
-        // Fan-triangulate from the face's first vertex (planar/convex
-        // assumption), matching polyhedron()'s own triangulation. Any
-        // tokens past index n (e.g. COFF per-face color) are left unread.
-        for (std::size_t k = 1; k + 1 < faceIdx.size(); ++k) {
-            out.indices.push_back(faceIdx[0]);
-            out.indices.push_back(faceIdx[k]);
-            out.indices.push_back(faceIdx[k + 1]);
-        }
+        // Any tokens past index n (e.g. COFF per-face color) are left unread.
+        util::triangulateFace(out.positions, faceIdx, out.indices);
     }
 
     if (out.positions.empty())

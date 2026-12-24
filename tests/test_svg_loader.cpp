@@ -93,3 +93,10 @@ TEST_CASE("SvgLoader:missing file reports an error, not a crash", "[svg-loader][
     auto poly = loadSvgPaths(fixture("import/does_not_exist.svg"));
     REQUIRE_FALSE(poly.error.empty());
 }
+
+TEST_CASE("SvgLoader:a number after Z ends the path", "[svg-loader][issue174]") {
+    // This used to repeat the Z forever.
+    auto poly = loadSvgPaths(fixture("import/number_after_z.svg"));
+    REQUIRE(poly.error.empty());
+    CHECK(poly.paths.size() == 1);
+}
