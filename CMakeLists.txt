@@ -146,6 +146,14 @@ target_compile_definitions(chiselcad_core PRIVATE
     CHISELCAD_RESOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/"
 )
 
+# resolveShaderDir()'s fallback for a chiselcad that is run from the build
+# directory. It's compiled into the core, so the macro is needed here.
+if(CHISELCAD_BUILD_GUI)
+    target_compile_definitions(chiselcad_core PRIVATE
+        CHISELCAD_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders/"
+    )
+endif()
+
 if(MSVC)
     target_compile_options(chiselcad_core PRIVATE /W4 /WX /permissive-)
 else()
@@ -270,7 +278,6 @@ if(CHISELCAD_BUILD_GUI)
     endif()
 
     target_compile_definitions(chiselcad PRIVATE
-        CHISELCAD_SHADER_DIR="${SHADER_BINARY_DIR}/"
         CHISELCAD_RESOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/"
         CHISELCAD_VERSION="${PROJECT_VERSION}"
         GLM_FORCE_DEPTH_ZERO_TO_ONE   # Vulkan depth range [0,1] not [-1,1]
@@ -304,7 +311,9 @@ set(CHISELCAD_TEST_SOURCES
     tests/test_font_library.cpp
     tests/test_text_loader.cpp
     tests/test_headless_build.cpp
+    tests/test_mesh_builder.cpp
     tests/test_polygon_mesh.cpp
+    src/app/MeshBuilder.cpp # part of the GUI, but doesn't need any of its libraries
 )
 
 add_executable(chiselcad_tests ${CHISELCAD_TEST_SOURCES})
