@@ -1,7 +1,8 @@
 #pragma once
 #include <memory>
 #include <string>
-#include <unordered_map>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace chisel::lang {
@@ -14,78 +15,136 @@ struct Scope;       // Scope.h
 // Value — the runtime type produced by evaluating an expression.
 //
 // OpenSCAD types: number (double), bool, string, vector (list), range,
-// function (closure), undef. Strings are included for completeness but not
-// yet used in geometry.
+// function (closure), undef.
+//
+// Values are immutable. Lists, strings and ranges are shared, so that copying a
+// Value takes constant time however long the list is: every read of a variable
+// and every argument passed makes a copy.
 // ---------------------------------------------------------------------------
 struct Value {
-    enum class Tag { Number, Bool, Vector, String, Range, Function, Undef };
+    // In the order of the variant's alternatives below.
+    enum class Tag { Undef, Number, Bool, Vector, String, Range, Function };
 
-    Tag tag = Tag::Undef;
-
-    double             number  = 0.0;
-    bool               boolean = false;
-    std::vector<Value> vec;
-    std::string        str;
-    // Range only — kept lazy (not expanded into `vec`) so a range's identity
-    // (echo() prints "[a:b:c]", not an expanded list) and cost stay distinct
-    // from an actual list; consumers that need the iterated values call
-    // Interpreter::expandRange(rangeStart, rangeStep, rangeEnd).
-    double rangeStart = 0.0;
-    double rangeStep  = 1.0;
-    double rangeEnd   = 0.0;
-    // Function only — the closure: which FunctionLit AST node to invoke, and
-    // the scope `function(...) ...` was written in. A shared_ptr so copying a
-    // Value (e.g. storing it in a list, passing it as an argument) is cheap.
-    std::shared_ptr<ClosureEnv> closure;
+    // Kept as its bounds, not as a list: echo() prints "[a : b : c]", and a long
+    // range takes no memory. See Interpreter::rangeLength() and expandRange().
+    struct Range {
+        double start = 0.0;
+        double step = 1.0;
+        double end = 0.0;
+        bool operator==(const Range&) const = default;
+    };
 
     // ---- Factories --------------------------------------------------------
-    static Value fromNumber(double v)  { Value r; r.tag = Tag::Number; r.number  = v;             return r; }
-    static Value fromBool  (bool   v)  { Value r; r.tag = Tag::Bool;   r.boolean = v;             return r; }
-    static Value fromVec   (std::vector<Value> v) { Value r; r.tag = Tag::Vector; r.vec = std::move(v); return r; }
-    static Value fromString(std::string s)        { Value r; r.tag = Tag::String; r.str = std::move(s); return r; }
+    static Value fromNumber(double v) { return Value(Data(v)); }
+    static Value fromBool(bool v) { return Value(Data(v)); }
+    static Value fromVec(std::vector<Value> v);
+    static Value fromString(std::string s) {
+        return Value(Data(std::make_shared<const std::string>(std::move(s))));
+    }
     static Value fromRange(double start, double step, double end) {
-        Value r; r.tag = Tag::Range;
-        r.rangeStart = start; r.rangeStep = step; r.rangeEnd = end;
-        return r;
+        return Value(Data(std::make_shared<const Range>(Range{start, step, end})));
     }
     static Value fromClosure(std::shared_ptr<ClosureEnv> env) {
-        Value r; r.tag = Tag::Function; r.closure = std::move(env); return r;
+        return Value(Data(std::move(env)));
     }
-    static Value undef()               { return {}; }
+    static Value undef() { return {}; }
+
+    Value() = default;
 
     // ---- Type queries -----------------------------------------------------
-    bool isNumber()   const { return tag == Tag::Number;   }
-    bool isBool()     const { return tag == Tag::Bool;     }
-    bool isVector()   const { return tag == Tag::Vector;   }
-    bool isString()   const { return tag == Tag::String;   }
-    bool isRange()    const { return tag == Tag::Range;    }
-    bool isFunction() const { return tag == Tag::Function; }
-    bool isUndef()    const { return tag == Tag::Undef;    }
+    Tag tag() const { return static_cast<Tag>(m_data.index()); }
+    bool isNumber() const { return tag() == Tag::Number; }
+    bool isBool() const { return tag() == Tag::Bool; }
+    bool isVector() const { return tag() == Tag::Vector; }
+    bool isString() const { return tag() == Tag::String; }
+    bool isRange() const { return tag() == Tag::Range; }
+    bool isFunction() const { return tag() == Tag::Function; }
+    bool isUndef() const { return tag() == Tag::Undef; }
 
     // ---- Accessors --------------------------------------------------------
-    double             asNumber() const { return number;  }
-    bool               asBool()   const { return boolean; }
-    const std::vector<Value>& asVec() const { return vec; }
-    const std::string& asString() const { return str;     }
+    // For a value of another type, these give 0, false or something empty.
+    double asNumber() const {
+        const double* v = std::get_if<double>(&m_data);
+        return v ? *v : 0.0;
+    }
+    bool asBool() const {
+        const bool* v = std::get_if<bool>(&m_data);
+        return v && *v;
+    }
+    const std::vector<Value>& asVec() const;
+    const std::string& asString() const { return shared<std::string>(); }
+    const Range& asRange() const { return shared<Range>(); }
+    // Which FunctionLit to invoke, and the scope it was written in.
+    const std::shared_ptr<ClosureEnv>& asClosure() const {
+        static const std::shared_ptr<ClosureEnv> none;
+        const auto* v = std::get_if<std::shared_ptr<ClosureEnv>>(&m_data);
+        return v ? *v : none;
+    }
 
     // The boolean `true` itself, not just something truthy. OpenSCAD reads the
     // flags of its builtins this way: center=1 does not center.
-    bool isTrue() const { return isBool() && boolean; }
+    bool isTrue() const { return asBool(); }
 
     // ---- Truthiness (OpenSCAD semantics) ----------------------------------
     // 0, empty vector, and undef are falsy; everything else truthy.
     explicit operator bool() const {
-        switch (tag) {
-        case Tag::Number:   return number != 0.0;
-        case Tag::Bool:     return boolean;
-        case Tag::Vector:   return !vec.empty();
-        case Tag::String:   return !str.empty();
-        case Tag::Range:    return true;
-        case Tag::Function: return true;
-        default:            return false;
+        switch (tag()) {
+        case Tag::Number:
+            return asNumber() != 0.0;
+        case Tag::Bool:
+            return asBool();
+        case Tag::Vector:
+            return !asVec().empty();
+        case Tag::String:
+            return !asString().empty();
+        case Tag::Range:
+        case Tag::Function:
+            return true;
+        case Tag::Undef:
+            break;
         }
+        return false;
     }
+
+  private:
+    struct List;
+    using Data = std::variant<std::monostate, double, bool, std::shared_ptr<const List>,
+                              std::shared_ptr<const std::string>, std::shared_ptr<const Range>,
+                              std::shared_ptr<ClosureEnv>>;
+
+    explicit Value(Data data) : m_data(std::move(data)) {}
+
+    // The pointer is null in a value that has been moved from.
+    template <typename T>
+    const T& shared() const {
+        static const T none{};
+        const auto* v = std::get_if<std::shared_ptr<const T>>(&m_data);
+        return v && *v ? **v : none;
+    }
+
+    Data m_data;
 };
+
+// A list's elements. Freed without unlimited recursion, because lists can be
+// nested to any depth: `function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);`
+struct Value::List {
+    std::vector<Value> items;
+
+    explicit List(std::vector<Value> v) : items(std::move(v)) {}
+    ~List();
+    List(const List&) = delete;
+    List& operator=(const List&) = delete;
+};
+
+inline Value Value::fromVec(std::vector<Value> v) {
+    return Value(Data(std::make_shared<const List>(std::move(v))));
+}
+
+inline const std::vector<Value>& Value::asVec() const {
+    static const std::vector<Value> none;
+    const auto* v = std::get_if<std::shared_ptr<const List>>(&m_data);
+    return v && *v ? (*v)->items : none;
+}
 
 // What a function value consists of.
 struct ClosureEnv {

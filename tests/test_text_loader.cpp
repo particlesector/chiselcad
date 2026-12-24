@@ -3,6 +3,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 
 using namespace chisel::io;
@@ -176,4 +178,64 @@ TEST_CASE("TextLoader:splits each curve into the given number of segments",
         REQUIRE(out.error.empty());
         CHECK(out.points.size() == static_cast<std::size_t>(32 * segments + 6));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Symbol fonts (#156)
+// ---------------------------------------------------------------------------
+// fonts/regular.ttf with its character map marked as a symbol one, and its "A" at
+// another character.
+static std::filesystem::path symbolFont(unsigned a) {
+    std::ifstream in(fixture("fonts/regular.ttf"), std::ios::binary);
+    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto get = [&](std::size_t at) {
+        return static_cast<unsigned>(static_cast<unsigned char>(data.at(at)) << 8 |
+                                     static_cast<unsigned char>(data.at(at + 1)));
+    };
+    auto put = [&](std::size_t at, unsigned v) {
+        data.at(at) = static_cast<char>(v >> 8 & 0xFF);
+        data.at(at + 1) = static_cast<char>(v & 0xFF);
+    };
+    const std::size_t entry = data.find("cmap");
+    const std::size_t cmap = get(entry + 8) << 16 | get(entry + 10);
+    for (std::size_t record = cmap + 4; record < cmap + 4 + 8 * get(cmap + 2); record += 8) {
+        put(record, 3);     // Windows
+        put(record + 2, 0); // symbol
+        const std::size_t map = cmap + get(record + 6);
+        REQUIRE(get(map) == 4);
+        const std::size_t segments = get(map + 6) / 2;
+        const std::size_t endCode = map + 14;
+        const std::size_t startCode = endCode + 2 * segments + 2;
+        const std::size_t delta = startCode + 2 * segments;
+        for (std::size_t s = 0; s < segments; ++s)
+            if (get(startCode + 2 * s) == 'A' && get(endCode + 2 * s) == 'A') {
+                put(delta + 2 * s, get(delta + 2 * s) + 'A' - a);
+                put(startCode + 2 * s, a);
+                put(endCode + 2 * s, a);
+            }
+    }
+    const auto path = std::filesystem::temp_directory_path() / "chiselcad_symbol_font.ttf";
+    std::ofstream(path, std::ios::binary)
+        .write(data.data(), static_cast<std::streamsize>(data.size()));
+    return path;
+}
+
+TEST_CASE("TextLoader:symbol fonts can be used", "[text-loader][issue156]") {
+    const auto expected =
+        loadTextOutline(fixture("fonts/regular.ttf"), "A", 10.0, "left", "baseline", 1.0, 4);
+    REQUIRE_FALSE(expected.points.empty());
+
+    for (const unsigned a : {0x41u, 0xF041u}) {
+        INFO(a);
+        const auto path = symbolFont(a);
+        const auto out = loadTextOutline(path, "A", 10.0, "left", "baseline", 1.0, 4);
+        CHECK(out.error.empty());
+        CHECK(out.points == expected.points);
+        std::filesystem::remove(path);
+    }
+    // Also with the character's own code
+    const auto path = symbolFont(0xF041);
+    CHECK(loadTextOutline(path, "\xEF\x81\x81", 10.0, "left", "baseline", 1.0, 4).points ==
+          expected.points);
+    std::filesystem::remove(path);
 }

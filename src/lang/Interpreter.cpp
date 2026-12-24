@@ -1,8 +1,11 @@
 #include "Interpreter.h"
 
 #include "DegreeTrig.h"
+#include "util/Stack.h"
 #include "util/Utf8.h"
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -49,90 +52,119 @@ std::string utf8CharAt(const std::string& s, std::size_t codepointIdx) {
     return {};
 }
 
+// Thrown by the functions below that go through nested lists, which may be nested
+// too deeply for the stack: `function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);`
+// Interpreter turns it into an abort.
+struct NestedTooDeeply {};
+constexpr const char* kListNestedTooDeeply = "List is nested too deeply";
 } // namespace
 
-// Textual representation used by str() for any argument that isn't itself a
-// top-level string (str()'s caller special-cases that: a bare string arg is
-// appended verbatim/unquoted, but a string nested inside a vector — handled
-// here — is quoted, matching OpenSCAD: str("hi") == "hi" but
-// str([1,"hi"]) == "[1, \"hi\"]"). formatEchoValue() below is the echo()/
-// assert() counterpart.
-static std::string formatValueRec(const Value& v) {
-    if (v.isNumber()) {
-        double n = v.asNumber();
-        if (std::isnan(n)) return "nan";
-        if (std::isinf(n)) return n < 0 ? "-inf" : "inf";
-        char buf[32];
-        constexpr double kMaxExactInt = 9.007199254740992e15; // 2^53
-        if (std::abs(n) < kMaxExactInt && n == static_cast<long long>(n))
-            std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(n));
-        else
-            std::snprintf(buf, sizeof(buf), "%g", n);
-        return buf;
-    }
-    if (v.isBool())   return v.asBool() ? "true" : "false";
-    if (v.isString()) return "\"" + v.asString() + "\"";
-    if (v.isVector()) {
-        std::string s = "[";
-        for (std::size_t i = 0; i < v.asVec().size(); ++i) {
-            if (i > 0) s += ", ";
-            s += formatValueRec(v.asVec()[i]);
-        }
-        return s + "]";
-    }
-    if (v.isRange())
-        return "[" + formatValueRec(Value::fromNumber(v.rangeStart)) + " : " +
-               formatValueRec(Value::fromNumber(v.rangeStep)) + " : " +
-               formatValueRec(Value::fromNumber(v.rangeEnd)) + "]";
-    if (v.isFunction()) {
-        std::string s = "function(";
-        if (v.closure && v.closure->def) {
-            const auto& params = v.closure->def->params;
-            for (std::size_t i = 0; i < params.size(); ++i) {
-                if (i > 0) s += ", ";
-                s += params[i].name;
-            }
-        }
-        return s + ")";
-    }
-    return "undef";
+// More than enough for whatever runs until the next check of the stack. OpenSCAD
+// keeps the same amount in reserve.
+static constexpr std::size_t kStackReserve = 128 * 1024;
+
+static void checkNesting() {
+    if (chisel::util::stackLeft() < kStackReserve / 2) // evaluate() has left all of it
+        throw NestedTooDeeply{};
 }
 
-// Same shape as formatValueRec(), except that integral numbers of 1e15 and
-// beyond print in %g form (1e+15), as real OpenSCAD's echo() does.
-std::string formatEchoValue(const Value& v) {
-    if (v.isNumber()) {
-        const double n = v.asNumber();
-        if (std::isfinite(n) && std::abs(n) >= 1e15) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%g", n);
-            return buf;
-        }
-        return formatValueRec(v);
+// A number as echo() and str() print it: with six significant digits, and in full
+// from 0.00001 up to 999999. The same as OpenSCAD 2021.01.
+static std::string formatNumber(double n) {
+    if (std::isnan(n))
+        return "nan";
+    if (std::isinf(n))
+        return n < 0 ? "-inf" : "inf";
+    if (n == 0.0)
+        return "0"; // also for -0
+
+    constexpr int kDigits = 6;
+    // "d.ddde+dd", with that many decimals
+    auto scientific = [](double v, int decimals) {
+        std::array<char, 64> buf;
+        const auto end = std::to_chars(buf.data(), buf.data() + buf.size(), v,
+                                       std::chars_format::scientific, decimals);
+        return std::string(buf.data(), end.ptr);
+    };
+    // OpenSCAD rounds a number exactly half-way between two others away from zero,
+    // but to_chars() to the even one: 123456.5 becomes 123457, not 123456.
+    std::string text = scientific(std::abs(n), 40);
+    const std::string_view rest = std::string_view(text).substr(kDigits + 1, 41 - kDigits);
+    double rounded = std::abs(n);
+    if (rest[0] == '5' && rest.find_first_not_of('0', 1) == std::string_view::npos)
+        rounded = std::nextafter(rounded, std::numeric_limits<double>::infinity());
+    text = scientific(rounded, kDigits - 1);
+
+    const std::size_t e = text.find('e');
+    const int exponent = std::stoi(text.substr(e + 1));
+    std::string digits = text.substr(0, 1) + text.substr(2, e - 2);
+    digits.erase(digits.find_last_not_of('0') + 1);
+
+    std::string out = n < 0 ? "-" : "";
+    if (exponent < -5 || exponent >= kDigits) {
+        out += digits.substr(0, 1);
+        if (digits.size() > 1)
+            out += "." + digits.substr(1);
+        return out + (exponent < 0 ? "e-" : "e+") + std::to_string(std::abs(exponent));
     }
-    if (v.isVector()) {
+    if (exponent < 0)
+        return out + "0." + std::string(static_cast<std::size_t>(-exponent - 1), '0') + digits;
+    const std::size_t whole = static_cast<std::size_t>(exponent) + 1;
+    if (digits.size() <= whole)
+        return out + digits + std::string(whole - digits.size(), '0');
+    return out + digits.substr(0, whole) + "." + digits.substr(whole);
+}
+
+// str() uses this as well, except for an argument that is a string itself: that's
+// added without the quotes.
+std::string formatEchoValue(const Value& v) {
+    switch (v.tag()) {
+    case Value::Tag::Number:
+        return formatNumber(v.asNumber());
+    case Value::Tag::Bool:
+        return v.asBool() ? "true" : "false";
+    case Value::Tag::String:
+        return "\"" + v.asString() + "\"";
+    case Value::Tag::Vector: {
+        checkNesting();
         std::string s = "[";
-        for (std::size_t i = 0; i < v.asVec().size(); ++i) {
-            if (i > 0) s += ", ";
-            s += formatEchoValue(v.asVec()[i]);
+        for (const Value& e : v.asVec()) {
+            if (s.size() > 1)
+                s += ", ";
+            s += formatEchoValue(e);
         }
         return s + "]";
     }
-    if (v.isRange())
-        return "[" + formatEchoValue(Value::fromNumber(v.rangeStart)) + " : " +
-               formatEchoValue(Value::fromNumber(v.rangeStep)) + " : " +
-               formatEchoValue(Value::fromNumber(v.rangeEnd)) + "]";
-    return formatValueRec(v);
+    case Value::Tag::Range: {
+        const auto& [start, step, end] = v.asRange();
+        return "[" + formatNumber(start) + " : " + formatNumber(step) + " : " + formatNumber(end) +
+               "]";
+    }
+    case Value::Tag::Function: {
+        std::string s = "function(";
+        if (v.asClosure() && v.asClosure()->def)
+            for (const auto& param : v.asClosure()->def->params) {
+                if (s.back() != '(')
+                    s += ", ";
+                s += param.name;
+            }
+        return s + ")";
+    }
+    case Value::Tag::Undef:
+        break;
+    }
+    return "undef";
 }
 
 // Structural equality used by the `==`/`!=` fallback for non-numeric,
 // non-bool types (string content, and element-wise vector comparison).
 static bool valEqRec(const Value& a, const Value& b) {
-    if (a.tag != b.tag) return false;
+    if (a.tag() != b.tag()) return false;
     if (a.isNumber()) return a.asNumber() == b.asNumber();
     if (a.isBool())   return a.asBool()   == b.asBool();
     if (a.isString()) return a.asString() == b.asString();
     if (a.isVector()) {
+        checkNesting();
         const auto& av = a.asVec();
         const auto& bv = b.asVec();
         if (av.size() != bv.size()) return false;
@@ -141,9 +173,9 @@ static bool valEqRec(const Value& a, const Value& b) {
         return true;
     }
     if (a.isRange())
-        return a.rangeStart == b.rangeStart && a.rangeStep == b.rangeStep && a.rangeEnd == b.rangeEnd;
+        return a.asRange() == b.asRange();
     if (a.isFunction())
-        return a.closure == b.closure; // identity: same closure instance
+        return a.asClosure() == b.asClosure(); // identity: same closure instance
     return a.isUndef(); // both Undef, since tags already matched
 }
 
@@ -244,6 +276,7 @@ static Value arithmetic(BinaryExpr::Op op, const Value& a, const Value& b) {
         }
     }
 
+    checkNesting();
     const bool mul = op == BinaryExpr::Op::Mul;
     const bool div = op == BinaryExpr::Op::Div;
     std::vector<Value> out;
@@ -271,6 +304,7 @@ static Value arithmetic(BinaryExpr::Op op, const Value& a, const Value& b) {
 static Value negate(const Value& v) {
     if (v.isNumber()) return Value::fromNumber(-v.asNumber());
     if (!v.isVector()) return Value::undef();
+    checkNesting();
     std::vector<Value> out;
     out.reserve(v.asVec().size());
     for (const Value& e : v.asVec()) out.push_back(negate(e));
@@ -522,6 +556,43 @@ void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc
     m_abort = std::move(abort);
 }
 
+static SourceLoc locationOf(const ExprNode& expr) {
+    return std::visit([](const auto& node) { return node.loc; }, expr);
+}
+
+std::string Interpreter::format(const Value& v, const SourceLoc& loc) {
+    try {
+        return formatEchoValue(v);
+    } catch (const NestedTooDeeply&) {
+        abortLimit(loc, kListNestedTooDeeply);
+        return {};
+    }
+}
+
+void Interpreter::abortStackFull(const ExprNode& expr) {
+    if (m_callStack.empty()) {
+        abortLimit(locationOf(expr), "Expression is nested too deeply");
+        return;
+    }
+    // The innermost call is reported itself, so it's left out of the ones around it.
+    const CallFrame call = m_callStack.back();
+    abortRecursion(call.name, call.loc, /*skipInnermost=*/true);
+}
+
+void Interpreter::abortLimit(const SourceLoc& loc, std::string message) {
+    if (m_abort)
+        return;
+    EvalAbort abort;
+    abort.kind = EvalAbort::Kind::Limit;
+    abort.loc = loc;
+    abort.message = std::move(message);
+    m_abort = std::move(abort);
+}
+
+void Interpreter::abortListTooLong(const SourceLoc& loc) {
+    abortLimit(loc, "List has more than " + std::to_string(kMaxListElements) + " elements");
+}
+
 // ---------------------------------------------------------------------------
 // echo() / assert() — shared by the statement and expression forms
 // ---------------------------------------------------------------------------
@@ -547,7 +618,7 @@ void Interpreter::runEcho(const std::vector<Arg>& args) {
         msg += first ? " " : ", ";
         first = false;
         if (!arg.name.empty()) msg += arg.name + " = ";
-        msg += formatEchoValue(v);
+        msg += format(v, locationOf(*arg.value));
     }
     // Also reached with no arguments at all, possibly after an earlier abort.
     if (!m_abort) m_echoMessages.push_back(std::move(msg));
@@ -579,7 +650,7 @@ bool Interpreter::runAssert(const std::vector<Arg>& args, const SourceLoc& loc) 
     EvalAbort abort;
     abort.kind = EvalAbort::Kind::AssertFailed;
     abort.loc  = loc;
-    if (message) abort.message = formatEchoValue(*message);
+    if (message) abort.message = format(*message, loc);
     m_abort = std::move(abort);
     return false;
 }
@@ -592,9 +663,10 @@ template bool Interpreter::runAssert(const std::vector<ModuleArg>&, const Source
 Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
     const ExprNode* body = &startBody;
 
-    for (int hop = 0; ; ++hop) {
+    int calls = 0; // the ?:, let, assert and echo around them don't count
+    for (;;) {
         // Without this, an aborted condition reads as undef/false and could
-        // keep hopping down the else branch for kMaxTailHops iterations.
+        // keep hopping down the else branch for kMaxTailCalls calls.
         if (m_abort) return Value::undef();
         if (auto* t = std::get_if<TernaryExpr>(body)) {
             body = (bool(evaluate(*t->condition)) ? t->then : t->else_).get();
@@ -634,7 +706,7 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             if (!fn.def || fn.library)
                 break;
 
-            if (hop >= kMaxTailHops) {
+            if (calls++ == kMaxTailCalls) {
                 // m_callStack.back() is this same tail-hopping call — see
                 // m_callStack's own comment.
                 abortRecursion(call->name, call->loc, /*skipInnermost=*/true);
@@ -664,6 +736,19 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
 // ---------------------------------------------------------------------------
 Value Interpreter::evaluate(const ExprNode& expr) {
     if (m_abort) return Value::undef();
+    if (chisel::util::stackLeft() < kStackReserve) {
+        abortStackFull(expr);
+        return Value::undef();
+    }
+    try {
+        return evaluateNode(expr);
+    } catch (const NestedTooDeeply&) {
+        abortLimit(locationOf(expr), kListNestedTooDeeply);
+        return Value::undef();
+    }
+}
+
+Value Interpreter::evaluateNode(const ExprNode& expr) {
     return std::visit([&](const auto& node) -> Value {
         using T = std::decay_t<decltype(node)>;
 
@@ -685,7 +770,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             elems.reserve(node.elements.size());
             for (const auto& e : node.elements) {
                 Value v = evaluate(*e.value);
-                if (e.isEach) flattenAppend(elems, v);
+                if (e.isEach) flattenAppend(elems, v, node.loc);
                 else          elems.push_back(std::move(v));
             }
             return Value::fromVec(std::move(elems));
@@ -797,7 +882,8 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             Value idx    = evaluate(*node.index);
             if (!idx.isNumber()) return Value::undef();
             double idxNum = idx.asNumber();
-            if (!std::isfinite(idxNum) || idxNum < 0 ||
+            // Rounded towards 0, so that -0.5 is the first one as well
+            if (!std::isfinite(idxNum) || idxNum <= -1 ||
                 idxNum > static_cast<double>(std::numeric_limits<int>::max()))
                 return Value::undef();
             int i = static_cast<int>(idxNum);
@@ -812,9 +898,14 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                 return Value::fromString(std::move(ch));
             }
             if (target.isRange()) {
-                auto vals = expandRange(target.rangeStart, target.rangeStep, target.rangeEnd);
-                if (static_cast<std::size_t>(i) >= vals.size()) return Value::undef();
-                return vals[static_cast<std::size_t>(i)];
+                // Its three parts, not the values it stands for
+                const Value::Range& range = target.asRange();
+                switch (i) {
+                case 0: return Value::fromNumber(range.start);
+                case 1: return Value::fromNumber(range.step);
+                case 2: return Value::fromNumber(range.end);
+                default: return Value::undef();
+                }
             }
             return Value::undef();
         }
@@ -824,9 +915,9 @@ Value Interpreter::evaluate(const ExprNode& expr) {
         else if constexpr (std::is_same_v<T, MemberExpr>) {
             Value target = evaluate(*node.target);
             if (target.isRange()) {
-                if (node.member == "begin") return Value::fromNumber(target.rangeStart);
-                if (node.member == "step")  return Value::fromNumber(target.rangeStep);
-                if (node.member == "end")   return Value::fromNumber(target.rangeEnd);
+                if (node.member == "begin") return Value::fromNumber(target.asRange().start);
+                if (node.member == "step")  return Value::fromNumber(target.asRange().step);
+                if (node.member == "end")   return Value::fromNumber(target.asRange().end);
                 return Value::undef();
             }
             if (target.isVector()) {
@@ -904,11 +995,10 @@ Value Interpreter::evaluate(const ExprNode& expr) {
         else if constexpr (std::is_same_v<T, ListCompExpr>) {
             // Only the outermost comprehension in a (possibly nested) chain
             // resets the shared element budget — a nested one reuses
-            // whatever the outer one has left, so the total across all
-            // nesting levels of this expression stays bounded even though
-            // each range's own kMaxRangeCount cap is per-range, not joint.
+            // whatever the outer one has left, so that the total across all
+            // nesting levels of this expression stays bounded.
             const bool isOutermost = (m_listCompDepth == 0);
-            if (isOutermost) m_listCompBudget = kMaxListCompElements;
+            if (isOutermost) m_listCompBudget = kMaxListElements;
             ++m_listCompDepth;
 
             std::vector<Value> out;
@@ -978,7 +1068,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
             allArgs.reserve(orderedArgs.size());
             for (auto& [n, v] : orderedArgs) if (n.empty())  allArgs.push_back(v);
             for (auto& [n, v] : orderedArgs) if (!n.empty()) allArgs.push_back(v);
-            if (auto result = callBuiltin(node.name, allArgs))
+            if (auto result = callBuiltin(node.name, allArgs, node.loc))
                 return std::move(*result);
             warn(node.loc, "Ignoring unknown function '" + node.name + "'");
             return Value::undef();
@@ -1003,7 +1093,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                 orderedArgs.push_back({arg.name, evaluate(*arg.value)});
 
             if (!callee.isFunction()) return Value::undef();
-            return callClosure(std::move(callee), orderedArgs, node.loc);
+            return callClosure(callee, orderedArgs, node.loc);
         }
     }, expr);
 }
@@ -1039,33 +1129,50 @@ std::array<double, 3> Interpreter::evalVec3(const ExprNode& expr) {
 }
 
 // ---------------------------------------------------------------------------
-// expandRange — [start:step:end] -> the concrete sequence of values it
-// denotes. Mirrors OpenSCAD's inclusive-endpoint, direction-aware stepping:
-// step > 0 counts up while v <= end (with a small epsilon so a step that
-// lands numerically just short of end due to float error still includes
-// it); step < 0 counts down while v >= end. A step of exactly 0 denotes an
-// empty range (not an infinite loop), and so does a bound that isn't finite:
-// OpenSCAD refuses to iterate those ("too many elements").
+// rangeLength / expandRange — see Interpreter.h. Both like OpenSCAD's RangeType.
 // ---------------------------------------------------------------------------
-std::vector<Value> Interpreter::expandRange(double start, double step, double end) const {
+double Interpreter::rangeLength(const Value::Range& range) {
+    const auto& [start, step, end] = range;
+    if (std::isnan(start) || std::isnan(step) || std::isnan(end))
+        return 0.0;
+    if (step < 0.0 ? start < end : start > end)
+        return 0.0;
+    if (start == end)
+        return step == 0.0 ? 0.0 : 1.0;
+    if (std::isinf(step))
+        return 1.0;
+    constexpr double kInfinity = std::numeric_limits<double>::infinity();
+    if (step == 0.0 || std::isinf(start) || std::isinf(end))
+        return kInfinity;
+    // 0.3 / 0.1 is just below 3, but [0:0.1:0.3] includes the 0.3.
+    return std::floor(std::nextafter((end - start) / step, kInfinity)) + 1.0;
+}
+
+std::vector<Value> Interpreter::expandRange(const Value::Range& range, const SourceLoc& loc,
+                                            const char* user) {
+    const double length = rangeLength(range);
+    if (length >= kMaxRangeLength) {
+        // OpenSCAD's largest possible count stands for an infinite one, too.
+        constexpr double kMaxReported = std::numeric_limits<std::uint32_t>::max();
+        warn(loc, std::string("Bad range parameter ") + user + ": too many elements (" +
+                      std::to_string(static_cast<std::uint32_t>(std::min(length, kMaxReported))) +
+                      ")");
+        return {};
+    }
     std::vector<Value> values;
-    if (step == 0.0 || std::isnan(step) || !std::isfinite(start) || !std::isfinite(end))
-        return values;
-    if (step > 0.0)
-        for (double v = start; v <= end + 1e-10 && static_cast<int>(values.size()) < kMaxRangeCount; v += step)
-            values.push_back(Value::fromNumber(v));
-    else
-        for (double v = start; v >= end - 1e-10 && static_cast<int>(values.size()) < kMaxRangeCount; v += step)
-            values.push_back(Value::fromNumber(v));
+    values.reserve(static_cast<std::size_t>(length));
+    // Not by adding up the steps, whose rounding errors would add up as well.
+    for (int i = 0; i < length; ++i)
+        values.push_back(Value::fromNumber(i == 0 ? range.start : range.start + i * range.step));
     return values;
 }
 
 // ---------------------------------------------------------------------------
 // iterationValues / flattenAppend — see Interpreter.h
 // ---------------------------------------------------------------------------
-std::vector<Value> Interpreter::iterationValues(const Value& v) const {
+std::vector<Value> Interpreter::iterationValues(const Value& v, const SourceLoc& loc) {
     if (v.isVector()) return v.asVec();
-    if (v.isRange())  return expandRange(v.rangeStart, v.rangeStep, v.rangeEnd);
+    if (v.isRange())  return expandRange(v.asRange(), loc);
     if (v.isUndef())  return {};
     if (v.isString()) {
         std::vector<Value> chars;
@@ -1080,8 +1187,8 @@ std::vector<Value> Interpreter::iterationValues(const Value& v) const {
     return {v};
 }
 
-void Interpreter::flattenAppend(std::vector<Value>& out, const Value& v) const {
-    for (auto& e : iterationValues(v)) out.push_back(std::move(e));
+void Interpreter::flattenAppend(std::vector<Value>& out, const Value& v, const SourceLoc& loc) {
+    for (auto& e : iterationValues(v, loc)) out.push_back(std::move(e));
 }
 
 // ---------------------------------------------------------------------------
@@ -1102,7 +1209,10 @@ void Interpreter::collectListCompBody(const ListCompBody& clause, std::vector<Va
     // Checked before evaluating body.expr at all (not just before pushing
     // the result) since a nested comprehension's expense is in evaluating
     // it, not in appending its already-computed result.
-    if (m_listCompBudget <= 0) return;
+    if (m_listCompBudget <= 0) {
+        abortListTooLong(body.loc);
+        return;
+    }
 
     switch (body.kind) {
     case ListCompBody::Kind::Expr:
@@ -1119,10 +1229,12 @@ void Interpreter::collectListCompBody(const ListCompBody& clause, std::vector<Va
         // Whatever a comprehension has just produced is paid for already.
         long long prepaid = before - m_listCompBudget;
         for (const auto& v : values)
-            for (auto& e : iterationValues(v)) {
+            for (auto& e : iterationValues(v, body.loc)) {
                 long long& budget = prepaid > 0 ? prepaid : m_listCompBudget;
-                if (budget <= 0)
+                if (budget <= 0) {
+                    abortListTooLong(body.loc);
                     return;
+                }
                 out.push_back(std::move(e));
                 --budget;
             }
@@ -1156,11 +1268,11 @@ void Interpreter::collectListCompFor(const ListCompBody& body, std::size_t idx,
         return;
     }
     const auto& [name, source] = body.bindings[idx];
-    const std::vector<Value> values = iterationValues(evaluate(*source));
+    const std::vector<Value> values = iterationValues(evaluate(*source), body.loc);
     const ScopePtr outer = m_scope;
     const auto scope = enterScope();
     for (const Value& v : values) {
-        if (m_abort || m_listCompBudget <= 0)
+        if (m_abort)
             break;
         // Function literals made in one iteration keep that iteration's
         // variable. (In OpenSCAD 2021.01 they all end up with the last one,
@@ -1182,15 +1294,9 @@ void Interpreter::collectListCompCFor(const ListCompBody& body, std::vector<Valu
 
     for (int count = 0; bool(evaluate(*body.condition)) && !m_abort; ++count) {
         if (count == kMaxCForIterations) {
-            EvalAbort abort;
-            abort.kind = EvalAbort::Kind::LoopLimit;
-            abort.loc = body.loc;
-            abort.message = "For loop counter exceeded limit";
-            m_abort = std::move(abort);
+            abortLimit(body.loc, "For loop counter exceeded limit");
             return;
         }
-        if (m_listCompBudget <= 0)
-            break;
         collectListCompBody(*body.body, out);
         if (m_scope->captured) {
             // As above, leave the function literals this iteration's values.
@@ -1220,26 +1326,28 @@ void Interpreter::setVar(const std::string& name, Value val) {
 
 void Interpreter::assignVar(const std::string& name, const ExprNode& valueExpr) {
     Value v = evaluate(valueExpr);
-    if (v.isFunction() && v.closure && std::holds_alternative<FunctionLit>(valueExpr))
-        v.closure->name = name;
+    if (v.isFunction() && v.asClosure() && std::holds_alternative<FunctionLit>(valueExpr))
+        v.asClosure()->name = name;
     setVar(name, std::move(v));
 }
 
 // ---------------------------------------------------------------------------
 // callClosure — invoke a Value::Tag::Function closure
 // ---------------------------------------------------------------------------
-Value Interpreter::callClosure(Value fnVal,
+Value Interpreter::callClosure(const Value& fnVal,
                                 const std::vector<std::pair<std::string, Value>>& orderedArgs,
                                 const SourceLoc& callLoc) {
-    if (!fnVal.closure || !fnVal.closure->def) return Value::undef();
-    const std::string name = fnVal.closure->name.empty() ? "function" : fnVal.closure->name;
+    // Keeps the closure alive during the call.
+    const std::shared_ptr<ClosureEnv> closure = fnVal.asClosure();
+    if (!closure || !closure->def) return Value::undef();
+    const std::string name = closure->name.empty() ? "function" : closure->name;
     if (m_callDepth >= kMaxCallDepth) {
         abortRecursion(name, callLoc);
         return Value::undef();
     }
-    const FunctionLit& def = *fnVal.closure->def;
+    const FunctionLit& def = *closure->def;
 
-    const CallScope scope(*this, fnVal.closure->scope);
+    const CallScope scope(*this, closure->scope);
     bindOrderedArgs(def.params, orderedArgs);
 
     ++m_callDepth;
@@ -1254,7 +1362,8 @@ Value Interpreter::callClosure(Value fnVal,
 // Built-in functions
 // ---------------------------------------------------------------------------
 std::optional<Value> Interpreter::callBuiltin(const std::string& name,
-                                              const std::vector<Value>& args) const {
+                                              const std::vector<Value>& args,
+                                              const SourceLoc& loc) {
     auto num = [&](std::size_t i) -> double {
         return (i < args.size() && args[i].isNumber()) ? args[i].asNumber() : 0.0;
     };
@@ -1370,8 +1479,7 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
             if (args[0].isVector()) return Value::fromNumber(static_cast<double>(args[0].asVec().size()));
             if (args[0].isString()) return Value::fromNumber(static_cast<double>(utf8Length(args[0].asString())));
             if (args[0].isRange())
-                return Value::fromNumber(static_cast<double>(
-                    expandRange(args[0].rangeStart, args[0].rangeStep, args[0].rangeEnd).size()));
+                return Value::fromNumber(rangeLength(args[0].asRange()));
         }
         return Value::undef();
     }
@@ -1390,10 +1498,7 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
     if (name == "str") {
         std::string out;
         for (const auto& arg : args)
-            // A bare string argument is appended unquoted; every other type
-            // (including a string nested inside a vector/range) goes through
-            // the quoting/bracketing formatter — see formatValueRec.
-            out += arg.isString() ? arg.asString() : formatValueRec(arg);
+            out += arg.isString() ? arg.asString() : formatEchoValue(arg);
         return Value::fromString(std::move(out));
     }
     if (name == "chr") {
@@ -1420,8 +1525,11 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         double countArg = num(2);
         if (!std::isfinite(countArg) || countArg <= 0 || minVal > maxVal)
             return Value::fromVec({});
-        constexpr double kMaxCount = 1'000'000.0; // sane cap against runaway allocation
-        int count = static_cast<int>(std::min(countArg, kMaxCount));
+        if (countArg > static_cast<double>(kMaxListElements)) {
+            abortListTooLong(loc);
+            return Value::undef();
+        }
+        const int count = static_cast<int>(countArg);
         std::mt19937_64 rng;
         if (args.size() >= 4 && args[3].isNumber())
             rng.seed(static_cast<uint64_t>(args[3].asNumber()));

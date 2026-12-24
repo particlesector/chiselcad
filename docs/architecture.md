@@ -98,7 +98,7 @@ chiselcad/
     │   ├── Lexer.h/cpp
     │   ├── AST.h              # std::variant-based AST nodes (§5.2)
     │   ├── Expr.h              # Expression sub-variant (literals, ops, calls)
-    │   ├── Value.h             # Runtime value type used by the interpreter
+    │   ├── Value.h/cpp         # Runtime value type used by the interpreter (lists are shared)
     │   ├── Parser.h/cpp       # Recursive descent, error recovery
     │   ├── Builtins.h/cpp     # Tells builtin modules from user-defined ones (§5.2)
     │   ├── DegreeTrig.h       # sin(), cos(), ... in degrees, exact at special angles
@@ -110,6 +110,7 @@ chiselcad/
     │   ├── CsgEvaluator.h/cpp # AST → CSG tree (modules, functions, children(), control flow)
     │   ├── PrimitiveGen.h/cpp # Primitive/extrusion tessellation
     │   ├── MeshEvaluator.h/cpp # CSG tree → Manifold → mesh
+    │   ├── Minkowski2D.h/cpp  # minkowski() of 2-D shapes, with holes
     │   └── MeshCache.h/cpp    # LRU mesh cache, keyed by formatted params/transform
     ├── import/
     │   ├── StlLoader.h/cpp    # Render-independent binary/ASCII STL parsing
@@ -146,6 +147,7 @@ chiselcad/
         ├── ThreadPool.h       # Unimplemented stub — not used by MeshBuilder
         ├── Debouncer.h        # Unimplemented stub — not used today
         ├── RingBuffer.h       # Lock-free SPSC — defined but currently unused (§7.3)
+        ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors
         ├── PathUtf8.h         # UTF-8-correct string -> std::filesystem::path
         ├── PathSuffix.h       # Case-insensitive filename-suffix matching (import()/surface() format dispatch)
         └── Log.h              # spdlog wrapper
@@ -202,7 +204,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Transforms: `translate()`, `rotate()`, `scale()`, `mirror()`, `multmatrix()`, `color()`, `render()`, `resize()`
 - CSG modifier characters: `#` (highlight), `%` (background), `*` (disable), `!` (root) — see §6
 - Control flow: `for` (with ranges), `if`/`else`, statement- and expression-level `let`, ternary `?:`, list comprehensions (`[for (i=range) expr]`, also with several variables or C-style `[for (i=0; i<n; i=i+1) expr]`; `for`, `if`/`else`, `let` and `each` nest freely)
-- Functions & modules: user-defined `function`/`module`, `children()`/`$children`, named + default args, recursion
+- Functions & modules: user-defined `function`/`module`, `children()`/`$children` (and the deprecated `child()`), named + default args, recursion
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`
 - File I/O: `include <>`, `use <>` (via `SourceLoader`, see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)

@@ -556,11 +556,11 @@ TEST_CASE("Interp:non-tail recursion (f3a shape) is unaffected by the trampoline
     REQUIRE(ctx.interp.evalNumber(call) == Approx(5050.0));
 }
 
-TEST_CASE("Interp:evalAbort() is set once an unconditional tail call exhausts kMaxTailHops",
+TEST_CASE("Interp:evalAbort() is set once an unconditional tail call exhausts kMaxTailCalls",
           "[interp][bugfix]") {
     // Matches upstream recursion-test-function.scad's `function crash() =
     // crash();` — a bare tail self-call with no base case ever hits
-    // kMaxTailHops, not kMaxCallDepth (it never grows the native stack).
+    // kMaxTailCalls, not kMaxCallDepth (it never grows the native stack).
     auto ctx = loadEnvWithFuncs("function crash() = crash();");
     ExprNode call = makeCall("crash", {});
     Value r = ctx.interp.evaluate(call);
@@ -576,7 +576,7 @@ TEST_CASE("Interp:evalAbort() is also set by callClosure()'s kMaxCallDepth guard
     // evalFunctionBody()'s trampoline (only named m_funcDefs entries do —
     // see its own comment), so an unconditionally-recursive function
     // literal exercises callClosure()'s separate kMaxCallDepth guard
-    // instead of evalFunctionBody()'s kMaxTailHops one.
+    // instead of evalFunctionBody()'s kMaxTailCalls one.
     auto ctx = loadEnvWithFuncs("f = function(x) f(x);");
     ExprNode call = makeCall("f", {0.0});
     Value r = ctx.interp.evaluate(call);
@@ -1027,30 +1027,30 @@ TEST_CASE("Interp:range literal evaluates to a Range value, not a Vector", "[int
     Value v = evalVal("[0:5]");
     REQUIRE(v.isRange());
     REQUIRE_FALSE(v.isVector());
-    REQUIRE(v.rangeStart == Approx(0.0));
-    REQUIRE(v.rangeStep  == Approx(1.0)); // omitted step defaults to 1
-    REQUIRE(v.rangeEnd   == Approx(5.0));
+    REQUIRE(v.asRange().start == Approx(0.0));
+    REQUIRE(v.asRange().step == Approx(1.0)); // omitted step defaults to 1
+    REQUIRE(v.asRange().end == Approx(5.0));
 }
 
 TEST_CASE("Interp:range literal with explicit step", "[interp][bugfix]") {
     Value v = evalVal("[0:2:10]");
     REQUIRE(v.isRange());
-    REQUIRE(v.rangeStart == Approx(0.0));
-    REQUIRE(v.rangeStep  == Approx(2.0));
-    REQUIRE(v.rangeEnd   == Approx(10.0));
+    REQUIRE(v.asRange().start == Approx(0.0));
+    REQUIRE(v.asRange().step == Approx(2.0));
+    REQUIRE(v.asRange().end == Approx(10.0));
 }
 
 TEST_CASE("Interp:range bounds can reference variables", "[interp][bugfix]") {
     Value v = evalVal("let (a = 2, b = 12) [a:2:b]");
     REQUIRE(v.isRange());
-    REQUIRE(v.rangeStart == Approx(2.0));
-    REQUIRE(v.rangeStep  == Approx(2.0));
-    REQUIRE(v.rangeEnd   == Approx(12.0));
+    REQUIRE(v.asRange().start == Approx(2.0));
+    REQUIRE(v.asRange().step == Approx(2.0));
+    REQUIRE(v.asRange().end == Approx(12.0));
 }
 
 TEST_CASE("Interp:expandRange produces the inclusive stepped sequence", "[interp][bugfix]") {
     Interpreter interp;
-    auto vals = interp.expandRange(0.0, 2.0, 6.0);
+    auto vals = interp.expandRange({0.0, 2.0, 6.0}, {});
     REQUIRE(vals.size() == 4);
     REQUIRE(vals[0].asNumber() == Approx(0.0));
     REQUIRE(vals[1].asNumber() == Approx(2.0));
@@ -1060,7 +1060,7 @@ TEST_CASE("Interp:expandRange produces the inclusive stepped sequence", "[interp
 
 TEST_CASE("Interp:expandRange with negative step counts down", "[interp][bugfix]") {
     Interpreter interp;
-    auto vals = interp.expandRange(10.0, -5.0, 0.0);
+    auto vals = interp.expandRange({10.0, -5.0, 0.0}, {});
     REQUIRE(vals.size() == 3);
     REQUIRE(vals[0].asNumber() == Approx(10.0));
     REQUIRE(vals[2].asNumber() == Approx(0.0));
@@ -1068,7 +1068,7 @@ TEST_CASE("Interp:expandRange with negative step counts down", "[interp][bugfix]
 
 TEST_CASE("Interp:expandRange with a zero step is empty, not infinite", "[interp][bugfix]") {
     Interpreter interp;
-    REQUIRE(interp.expandRange(0.0, 0.0, 10.0).empty());
+    REQUIRE(interp.expandRange({0.0, 0.0, 10.0}, {}).empty());
 }
 
 TEST_CASE("Interp:len() on a range counts its elements", "[interp][bugfix]") {
@@ -1079,12 +1079,28 @@ TEST_CASE("Interp:a range literal is truthy", "[interp][bugfix]") {
     REQUIRE(bool(evalVal("[0:5]")) == true);
 }
 
-TEST_CASE("Interp:indexing into a range yields the nth expanded value", "[interp][bugfix]") {
-    REQUIRE(evalNum("[0:2:10][3]") == Approx(6.0));
+// As in OpenSCAD 2021.01
+TEST_CASE("Interp:indexing into a range yields its start, step and end", "[interp][bugfix]") {
+    CHECK(evalNum("[5:2:20][0]") == 5);
+    CHECK(evalNum("[5:2:20][1]") == 2);
+    CHECK(evalNum("[5:2:20][2]") == 20);
+    CHECK(evalNum("[1:3][1]") == 1);
+    CHECK(evalNum("[5:2:20][2.9]") == 20);
+    // Even if there are no values, or endless ones
+    CHECK(evalNum("[3:1:0][2]") == 0);
+    CHECK(evalVal("[0:1/0][2]").asNumber() == std::numeric_limits<double>::infinity());
+    for (const char* index : {"3", "-1", "1/0", "0/0", "\"a\"", "true", "undef"}) {
+        INFO(index);
+        CHECK(evalVal(std::string("[5:2:20][") + index + "]").isUndef());
+    }
 }
 
-TEST_CASE("Interp:indexing past the end of a range is undef", "[interp][bugfix]") {
-    REQUIRE(evalVal("[0:2:10][100]").isUndef());
+TEST_CASE("Interp:an index is rounded towards 0", "[interp][bugfix]") {
+    CHECK(evalNum("[5:2:20][-0.5]") == 5);
+    CHECK(evalNum("[10, 11, 12][-0.5]") == 10);
+    CHECK(evalNum("[10, 11, 12][1.9]") == 11);
+    CHECK(evalVal("[10, 11, 12][-1]").isUndef());
+    CHECK(evalVal("\"abc\"[-0.5]").asString() == "a");
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,16 +1259,6 @@ TEST_CASE("Interp:a range is not equal to an expanded vector with the same value
     // rangeStart/step/end, matching OpenSCAD treating range and list as
     // distinct types.
     REQUIRE(bool(evalVal("[0:2] == [0,1,2]")) == false);
-}
-
-TEST_CASE("Interp:nested list comprehensions share a joint element budget, not each capped independently", "[interp][bugfix]") {
-    // Each range is well within kMaxRangeCount (10000) on its own, so
-    // without a joint budget across nesting levels this would realize
-    // ~1e8 Values (10000*10000). The shared cap must cut it off far short
-    // of completing all outer iterations.
-    Value v = evalVal("[for (i=[0:9999]) [for (j=[0:9999]) i+j]]");
-    REQUIRE(v.isVector());
-    REQUIRE(v.asVec().size() < 10000);
 }
 
 // ---------------------------------------------------------------------------
@@ -1526,7 +1532,7 @@ TEST_CASE("Interp:self-recursive function literal does not leak a shared_ptr ref
         auto ctx = loadEnvWithFuncs("fact = function(n) n <= 1 ? 1 : n * fact(n - 1);");
         Value f = ctx.interp.getVar("fact");
         REQUIRE(f.isFunction());
-        weakClosure = f.closure;
+        weakClosure = f.asClosure();
         REQUIRE_FALSE(weakClosure.expired());
 
         ExprNode call = makeCall("fact", {6.0});
@@ -1885,17 +1891,22 @@ TEST_CASE("Interp:list comprehensions among other elements", "[interpreter][issu
 }
 
 TEST_CASE("Interp:each doesn't count elements twice", "[interpreter][issue108]") {
-    // Well within the limit of 1,000,000 elements, but not if counted twice.
+    // 600,000 elements are within what 9,100,000 others leave of the limit of
+    // 10,000,000, but not if they're counted twice.
     const std::string loop = "for (i=[0:599], j=[0:999])";
     for (const std::string& list :
          {"[each " + loop + " i]", "[" + loop + " each if (true) i]",
           "[each each " + loop + " i]", "[each [" + loop + " i]]",
           "[for (k=[0]) each [" + loop + " i]]", "[" + loop + " each [i]]"}) {
         INFO(list);
-        CHECK(evalNum("len(" + list + ")") == 600000);
+        CHECK(evalNum("let (r = rands(0, 1, 700000)) "
+                      "len([for (once=[0]) [[for (k=[1:13]) each r], " +
+                      list + "]][0][1])") == 600000);
     }
-    // Elements inside others still count: this stops after 100 of them.
-    CHECK(evalNum("len([for (i=[0:999]) each [[for (j=[0:9999]) j]]])") == 100);
+    // Elements inside others still count.
+    auto ctx = loadEnvWithFuncs("x = [for (i=[0:100]) each [[for (j=[0:99999]) j], 0]];");
+    REQUIRE(ctx.interp.evalAbort());
+    CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Limit);
 }
 
 TEST_CASE("Interp:a C-style for that never ends is an error", "[interpreter][issue108]") {
@@ -1903,7 +1914,7 @@ TEST_CASE("Interp:a C-style for that never ends is an error", "[interpreter][iss
         INFO(src);
         auto ctx = loadEnvWithFuncs(src);
         REQUIRE(ctx.interp.evalAbort());
-        CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::LoopLimit);
+        CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Limit);
     }
 }
 
@@ -1931,5 +1942,154 @@ TEST_CASE("Interp:trigonometry is exact at special angles", "[interp][issue151]"
     for (const char* src : {"sin(1 / 0)", "cos(1e300)", "tan(-1 / 0)", "asin(2)", "acos(0 / 0)"}) {
         INFO(src);
         CHECK(std::isnan(evalVal(src).asNumber()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Values share their contents (#162)
+// ---------------------------------------------------------------------------
+TEST_CASE("Interp:reading a list variable shares the list", "[interp][issue162]") {
+    auto interp = loadEnv("v = [for (i = [0:999]) i]; w = v; x = [v, v]; s = \"text\"; t = s;");
+    const Value v = interp.getVar("v");
+    REQUIRE(v.asVec().size() == 1000);
+    CHECK(&interp.getVar("v").asVec() == &v.asVec());
+    CHECK(&interp.getVar("w").asVec() == &v.asVec());
+    CHECK(&interp.getVar("x").asVec()[1].asVec() == &v.asVec());
+    CHECK(&interp.getVar("s").asString() == &interp.getVar("t").asString());
+}
+
+TEST_CASE("Interp:accessors of another type are empty", "[interp][issue162]") {
+    const Value n = Value::fromNumber(3);
+    CHECK(n.asVec().empty());
+    CHECK(n.asString().empty());
+    CHECK_FALSE(n.asBool());
+    CHECK(n.asClosure() == nullptr);
+    CHECK(Value::fromBool(true).asNumber() == 0.0);
+
+    Value list = Value::fromVec({n});
+    const Value taken = std::move(list);
+    CHECK(taken.asVec().size() == 1);
+    CHECK(list.asVec().empty()); // NOLINT(bugprone-use-after-move): safe, but unspecified
+}
+
+TEST_CASE("Interp:a list nested very deeply is freed without recursion", "[interp][issue162]") {
+    Value nested;
+    for (int i = 0; i < 1'000'000; ++i)
+        nested = Value::fromVec({nested, Value::fromNumber(i)});
+    CHECK(nested.asVec().size() == 2);
+}
+
+TEST_CASE("Interp:only calls count towards the tail call limit", "[interp][issue164]") {
+    // OpenSCAD 2021.01 has the same limit.
+    auto ctx = loadEnvWithFuncs(
+        "function s(n, a = 0) = n == 0 ? a : s(n - 1, a + 1);"
+        "function t(n, a = 0) = let (b = a + 1) assert(true) n == 0 ? a : t(n - 1, b);");
+    CHECK(ctx.interp.evalNumber(makeCall("s", {1'000'000.0})) == 1'000'000.0);
+    CHECK(ctx.interp.evalNumber(makeCall("t", {400'000.0})) == 400'000.0);
+    CHECK_FALSE(ctx.interp.evalAbort());
+
+    CHECK(ctx.interp.evaluate(makeCall("s", {1'000'001.0})).isUndef());
+    REQUIRE(ctx.interp.evalAbort());
+    CHECK(ctx.interp.evalAbort()->kind == Interpreter::EvalAbort::Kind::Recursion);
+}
+
+// ---------------------------------------------------------------------------
+// Long ranges and lists (#163)
+// ---------------------------------------------------------------------------
+// The value of an expression, and the warnings and the error it gives.
+struct Outcome {
+    Value value;
+    std::vector<Interpreter::Warning> warnings;
+    std::string error;
+};
+static Outcome run(std::string_view expr) {
+    const std::string source = "v = " + std::string(expr) + ";";
+    Lexer lexer(source);
+    Parser parser(lexer.tokenize());
+    const auto result = parser.parse();
+    REQUIRE_FALSE(parser.hasErrors());
+    Interpreter interp;
+    interp.loadFunctions(result);
+    interp.loadAssignments(result);
+    return {interp.getVar("v"), interp.takeWarnings(),
+            interp.evalAbort() ? interp.evalAbort()->message : ""};
+}
+
+TEST_CASE("Interp:long ranges and lists are complete", "[interp][issue163]") {
+    CHECK(evalNum("len([for (i = [0:20000]) i])") == 20001);
+    CHECK(evalNum("len([each [0:20000]])") == 20001);
+    CHECK(evalNum("len([for (a = [0:1099], b = [0:999]) a])") == 1'100'000);
+    CHECK(evalNum("len(rands(0, 1, 3000000))") == 3'000'000);
+    CHECK(evalNum("len([0:20000])") == 20001);
+    CHECK(evalNum("len([for (i = [0:999998]) i])") == 999'999);
+    // Without adding up rounding errors
+    CHECK(evalNum("[for (i = [0:0.1:50000]) i][500000]") == 50000);
+}
+
+TEST_CASE("Interp:a range that's too long gives a warning and no values", "[interp][issue163]") {
+    // Like OpenSCAD 2021.01, including the counts
+    for (const auto& [range, count] :
+         {std::pair{"[0:999999]", "1000000"}, {"[0:-1:-2000000]", "2000001"},
+          {"[0:0:5]", "4294967295"}, {"[0:1/0]", "4294967295"}, {"[0:1e300]", "4294967295"}}) {
+        for (const char* form : {"for (i = R) i", "each R", "for (j = [1]) each R"}) {
+            std::string expr = std::string("[") + form + "]";
+            expr.replace(expr.find('R'), 1, range);
+            INFO(expr);
+            const Outcome o = run(expr);
+            CHECK(o.value.isVector());
+            CHECK(o.value.asVec().empty());
+            REQUIRE(o.warnings.size() == 1);
+            CHECK(o.warnings[0].message ==
+                  std::string("Bad range parameter in for statement: too many elements (") + count +
+                      ")");
+        }
+    }
+}
+
+TEST_CASE("Interp:the number of values in a range", "[interp][issue163]") {
+    // All as in OpenSCAD 2021.01
+    for (const auto& [range, count] :
+         {std::pair{"[0:0.01:0.07]", 8}, {"[0:0.1:0.7]", 8}, {"[0:0.1:0.3]", 4}, {"[0:0.7:4.9]", 8},
+          {"[1:0.1:1.9999999999]", 10}, {"[0:1/3:1]", 4}, {"[5:0:5]", 0}, {"[5:1/0:9]", 1},
+          {"[5:-1/0:9]", 0}, {"[5:-1/0:0]", 1}, {"[5:-1:5]", 1}, {"[10:-0.1:0]", 101},
+          {"[0:3:10]", 4}, {"[0:0/0:3]", 0}, {"[0:1:0/0]", 0}}) {
+        INFO(range);
+        const Outcome o = run(std::string("[for (i = ") + range + ") i]");
+        CHECK(o.value.asVec().size() == static_cast<std::size_t>(count));
+        CHECK(o.warnings.empty());
+    }
+}
+
+TEST_CASE("Interp:a list that's far too long is an error", "[interp][issue163]") {
+    for (const char* expr : {"[for (i = [0:99999]) [for (j = [0:99999]) 0]]",
+                             "[for (i = [0:99999]) each [for (j = [0:99999]) 0]]",
+                             "[for (i = [0:99999]) each [0:99999]]", "rands(0, 1, 10000001)"}) {
+        INFO(expr);
+        CHECK(run(expr).error == "List has more than 10000000 elements");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Number formatting (#155). All as in OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("Interp:numbers are printed like in OpenSCAD", "[interp][issue155]") {
+    for (const auto& [expr, text] : {
+             std::pair{"0", "0"}, {"-0", "0"}, {"-1", "-1"}, {"0.1 + 0.2", "0.3"},
+             {"100000", "100000"}, {"999999", "999999"}, {"999999.4", "999999"},
+             {"999999.5", "1e+6"}, {"1000000", "1e+6"}, {"1234567", "1.23457e+6"},
+             {"-12345678.9", "-1.23457e+7"}, {"1e100", "1e+100"}, {"1.5e300", "1.5e+300"},
+             {"1e-5", "0.00001"}, {"9.9999999e-6", "0.00001"}, {"1.23456789e-5", "0.0000123457"},
+             {"1.234e-6", "1.234e-6"}, {"1e-9", "1e-9"}, {"-1e-100", "-1e-100"},
+             {"5e-324", "4.94066e-324"}, {"1.7976931348623157e308", "1.79769e+308"},
+             // Exactly half-way
+             {"100000.5", "100001"}, {"123456.5", "123457"}, {"-123456.5", "-123457"},
+             {"1000005", "1.00001e+6"},
+             // Only seemingly so
+             {"12345.65", "12345.6"},
+             {"1/0", "inf"}, {"-1/0", "-inf"}, {"0/0", "nan"},
+             {"[1000000, [1e-9]]", "[1e+6, [1e-9]]"}, {"[0:1e-7:1e6]", "[0 : 1e-7 : 1e+6]"}}) {
+        INFO(expr);
+        CHECK(formatEchoValue(evalVal(expr)) == text);
+        CHECK(evalVal(std::string("str(") + expr + ")").asString() == text);
     }
 }

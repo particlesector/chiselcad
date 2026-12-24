@@ -7,6 +7,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 using namespace chisel::lang;
 using namespace chisel::csg;
@@ -2989,15 +2992,19 @@ TEST_CASE("CsgEval:a reversed range warns once per place in the source", "[csg][
 TEST_CASE("CsgEval:ranges that are not swapped", "[csg][issue119]") {
     using Echoes = std::vector<std::string>;
     const char* unswapped[] = {
-        "for (i = [3:1:0]) echo(i);",  "for (i = [0:-1:3]) echo(i);",
-        "for (i = [5:1/0]) echo(i);",  "for (i = [0:0:3]) echo(i);",
-        "for (i = [5:\"a\"]) echo(i);", "for (i = [undef:3]) echo(i);",
-        "for (i = [1:undef:3]) echo(i);", "for (i = [0:1/0]) echo(i);",
-        "for (i = [0:0/0]) echo(i);",  "for (i = [0:0/0:3]) echo(i);",
+        "for (i = [3:1:0]) echo(i);",     "for (i = [0:-1:3]) echo(i);",
+        "for (i = [5:\"a\"]) echo(i);",   "for (i = [undef:3]) echo(i);",
+        "for (i = [1:undef:3]) echo(i);", "for (i = [0:0/0]) echo(i);",
+        "for (i = [0:0/0:3]) echo(i);",
     };
     for (const char* src : unswapped) {
         REQUIRE(echoesOf(src).empty());
         REQUIRE(evaluate(src).evalDiags.empty());
+    }
+    // Endless ones give a warning about it, and no others.
+    for (const char* src : {"for (i = [5:1/0]) echo(i);", "for (i = [0:0:3]) echo(i);"}) {
+        REQUIRE(echoesOf(src).empty());
+        REQUIRE(evaluate(src).evalDiags.size() == 1);
     }
     REQUIRE(echoesOf("for (i = [2:-1:0]) echo(i);") == Echoes{"ECHO: 2", "ECHO: 1", "ECHO: 0"});
     REQUIRE(echoesOf("for (i = [3:3]) echo(i);") == Echoes{"ECHO: 3"});
@@ -3780,4 +3787,150 @@ TEST_CASE("CsgEval:file-scope assignments see the default resolution", "[csg]") 
     CHECK(s.globalFa == Approx(6.0));
     CHECK(s.globalFn == Approx(3.0));
     CHECK(s.globalFs == Approx(2.0));
+}
+
+// ---------------------------------------------------------------------------
+// Long ranges in statements (#163)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:for runs for all of a long range, or not at all", "[csg][issue163]") {
+    // OpenSCAD 2021.01 already refuses 10,000 values here.
+    auto s = evaluate("for (i = [0:12000]) if (i >= 11999) cube(1);");
+    REQUIRE(s.roots.size() == 1);
+    CHECK(std::get<CsgBoolean>(*s.roots[0]).children.size() == 2);
+    CHECK(s.evalDiags.empty());
+
+    for (const char* loop : {"for", "intersection_for"}) {
+        INFO(loop);
+        s = evaluate(std::string(loop) + " (i = [0:1000000]) cube(1);");
+        CHECK(s.roots.empty());
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+        CHECK(s.evalDiags[0].message ==
+              "Bad range parameter in for statement: too many elements (1000001)");
+    }
+
+    s = evaluate("module m() children([0:1000000]); m() cube(1);");
+    CHECK(s.roots.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].message ==
+          "Bad range parameter for children: too many elements (1000001)");
+}
+
+// ---------------------------------------------------------------------------
+// Recursion that needs more stack than there is (#152). Both take well over
+// 8 MiB before they get to the limits on nested calls.
+// ---------------------------------------------------------------------------
+static std::string repeat(std::string_view text, int count) {
+    std::string out;
+    for (int i = 0; i < count; ++i)
+        out += text;
+    return out;
+}
+
+// evaluate() with a stack of 8 MiB, whatever the system's limit is. On Windows, the
+// executable has that much anyway.
+static CsgScene evaluateWith8MiBStack(std::string_view src) {
+    struct Job {
+        ParseResult parsed;
+        CsgScene scene;
+    } job{parse(src), {}};
+    auto run = [](void* arg) -> void* {
+        Job& j = *static_cast<Job*>(arg);
+        CsgEvaluator ev;
+        j.scene = ev.evaluate(j.parsed);
+        return nullptr;
+    };
+#ifdef _WIN32
+    run(&job);
+#else
+    pthread_attr_t attr;
+    REQUIRE(pthread_attr_init(&attr) == 0);
+    REQUIRE(pthread_attr_setstacksize(&attr, 8 * 1024 * 1024) == 0);
+    pthread_t thread;
+    REQUIRE(pthread_create(&thread, &attr, run, &job) == 0);
+    pthread_attr_destroy(&attr);
+    REQUIRE(pthread_join(thread, nullptr) == 0);
+#endif
+    return std::move(job.scene);
+}
+
+TEST_CASE("CsgEval:recursion inside nested brackets is an error, not a crash", "[csg][issue152]") {
+    const int depth = 300;
+    const auto s = evaluateWith8MiBStack(
+        "function f(n) = n <= 0 ? 0 : " + repeat("[", depth) + "f(n - 1)" + repeat("]", depth) +
+        repeat("[0]", depth) + " + 1;\n" + "echo(f(290)); cube(1);");
+    CHECK(s.roots.empty());
+    CHECK(s.echoMessages.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].message.starts_with("Recursion detected calling function 'f'\n"
+                                             "TRACE: called by 'f'\nTRACE: called by 'f'\n"));
+    CHECK(s.evalDiags[0].message.ends_with("TRACE: called by 'echo'"));
+}
+
+TEST_CASE("CsgEval:recursion inside nested blocks is an error, not a crash", "[csg][issue152]") {
+    const auto s = evaluateWith8MiBStack("module m(n) if (n > 0) " + repeat("union() { ", 400) +
+                                         "m(n - 1);" + repeat("}", 400) + "\nm(99); cube(1);");
+    CHECK(s.roots.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].message == "module recursion limit exceeded calling 'm'");
+}
+
+// ---------------------------------------------------------------------------
+// child() (#159). As in OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:child() is a single one of the children", "[csg][issue159]") {
+    // Which of the children are there, going by their echo()
+    auto drawn = [](const std::string& call) {
+        return echoesOf("module m() { " + call +
+                        "; } m() { echo(0) cube(1); echo(1) cube(1); echo(2) cube(1); }");
+    };
+    using Echoes = std::vector<std::string>;
+    for (const char* call : {"child()", "child(0)", "child(0.9)", "child(-0.5)", "child(\"a\")",
+                             "child(undef)", "child(true)", "child([1, 2])", "child([1:2])"}) {
+        INFO(call);
+        CHECK(drawn(call) == Echoes{"ECHO: 0"});
+    }
+    for (const char* call : {"child(1)", "child(index = 1)", "child(1, 2)",
+                             "translate([1,0,0]) child(1)"}) {
+        INFO(call);
+        CHECK(drawn(call) == Echoes{"ECHO: 1"});
+    }
+    for (const char* call : {"child(3)", "child(-1)", "child(1 / 0)", "child(-1 / 0)",
+                             "children(1 / 0)", "children([1 / 0, 0 / 0, 1e300])"}) {
+        INFO(call);
+        CHECK(drawn(call).empty());
+    }
+}
+
+TEST_CASE("CsgEval:child() gives a warning, and can be replaced", "[csg][issue159]") {
+    auto s = evaluate("module m() { child(); } m() cube(1); m() cube(1);");
+    CHECK(s.roots.size() == 2);
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+    CHECK(s.evalDiags[0].message ==
+          "DEPRECATED: child() will be removed in future releases. Use children() instead.");
+
+    s = evaluate("module child() sphere(1); child();");
+    CHECK(s.roots.size() == 1);
+    CHECK(s.evalDiags.empty());
+
+    // Like children(i), a missing child isn't an empty operand.
+    s = evaluate("module m() intersection() { cube(1); child(4); } m() cube(1);");
+    CHECK(s.roots.size() == 1);
+}
+
+TEST_CASE("CsgEval:using a list nested too deeply is an error, not a crash", "[csg][issue152]") {
+    const std::string deep = "function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);\n"
+                             "a = f(200000); b = f(200000);\n";
+    CHECK(echoesOf(deep + "echo(len(a));") == std::vector<std::string>{"ECHO: 1"});
+    for (const char* use : {"echo(a);", "echo(str(a));", "echo(a == b);", "echo(-a);",
+                            "echo(a + b);", "echo(2 * a);", "assert(false, a);"}) {
+        INFO(use);
+        const auto s = evaluateWith8MiBStack(deep + use + " cube(1);");
+        CHECK(s.roots.empty());
+        CHECK(s.echoMessages.empty());
+        REQUIRE(s.evalDiags.size() == 1);
+        const std::string message = s.evalDiags[0].message;
+        CHECK((message == "List is nested too deeply" || message.starts_with("assert failed")));
+    }
 }

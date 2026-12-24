@@ -1,5 +1,6 @@
 #include "MeshEvaluator.h"
 
+#include "Minkowski2D.h"
 #include "Resolution.h"
 #include <glm/glm.hpp>
 #include <algorithm>
@@ -310,8 +311,8 @@ manifold::Manifold MeshEvaluator::evalBoolean(const CsgBoolean& b, const Primiti
 
 // ---------------------------------------------------------------------------
 // getChildCrossSection — recursively build a CrossSection from a 2-D subtree.
-// Handles CsgLeaf (2-D kinds), CsgBoolean (union/difference/intersection of
-// 2-D children), CsgOffset (grow/shrink), and CsgProjection (3-D → 2-D).
+// Handles CsgLeaf (2-D kinds), CsgBoolean (of 2-D children), CsgOffset (grow/shrink),
+// and CsgProjection (3-D → 2-D).
 // 3-D leaves produce an empty CrossSection.
 // ---------------------------------------------------------------------------
 manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
@@ -325,6 +326,13 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
             return apply2DTransform(gen.generateCrossSection(n), n.transform);
         } else if constexpr (std::is_same_v<T, CsgBoolean>) {
             if (n.children.empty()) return {};
+            if (n.op == CsgBoolean::Op::Hull) {
+                std::vector<manifold::CrossSection> children;
+                children.reserve(n.children.size());
+                for (const auto& child : n.children)
+                    children.push_back(getChildCrossSection(*child, gen));
+                return apply2DTransform(manifold::CrossSection::Hull(children), n.transform);
+            }
             auto result = getChildCrossSection(*n.children[0], gen);
             for (std::size_t i = 1; i < n.children.size(); ++i) {
                 auto child = getChildCrossSection(*n.children[i], gen);
@@ -332,9 +340,13 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
                 case CsgBoolean::Op::Union:        result = result + child; break;
                 case CsgBoolean::Op::Difference:   result = result - child; break;
                 case CsgBoolean::Op::Intersection: result = result ^ child; break;
-                default: result = result + child; break; // hull/minkowski → union
+                case CsgBoolean::Op::Minkowski:    result = minkowskiSum(result, child); break;
+                case CsgBoolean::Op::Hull:         break; // handled above
                 }
             }
+            // As in evalBoolean(), the other operations have no transform of their own.
+            if (n.op == CsgBoolean::Op::Minkowski)
+                return apply2DTransform(result, n.transform);
             return result;
         } else if constexpr (std::is_same_v<T, CsgOffset>) {
             manifold::CrossSection cs;

@@ -53,6 +53,7 @@ struct LoadedFont {
     std::vector<unsigned char> fileData;
     stbtt_fontinfo info{};
     bool valid = false;
+    bool isSymbolFont = false; // has a "symbol" character map instead of a Unicode one
 
     LoadedFont() = default;
     LoadedFont(const LoadedFont&) = delete;

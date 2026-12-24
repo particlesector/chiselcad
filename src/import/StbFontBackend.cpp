@@ -80,6 +80,38 @@ bool hasAllTables(const std::vector<unsigned char>& data, int fontStart) {
     return true;
 }
 
+// stb_truetype only accepts fonts with a Unicode character map. Symbol fonts such
+// as MarVoSym have another kind instead: this finds that one, and does the rest of
+// what stbtt_InitFont() skipped. False if the font has none, or if there was some
+// other reason to refuse it.
+bool useSymbolMap(LoadedFont& font) {
+    // Set just before stbtt_InitFont() looks for a map, once all else is in order.
+    if (font.info.svg != -1 || font.info.index_map != 0)
+        return false;
+
+    const auto& data = font.fileData;
+    const TableRange cmap = findTable(data, font.info.fontstart, "cmap");
+    const std::size_t count = readU16(data, cmap.offset + 2);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t record = cmap.offset + 4 + 8 * i;
+        if (readU16(data, record) != STBTT_PLATFORM_ID_MICROSOFT ||
+            readU16(data, record + 2) != STBTT_MS_EID_SYMBOL)
+            continue;
+        const std::size_t map = static_cast<std::size_t>(readU16(data, record + 4)) << 16 |
+                                readU16(data, record + 6);
+        // The usual format, which has its own length
+        if (map >= cmap.length || readU16(data, cmap.offset + map) != 4 ||
+            readU16(data, cmap.offset + map + 2) > cmap.length - map)
+            continue;
+        font.info.index_map = static_cast<int>(cmap.offset + map);
+        font.info.indexToLocFormat =
+            static_cast<int>(readU16(data, static_cast<std::size_t>(font.info.head) + 50));
+        font.isSymbolFont = true;
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 LoadedFont loadFont(const std::filesystem::path& path, std::string& error) {
@@ -108,7 +140,7 @@ LoadedFont loadFont(const std::filesystem::path& path, std::string& error) {
     const int offset =
         out.fileData.size() < kMinSize ? -1 : stbtt_GetFontOffsetForIndex(out.fileData.data(), 0);
     if (offset < 0 || !hasAllTables(out.fileData, offset) ||
-        !stbtt_InitFont(&out.info, out.fileData.data(), offset)) {
+        (!stbtt_InitFont(&out.info, out.fileData.data(), offset) && !useSymbolMap(out))) {
         error = "Not a recognized TrueType/OpenType font: " + path.string();
         out.fileData.clear();
         return out;
@@ -176,7 +208,12 @@ int unitsPerEm(const LoadedFont& font) {
 }
 
 uint32_t glyphIndexForCodepoint(const LoadedFont& font, uint32_t codepoint) {
-    return static_cast<uint32_t>(stbtt_FindGlyphIndex(&font.info, static_cast<int>(codepoint)));
+    int glyph = stbtt_FindGlyphIndex(&font.info, static_cast<int>(codepoint));
+    // Some symbol fonts, e.g. Wingdings, have their first 256 characters in the
+    // private use area.
+    if (glyph == 0 && font.isSymbolFont && codepoint < 0x100)
+        glyph = stbtt_FindGlyphIndex(&font.info, static_cast<int>(0xF000 + codepoint));
+    return static_cast<uint32_t>(glyph);
 }
 
 GlyphOutline glyphOutline(const LoadedFont& font, uint32_t glyphIndex, int segmentsPerCurve) {

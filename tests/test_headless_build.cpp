@@ -10,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
@@ -644,4 +645,61 @@ TEST_CASE("runBuild: files that use each other", "[headless][issue147]") {
 
 TEST_CASE("runBuild: a failed assertion in a used file's assignments", "[headless][issue147]") {
     CHECK(messagesOf("failing.scad") == Messages{"ECHO: \"before\"", "assert failed: \"boom\""});
+}
+
+// ---------------------------------------------------------------------------
+// hull() and minkowski() of 2D shapes (#158). Compared with OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+static BuildResult buildSource(const std::string& source) {
+    const auto path = std::filesystem::temp_directory_path() / "chiselcad_build_source.scad";
+    std::ofstream(path, std::ios::binary) << source;
+    chisel::csg::MeshCache cache;
+    BuildResult result = runBuild(path, {}, {}, cache);
+    std::filesystem::remove(path);
+    return result;
+}
+
+TEST_CASE("runBuild: 2D hull and minkowski inside an extrusion", "[headless][issue158]") {
+    const std::string frame = "difference() { square(10); translate([3,3]) square(4); }";
+    const std::string elbow = "polygon([[0,0],[10,0],[10,2],[2,2],[2,10],[0,10]]);";
+    for (const auto& [shape, volume] : {
+             std::pair<std::string, double>
+             {"hull() { square(1); translate([5,0]) square(1); }", 6.0},
+             // As in OpenSCAD, the sum with an empty shape is empty.
+             {"minkowski() { square(10); sphere(1); }", 0.0},
+             {"hull() { square(10); square(0); }", 100.0},
+             {"offset(delta=1) hull() { square(1); translate([5,0]) square(1); }", 24.0},
+             {"hull() { " + frame + " }", 100.0},
+             {"minkowski() { square(5); circle(1); }", 45.9331},
+             {"minkowski() { square(5); }", 25.0},
+             // Transforms of the whole, also with three operands
+             {"translate([3,4]) rotate(30) scale([2,1]) minkowski() { square(5); circle(1); "
+              "square([1,3]); }", 152.5242},
+             {"mirror([1,0]) hull() { circle(3); translate([9,2]) square(1); translate([1,8]) "
+              "polygon([[0,0],[1,0],[0,1]]); }", 86.0764},
+             // The other operand may be on either side
+             {"minkowski() { " + elbow + " square(2); }", 80.0},
+             {"minkowski() { square(2); " + elbow + " }", 80.0},
+             // Neither is convex
+             {"minkowski() { " + elbow +
+                  " polygon([[0,0],[3,0],[3,1],[1,1],[1,3],[0,3]]); }",
+              97.0},
+             // Holes: getting smaller, in both, and reaching around the other
+             {"minkowski() { " + frame + " circle(1, $fn=32); }", 139.1215},
+             {"minkowski() { " + frame + " difference() { square(1); translate([.4,.4]) "
+              "square(.2); } }", 112.0},
+             {"minkowski() { " + frame + " difference() { square(3); translate([.5,.5]) "
+              "square(2); } }", 168.0},
+             // Several parts
+             {"minkowski() { union() { square(2); translate([10,0]) square(2); } union() { "
+              "circle(1,$fn=16); translate([0,20]) square(3); } }", 80.1228},
+             // Nothing at all
+             {"minkowski() { square(5); square(0); }", 0.0}}) {
+        INFO(shape);
+        const BuildResult result = buildSource("linear_extrude(1) " + shape);
+        CHECK(result.ok());
+        CHECK(result.volume == Approx(volume).epsilon(1e-5).margin(1e-9));
+    }
+    CHECK(buildSource("rotate_extrude() hull() { translate([5,0]) circle(1); translate([9,0]) "
+                      "square(1); }").volume == Approx(367.3507).epsilon(1e-5));
 }

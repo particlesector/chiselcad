@@ -15,7 +15,7 @@
 namespace chisel::lang {
 
 // Formats a value the way echo() prints it (strings quoted, ranges spelled
-// `[start : step : end]`) — also used for assert() messages.
+// `[start : step : end]`) — also used for assert() messages and str().
 std::string formatEchoValue(const Value& v);
 
 // ---------------------------------------------------------------------------
@@ -128,18 +128,20 @@ public:
     // Why evaluation was abandoned. Every kind is fatal in real OpenSCAD, as
     // opposed to every *other* Interpreter failure mode, which degrades
     // gracefully to undef and keeps going:
-    //  - Recursion: a recursion guard (kMaxCallDepth or evalFunctionBody's
-    //    kMaxTailHops) tripped — "Recursion detected calling function 'X'",
+    //  - Recursion: a recursion guard (kMaxCallDepth, evalFunctionBody's
+    //    kMaxTailCalls, or a nearly full stack) tripped —
+    //    "Recursion detected calling function 'X'",
     //    verified against a live OpenSCAD 2021.01 binary and
     //    openscad/openscad's own FunctionCall::evaluate.
     //  - AssertFailed: an assert() failed, in statement or expression form.
-    //  - LoopLimit: a C-style `for` in a list comprehension didn't end.
+    //  - Limit: a C-style `for` in a list comprehension didn't end, a list got
+    //    too long, or an expression outside any function is nested too deeply.
     struct EvalAbort {
-        enum class Kind { Recursion, AssertFailed, LoopLimit };
+        enum class Kind { Recursion, AssertFailed, Limit };
         Kind        kind = Kind::Recursion;
         SourceLoc   loc;
         std::string functionName; // Recursion: the function being called
-        std::string message;      // AssertFailed: the formatted message, if any; LoopLimit: the error
+        std::string message;      // AssertFailed: the formatted message, if any; Limit: the error
         // Recursion: the call chain *above* the abort site, innermost first —
         // used to build OpenSCAD's "TRACE: called by 'X' in file F, line L"
         // lines (one per frame; the abort site itself, functionName/loc, is
@@ -205,15 +207,17 @@ public:
     // scope the literal shares.
     void assignVar(const std::string& name, const ExprNode& valueExpr);
 
-    // Expands a range's [start:step:end] bounds into the concrete sequence
-    // of values it denotes — shared by for-loops (both the `for (v =
-    // [a:b:c])` literal form and `for (v = expr)` when expr is a Range
-    // value) and list comprehensions. Empty if step is 0. Capped at
-    // kMaxRangeCount so a runaway range (e.g. a typo'd step) can't exhaust
-    // memory the way an unbounded for-loop already can't (see ForNode's own
-    // matching cap in CsgEvaluator.cpp).
-    static constexpr int kMaxRangeCount = 10000;
-    std::vector<Value> expandRange(double start, double step, double end) const;
+    // How many values a range stands for: infinity if they never end, e.g. for
+    // a step of 0.
+    static double rangeLength(const Value::Range& range);
+
+    // The values of a range. With kMaxRangeLength values or more, there's a
+    // warning and no values at all, rather than only some of them. OpenSCAD does
+    // the same, but in statements already from 10,000 values on. `user` completes
+    // the warning, "Bad range parameter <user>: ...".
+    static constexpr double kMaxRangeLength = 1'000'000;
+    std::vector<Value> expandRange(const Value::Range& range, const SourceLoc& loc,
+                                   const char* user = "in for statement");
 
     // Expands a value into the sequence of per-iteration values a for-loop
     // or list-comprehension for-clause visits for it: a Range expands via
@@ -221,8 +225,8 @@ public:
     // visits each element of pts); a String iterates its characters; undef
     // is no iterations at all; anything else is a single iteration of that
     // value unchanged. Shared by CsgEvaluator::evalFor, `each` and
-    // ListCompExpr below.
-    std::vector<Value> iterationValues(const Value& v) const;
+    // ListCompExpr below. loc is the loop's, for expandRange()'s warning.
+    std::vector<Value> iterationValues(const Value& v, const SourceLoc& loc);
 
     // Module-call-name stack backing parent_module()/$parent_modules. Module
     // calls are evaluated by CsgEvaluator, not here, so CsgEvaluator pushes/
@@ -298,43 +302,12 @@ private:
     double m_vpd = 140.0;
     double m_vpf = 22.5;
 
-    // Guards against unbounded recursion in user-defined functions (e.g. a
-    // missing base case) blowing the native call stack. Silent cap, no
-    // diagnostic, matching the existing `for`-loop kMaxIter convention.
+    // The deepest that calls of user-defined functions may nest. Tail calls don't
+    // nest: see evalFunctionBody() and kMaxTailCalls below.
     //
-    // Kept conservative rather than generous: each recursive evaluate() call
-    // carries several locals (arg vectors,
-    // Value copies), and the smallest stack we need to fit under is MSVC's
-    // default 1 MiB thread stack (Windows CI build has no custom /STACK).
-    //
-    // Re-measured for issue #83 (previous cap: 200) by driving unguarded
-    // recursion (via a scratch copy of this file with kMaxCallDepth raised
-    // to a no-op-large value) inside a pthread with an explicit 1 MiB stack,
-    // GCC 13 -O3 -DNDEBUG, catching the resulting SIGSEGV to binary-search
-    // the deepest surviving call. Two shapes were measured since per-call
-    // frame cost varies a lot by body: a bare numeric recursion
-    // (`f(n) = n<=0 ? 0 : f(n-1)`) survived to ~1180, while the heavier,
-    // more representative "recursive list-building" idiom this issue calls
-    // out (`f(n) = n<=0 ? [] : concat([n], f(n-1))`) only survived to ~680.
-    // 300 keeps a >2x margin under that worse-case measurement — deeper
-    // than the old 200, without eating into the safety margin the original
-    // conservative choice was protecting — while leaving headroom for
-    // MSVC's likely-larger per-frame footprint, which this pass could not
-    // measure directly (no Windows toolchain available).
-    //
-    // This only needs to cover genuinely *non-tail* recursion now — see
-    // evalFunctionBody()/kMaxTailHops below for tail calls, which OpenSCAD's
-    // own tail-recursion-tests.scad (fetched directly from openscad/openscad
-    // to confirm, since it isn't in this repo) needs at depths from 2,000 to
-    // 50,000 that no native-stack cap could satisfy. Checked against that
-    // same file: its one genuinely non-tail-recursive case (`f3a`, `a + f3a
-    // (a - 1)` — the recursive call is an operand of `+`, not the whole tail
-    // expression) only goes to depth 100, well inside this cap either way.
-    //
-    // Recursion through the file-scope assignments of used files (two libraries
-    // that each call the other there) takes more stack per call, because each
-    // one also passes through startLibrary(): about 650 KiB for `1 + f()` at
-    // this cap, against 500 KiB for plain functions (GCC 13 -O3, Linux).
+    // This alone doesn't keep a script from overflowing the stack, because a call
+    // takes more of it the more brackets, operators or clauses there are around
+    // it. evaluate() checks what's left of the stack for that.
     static constexpr int kMaxCallDepth = 300;
     int m_callDepth = 0;
 
@@ -348,17 +321,29 @@ private:
     // — confirmed empirically fast enough in practice (a few hundred ms) to
     // still terminate an unconditionally-recursive tail call like
     // `function f() = f();` promptly.
-    static constexpr int kMaxTailHops = 1'000'000;
+    static constexpr int kMaxTailCalls = 1'000'000;
 
     // Backing state for evalAbort() above. Never cleared automatically, since
     // an Interpreter is constructed fresh per build/evaluation (see
     // HeadlessBuild.cpp/CsgEvaluator.cpp) rather than reused across scripts.
     std::optional<EvalAbort> m_abort;
 
-    // Records a recursion abort at one of the three guard trip sites.
+    // Records a recursion abort at one of the guard trip sites.
     // skipInnermost drops m_callStack.back() from the captured chain — see
     // m_callStack below for when that's needed.
     void abortRecursion(const std::string& fnName, const SourceLoc& loc, bool skipInnermost = false);
+
+    // evaluate() without its checks.
+    Value evaluateNode(const ExprNode& expr);
+    // formatEchoValue(), or an abort if the value is nested too deeply.
+    std::string format(const Value& v, const SourceLoc& loc);
+
+    // Records an abort because the stack is nearly full.
+    void abortStackFull(const ExprNode& expr);
+
+    // Records an abort of kind Limit.
+    void abortLimit(const SourceLoc& loc, std::string message);
+    void abortListTooLong(const SourceLoc& loc);
 
     std::vector<std::string> m_echoMessages; // see takeEchoMessages()
 
@@ -369,25 +354,23 @@ private:
     // function/closure call's body starts evaluating and popped right after
     // it returns, in evaluate()'s FunctionCall case and in callClosure().
     // Copied into EvalAbort::stack (innermost first, i.e. reversed) at each
-    // of the three recursion-abort trip sites: as a whole, for the
+    // of the recursion-abort trip sites: as a whole, for the
     // ordinary evaluate()/callClosure() kMaxCallDepth checks (nothing's been
     // pushed yet for the call that's about to be refused); with its own
-    // back() dropped, for evalFunctionBody()'s kMaxTailHops check (that
+    // back() dropped, for evalFunctionBody()'s kMaxTailCalls check (that
     // back() *is* the frame currently tail-hopping — already represented by
     // EvalAbort::functionName/loc — so including it too would duplicate the
     // trace's first line).
     std::vector<CallFrame> m_callStack;
 
-    // Guards against a nested list comprehension's element count multiplying
-    // out of control — each individual range is already capped at
-    // kMaxRangeCount, but that cap is per-range, so
-    // `[for (i=[0:9999]) [for (j=[0:9999]) i+j]]` would otherwise allocate
-    // ~1e8 Values despite neither range exceeding its own cap. m_listCompBudget
-    // is shared across an entire (possibly nested) comprehension expression —
-    // reset only when the outermost one starts (m_listCompDepth == 0) — and
-    // decremented per element actually produced by collectListCompBody, so
-    // the total across all nesting levels of one expression is bounded.
-    static constexpr long long kMaxListCompElements = 1'000'000;
+    // The most elements a list comprehension or rands() may make. More are an
+    // error: OpenSCAD has no such limit, and would run out of memory. A nested
+    // comprehension's elements count as well, because
+    // `[for (i=[0:99999]) [for (j=[0:99999]) i+j]]` has 1e10 of them with two
+    // ranges of modest length. So m_listCompBudget is shared across an entire
+    // comprehension: it's reset when the outermost one starts (m_listCompDepth ==
+    // 0), and decremented for each element that collectListCompBody makes.
+    static constexpr long long kMaxListElements = 10'000'000;
     long long m_listCompBudget = 0;
     int m_listCompDepth = 0;
 
@@ -396,24 +379,25 @@ private:
     static constexpr int kMaxCForIterations = 1'000'000;
 
     // Null if there's no such function.
-    std::optional<Value> callBuiltin(const std::string& name, const std::vector<Value>& args) const;
+    std::optional<Value> callBuiltin(const std::string& name, const std::vector<Value>& args,
+                                     const SourceLoc& loc);
 
     // Invokes a closure Value (see Value::Tag::Function): binds fnVal's
     // params against orderedArgs the same way a named FunctionDef call does
     // (see bindOrderedArgs), in a new scope inside the one where
-    // `function(...) ...` was written. Takes fnVal by value: the caller's
-    // reference is typically to a variable, which might not outlive the call.
+    // `function(...) ...` was written.
     //
     // callLoc is the *call* expression's own location (FunctionCall::loc or
     // CallExpr::loc at each of this function's two call sites) — deliberately
-    // not fnVal.closure->def->loc (the closure literal's definition site):
+    // not the closure's def->loc (the closure literal's definition site):
     // a recursion abort's TRACE line for this frame must name where this
     // particular call was textually made, the same as the sibling
     // FunctionDef call path a few lines up in evaluate() (which pushes its
     // own node.loc, not the callee's def->loc either), not the one fixed
     // location every call of the same closure would otherwise share.
-    Value callClosure(Value fnVal, const std::vector<std::pair<std::string, Value>>& orderedArgs,
-                    const SourceLoc& callLoc);
+    Value callClosure(const Value& fnVal,
+                      const std::vector<std::pair<std::string, Value>>& orderedArgs,
+                      const SourceLoc& callLoc);
 
     // Evaluates a *named* user function's body, trampolining through any
     // call in tail position instead of recursing — the fix for issue #83's
@@ -431,7 +415,7 @@ private:
     // at a FunctionCall naming a user-defined function, that
     // call is resolved and looped into directly: no new evaluate() stack
     // frame, so m_callDepth is never touched by a tail hop — only
-    // kMaxTailHops bounds an unconditionally-recursive tail call (e.g.
+    // kMaxTailCalls bounds an unconditionally-recursive tail call (e.g.
     // `function f() = f();`) from looping forever. Anything else — a
     // variable bound to a function-literal value (which takes priority per
     // FunctionCall's own evaluate() case), a builtin, or any other
@@ -499,7 +483,7 @@ private:
     // Appends v's per-iteration values (see iterationValues()) onto out —
     // used by `each` in both a plain list literal and a list-comprehension
     // body.
-    void flattenAppend(std::vector<Value>& out, const Value& v) const;
+    void flattenAppend(std::vector<Value>& out, const Value& v, const SourceLoc& loc);
 
     // Evaluates one list-comprehension body clause (see ListCompBody in
     // Expr.h), appending whatever it contributes onto out (subject to
