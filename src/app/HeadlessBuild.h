@@ -114,4 +114,11 @@ BuildResult runBuild(const std::filesystem::path& path,
 // else the real part of `verts`. Returns an error message, empty if it worked.
 std::string exportStl(const BuildResult& result, const std::filesystem::path& outPath);
 
+// The same for a caller that only keeps these parts of the result, like the GUI.
+std::string exportStl(const std::filesystem::path& outPath,
+                      const std::vector<render::Vertex>& verts,
+                      const std::vector<uint32_t>& indices, uint32_t realIndexCount,
+                      const std::vector<render::Vertex>& mergedVerts,
+                      const std::vector<uint32_t>& mergedIndices);
+
 } // namespace chisel::app

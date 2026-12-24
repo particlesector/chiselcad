@@ -537,14 +537,30 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
 
     // A size of 0 is a normal way to leave a part out, but a negative one is
     // probably a mistake. Both give no geometry.
-    if (leaf.kind == CsgLeaf::Kind::Cube || leaf.kind == CsgLeaf::Kind::Sphere ||
-        leaf.kind == CsgLeaf::Kind::Cylinder)
-        for (const char* name : {"x", "y", "z", "h", "r", "r1", "r2"})
+    const char* shape = nullptr;
+    switch (leaf.kind) {
+    case CsgLeaf::Kind::Cube:
+        shape = "cube";
+        break;
+    case CsgLeaf::Kind::Sphere:
+        shape = "sphere";
+        break;
+    case CsgLeaf::Kind::Cylinder:
+        shape = "cylinder";
+        break;
+    case CsgLeaf::Kind::Square2D:
+        shape = "square";
+        break;
+    case CsgLeaf::Kind::Circle2D:
+        shape = "circle";
+        break;
+    default:
+        break; // the others have no size
+    }
+    if (shape)
+        for (const char* name : {"x", "y", "z", "h", "r", "r1", "r2", "sx", "sy"})
             if (const auto it = leaf.params.find(name);
                 it != leaf.params.end() && it->second < 0.0) {
-                const char* shape = leaf.kind == CsgLeaf::Kind::Cube     ? "cube"
-                                    : leaf.kind == CsgLeaf::Kind::Sphere ? "sphere"
-                                                                         : "cylinder";
                 m_interp->warn(p.loc, std::string(shape) + "(): a negative size gives no geometry");
                 break;
             }
@@ -1291,6 +1307,14 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
         }
     }
 
+    if (ext.kind == CsgExtrusion::Kind::Linear)
+        for (const char* name : {"height", "h", "_pos0"}) // the first one given counts
+            if (const auto it = ext.params.find(name); it != ext.params.end()) {
+                if (it->second < 0.0)
+                    m_interp->warn(e.loc, "linear_extrude(): a negative height gives no geometry");
+                break;
+            }
+
     // Evaluate 2-D children in local space (identity xform)
     // The outer xform is stored in ext.transform and applied to the final solid.
     const glm::mat4 identity{1.0f};
@@ -1799,10 +1823,10 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
         // OpenSCAD's documented polyhedron() convention lists each face's
         // vertices clockwise as seen from outside the solid; Manifold (like
         // most engines) expects counter-clockwise from outside, so the last
-        // two indices of each triangle are swapped — without this, every polyhedron() came out
-        // with inverted normals and exactly negated volume (confirmed via
-        // corpus comparison against real OpenSCAD's STL export: see
-        // docs/roadmap.md v3.9).
+        // two indices of each triangle are swapped — without this, every
+        // polyhedron() came out with inverted normals and exactly negated
+        // volume (confirmed via corpus comparison against real OpenSCAD's STL
+        // export: see docs/roadmap.md v3.9).
         for (std::size_t i = firstIndex; i + 2 < indices.size(); i += 3)
             std::swap(indices[i + 1], indices[i + 2]);
     }

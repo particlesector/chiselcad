@@ -324,6 +324,8 @@ BuildResult runBuild(const std::filesystem::path& path, const ViewportState& vie
         result.errorMsg = "Not enough memory to build this model";
     } catch (const std::exception& e) {
         result.errorMsg = std::string("Build failed: ") + e.what();
+    } catch (...) {
+        result.errorMsg = "Build failed: unknown error";
     }
     BuildResult failed; // without any half-finished geometry
     failed.errorMsg = std::move(result.errorMsg);
@@ -337,12 +339,22 @@ BuildResult runBuild(const std::filesystem::path& path, const ViewportState& vie
     return failed;
 }
 
+std::string exportStl(const std::filesystem::path& outPath,
+                      const std::vector<render::Vertex>& verts,
+                      const std::vector<uint32_t>& indices, uint32_t realIndexCount,
+                      const std::vector<render::Vertex>& mergedVerts,
+                      const std::vector<uint32_t>& mergedIndices) {
+    if (!mergedIndices.empty())
+        return io::exportBinaryStl(outPath, mergedVerts, mergedIndices);
+    const auto count = std::min<std::size_t>(realIndexCount, indices.size());
+    const std::vector<uint32_t> realIndices(indices.begin(),
+                                            indices.begin() + static_cast<std::ptrdiff_t>(count));
+    return io::exportBinaryStl(outPath, verts, realIndices);
+}
+
 std::string exportStl(const BuildResult& result, const std::filesystem::path& outPath) {
-    if (!result.mergedIndices.empty())
-        return io::exportBinaryStl(outPath, result.mergedVerts, result.mergedIndices);
-    const std::vector<uint32_t> realIndices(result.indices.begin(),
-                                            result.indices.begin() + result.realIndexCount);
-    return io::exportBinaryStl(outPath, result.verts, realIndices);
+    return exportStl(outPath, result.verts, result.indices, result.realIndexCount,
+                     result.mergedVerts, result.mergedIndices);
 }
 
 } // namespace chisel::app

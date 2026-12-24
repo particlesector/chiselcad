@@ -402,16 +402,8 @@ void Application::exportStl() {
     auto outPath = saveFileDialog(defaultName);
     if (outPath.empty()) return;
 
-    // Exclude any '%'-tagged background/reference geometry appended after
-    // the real model's indices (see m_realIndexCount) — it was never part
-    // of the model, only shown on screen as a visual reference.
-    std::vector<uint32_t> exportIndices(
-        m_meshIndices.begin(),
-        m_meshIndices.begin() + std::min<size_t>(m_realIndexCount, m_meshIndices.size()));
-
-    auto err = m_mergedIndices.empty()
-                   ? io::exportBinaryStl(outPath, m_meshVerts, exportIndices)
-                   : io::exportBinaryStl(outPath, m_mergedVerts, m_mergedIndices);
+    auto err = app::exportStl(outPath, m_meshVerts, m_meshIndices, m_realIndexCount, m_mergedVerts,
+                              m_mergedIndices);
     if (!err.empty()) {
         m_exportError = err;
         spdlog::error("STL export failed: {}", err);

@@ -1842,9 +1842,9 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         // (matching OpenSCAD: search("abe", table) == [0, 1, 8]). For an element
         // without a match, a list gives [] (search([1,3,1000], table) ==
         // [0, 1, []]), but a character of a string is left out
-        // (search("az", [["a",1]]) == [0]). Any other num_returns_per_match (0 = all matches, or
-        // >1) instead nests each element's matches in its own sub-vector
-        // (search("abe", table, 0) == [[0,4,9,10], [1,5], [8]]).
+        // (search("az", [["a",1]]) == [0]). Any other num_returns_per_match
+        // (0 = all matches, or >1) instead nests each element's matches in its
+        // own sub-vector (search("abe", table, 0) == [[0,4,9,10], [1,5], [8]]).
         //
         // index_col_num == -1 is the exception: it means "compare match_value
         // whole against each entire row", specifically so a *vector*

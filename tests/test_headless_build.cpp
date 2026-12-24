@@ -722,8 +722,11 @@ TEST_CASE("runBuild: a size of 0 or less gives no geometry", "[headless][issue17
         CHECK(result.volume == Approx(125.0));
         CHECK(result.triCount == 12);
     }
-    for (const char* src : {"cube(5); cube(-1);", "cube(5); cylinder(h = -1, r = 2);",
-                            "cube(5); cylinder(h = 1, r = -2);", "cube(5); sphere(-1);"}) {
+    for (const char* src :
+         {"cube(5); cube(-1);", "cube(5); cylinder(h = -1, r = 2);",
+          "cube(5); cylinder(h = 1, r = -2);", "cube(5); sphere(-1);",
+          "cube(5); linear_extrude(1) square(-1);", "cube(5); linear_extrude(1) circle(r = -1);",
+          "cube(5); linear_extrude(height = -1) square(1);"}) {
         INFO(src);
         const BuildResult result = buildSource(src);
         CHECK(result.ok());
@@ -806,4 +809,11 @@ TEST_CASE("runBuild: an exception becomes a diagnostic", "[headless][issue175]")
     CHECK(result.errorMsg == "Build failed: too long");
     REQUIRE(result.diags.size() == 1);
     CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
+
+    // Also one that isn't derived from std::exception
+    const auto failOddly = [](BuildPhase phase) {
+        if (phase == BuildPhase::Meshing)
+            throw 42;
+    };
+    CHECK_FALSE(runBuild(fixture("headless/cube.scad"), {}, {}, cache, failOddly).ok());
 }
