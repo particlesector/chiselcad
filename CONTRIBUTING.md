@@ -45,6 +45,13 @@ impactful areas right now:
 - **Test coverage** — The test `.scad` file in `tests/` is a start. Unit tests
   for the lexer, parser, and CSG evaluator would be very valuable.
 
+## Checking Performance
+
+`benchmarks/` has scripts that take a fraction of a second in a Release build. To compare
+before and after a change, time `chiselcad_cli benchmarks/lists.scad --stats -`.
+
+---
+
 ## Submitting a PR
 
 1. Open an issue first for anything non-trivial. Alignment before implementation

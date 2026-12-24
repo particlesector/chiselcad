@@ -129,7 +129,8 @@ public:
     // opposed to every *other* Interpreter failure mode, which degrades
     // gracefully to undef and keeps going:
     //  - Recursion: a recursion guard (kMaxCallDepth, evalFunctionBody's
-    //    kMaxTailCalls, or a nearly full stack) tripped — "Recursion detected calling function 'X'",
+    //    kMaxTailCalls, or a nearly full stack) tripped —
+    //    "Recursion detected calling function 'X'",
     //    verified against a live OpenSCAD 2021.01 binary and
     //    openscad/openscad's own FunctionCall::evaluate.
     //  - AssertFailed: an assert() failed, in statement or expression form.

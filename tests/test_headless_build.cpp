@@ -678,7 +678,9 @@ TEST_CASE("runBuild: 2D hull and minkowski inside an extrusion", "[headless][iss
              {"minkowski() { " + elbow + " square(2); }", 80.0},
              {"minkowski() { square(2); " + elbow + " }", 80.0},
              // Neither is convex
-             {"minkowski() { " + elbow + " polygon([[0,0],[3,0],[3,1],[1,1],[1,3],[0,3]]); }", 97.0},
+             {"minkowski() { " + elbow +
+                  " polygon([[0,0],[3,0],[3,1],[1,1],[1,3],[0,3]]); }",
+              97.0},
              // Holes: getting smaller, in both, and reaching around the other
              {"minkowski() { " + frame + " circle(1, $fn=32); }", 139.1215},
              {"minkowski() { " + frame + " difference() { square(1); translate([.4,.4]) "

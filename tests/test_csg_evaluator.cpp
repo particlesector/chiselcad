@@ -3860,7 +3860,8 @@ TEST_CASE("CsgEval:child() is a single one of the children", "[csg][issue159]") 
         INFO(call);
         CHECK(drawn(call) == Echoes{"ECHO: 0"});
     }
-    for (const char* call : {"child(1)", "child(index = 1)", "child(1, 2)", "translate([1,0,0]) child(1)"}) {
+    for (const char* call : {"child(1)", "child(index = 1)", "child(1, 2)",
+                             "translate([1,0,0]) child(1)"}) {
         INFO(call);
         CHECK(drawn(call) == Echoes{"ECHO: 1"});
     }

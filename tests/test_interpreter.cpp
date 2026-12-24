@@ -1883,7 +1883,8 @@ TEST_CASE("Interp:each doesn't count elements twice", "[interpreter][issue108]")
           "[each each " + loop + " i]", "[each [" + loop + " i]]",
           "[for (k=[0]) each [" + loop + " i]]", "[" + loop + " each [i]]"}) {
         INFO(list);
-        CHECK(evalNum("let (r = rands(0, 1, 700000)) len([for (once=[0]) [[for (k=[1:13]) each r], " +
+        CHECK(evalNum("let (r = rands(0, 1, 700000)) "
+                      "len([for (once=[0]) [[for (k=[1:13]) each r], " +
                       list + "]][0][1])") == 600000);
     }
     // Elements inside others still count.

@@ -615,7 +615,8 @@ TEST_CASE("Lexer:names may start with a digit", "[lexer][issue160]") {
 }
 
 TEST_CASE("Lexer:numbers are still numbers", "[lexer][issue160]") {
-    for (const char* number : {"8", "007", "1e3", "1E+3", "1e-3", "1.", "1.5", "1.e2", ".5", ".5e1"}) {
+    for (const char* number : {"8", "007", "1e3", "1E+3", "1e-3", "1.", "1.5", "1.e2", ".5",
+                               ".5e1"}) {
         INFO(number);
         Lexer lexer(number);
         const auto t = lexer.tokenize();

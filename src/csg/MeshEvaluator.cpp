@@ -311,7 +311,8 @@ manifold::Manifold MeshEvaluator::evalBoolean(const CsgBoolean& b, const Primiti
 
 // ---------------------------------------------------------------------------
 // getChildCrossSection — recursively build a CrossSection from a 2-D subtree.
-// Handles CsgLeaf (2-D kinds), CsgBoolean (of 2-D children), CsgOffset (grow/shrink), and CsgProjection (3-D → 2-D).
+// Handles CsgLeaf (2-D kinds), CsgBoolean (of 2-D children), CsgOffset (grow/shrink),
+// and CsgProjection (3-D → 2-D).
 // 3-D leaves produce an empty CrossSection.
 // ---------------------------------------------------------------------------
 manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
