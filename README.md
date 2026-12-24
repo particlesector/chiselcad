@@ -75,7 +75,7 @@ difference() {
 | CSG modifiers | `#` (highlight), `%` (background), `!` (root), `*` (disable) |
 | Control flow | `for`, `if`/`else`, `let`, ternary `?:`, ranges (`[a:b]`/`[a:b:c]`), list comprehensions (multi-variable and C-style `for`, `if`/`else`, `let`, `each`, nested) |
 | Operators | arithmetic incl. `^`, comparison, logical; vector scaling, dot, matrix products |
-| Functions & modules | user-defined `function`/`module`, `children()`/`$children`, named + default args |
+| Functions & modules | user-defined `function`/`module`, `children()`/`$children` (and the deprecated `child()`), named + default args |
 | Built-ins | full math set, string/vector helpers (`concat`, `str`, `len`, `lookup`, `rands`, ...) |
 | 2D → 3D | `linear_extrude`, `rotate_extrude` (including nested extrusion), `offset()`, `projection()` |
 | File I/O | `include <>`, `use <>` (per-file diagnostics), `import()` (STL, OFF, 3MF, AMF, DXF, SVG), `surface()` (`.dat` or `.png`) |

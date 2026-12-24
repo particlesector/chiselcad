@@ -951,7 +951,7 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     CtxScope ctxScope(m_ctxStack, call);
 
     if (call.isBuiltin) {
-        if (call.name == "children")
+        if (call.name == "children" || call.name == "child")
             return evalChildren(call, xform, color, instantiated);
         if (call.name == "import")
             return evalImport(call, xform, color);
@@ -1096,9 +1096,16 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
 // children() — evaluate the active module's children with correct nesting.
 // Pops the stack before evaluating so any children() calls *inside* a child
 // node see the grandparent module's children (correct OpenSCAD semantics).
+//
+// child(i) is the deprecated form for a single child. Without an index, or with
+// one that isn't a number, it's the first.
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat4& xform,
                                       const ColorAttr& color, bool& instantiated) {
+    const bool isChild = call.name == "child";
+    if (isChild)
+        m_interp->warn(call.loc, "DEPRECATED: child() will be removed in future releases. Use "
+                                 "children() instead.");
     if (m_childrenStack.empty()) {
         instantiated = false; // not inside a module
         return nullptr;
@@ -1120,19 +1127,28 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
     // children() and the list forms always make a group, even an empty one;
     // children(i) stands for that one child, so it's only instantiated if
     // that child exists and is instantiated itself.
-    std::vector<int> indices;
-    bool singleChild = false;
-    if (!call.args.empty()) {
+    std::vector<std::size_t> indices;
+    bool singleChild = isChild;
+    auto addIndex = [&](double index) {
+        if (index > -1.0 && index < static_cast<double>(activeChildren.size())) // not if it's nan
+            indices.push_back(static_cast<std::size_t>(std::max(index, 0.0)));
+    };
+    if (isChild) {
+        const Value idxVal =
+            call.args.empty() ? Value::undef() : m_interp->evaluate(*call.args[0].value);
+        addIndex(idxVal.asNumber());
+    } else if (!call.args.empty()) {
         Value idxVal = m_interp->evaluate(*call.args[0].value);
         singleChild = !idxVal.isVector() && !idxVal.isRange();
         if (idxVal.isNumber()) {
-            indices.push_back(static_cast<int>(idxVal.asNumber()));
+            addIndex(idxVal.asNumber());
         } else if (idxVal.isVector()) {
             for (const auto& e : idxVal.asVec())
-                if (e.isNumber()) indices.push_back(static_cast<int>(e.asNumber()));
+                if (e.isNumber())
+                    addIndex(e.asNumber());
         } else if (idxVal.isRange()) {
             for (const auto& v : m_interp->expandRange(idxVal.asRange(), call.loc, "for children"))
-                if (v.isNumber()) indices.push_back(static_cast<int>(v.asNumber()));
+                addIndex(v.asNumber());
         }
     }
 
@@ -1155,7 +1171,7 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
 
     std::vector<CsgNodePtr> all;
 
-    if (call.args.empty()) {
+    if (call.args.empty() && !isChild) {
         // children() — evaluate all children
         for (const AstNode* child : activeChildren) {
             if (auto c = evalNode(*child, xform, color))
@@ -1163,14 +1179,12 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
         }
     } else {
         // children(i) / children([...]) / children([a:b]) — evaluate each
-        // requested index that's actually in range; out-of-range indices are
-        // skipped rather than aborting the whole call.
+        // requested index. Those out of range have been left out above, rather
+        // than aborting the whole call.
         if (singleChild)
             instantiated = false;
-        for (int idx : indices) {
-            if (idx < 0 || idx >= static_cast<int>(activeChildren.size()))
-                continue;
-            const AstNode& child = *activeChildren[static_cast<std::size_t>(idx)];
+        for (const std::size_t idx : indices) {
+            const AstNode& child = *activeChildren[idx];
             if (auto c = evalNode(child, xform, color, singleChild ? &instantiated : nullptr))
                 all.push_back(std::move(c));
         }

@@ -3844,3 +3844,46 @@ TEST_CASE("CsgEval:recursion inside nested blocks is an error, not a crash", "[c
     REQUIRE(s.evalDiags.size() == 1);
     CHECK(s.evalDiags[0].message == "module recursion limit exceeded calling 'm'");
 }
+
+// ---------------------------------------------------------------------------
+// child() (#159). As in OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:child() is a single one of the children", "[csg][issue159]") {
+    // Which of the children are there, going by their echo()
+    auto drawn = [](const std::string& call) {
+        return echoesOf("module m() { " + call +
+                        "; } m() { echo(0) cube(1); echo(1) cube(1); echo(2) cube(1); }");
+    };
+    using Echoes = std::vector<std::string>;
+    for (const char* call : {"child()", "child(0)", "child(0.9)", "child(-0.5)", "child(\"a\")",
+                             "child(undef)", "child(true)", "child([1, 2])", "child([1:2])"}) {
+        INFO(call);
+        CHECK(drawn(call) == Echoes{"ECHO: 0"});
+    }
+    for (const char* call : {"child(1)", "child(index = 1)", "child(1, 2)", "translate([1,0,0]) child(1)"}) {
+        INFO(call);
+        CHECK(drawn(call) == Echoes{"ECHO: 1"});
+    }
+    for (const char* call : {"child(3)", "child(-1)", "child(1 / 0)", "child(-1 / 0)",
+                             "children(1 / 0)", "children([1 / 0, 0 / 0, 1e300])"}) {
+        INFO(call);
+        CHECK(drawn(call).empty());
+    }
+}
+
+TEST_CASE("CsgEval:child() gives a warning, and can be replaced", "[csg][issue159]") {
+    auto s = evaluate("module m() { child(); } m() cube(1); m() cube(1);");
+    CHECK(s.roots.size() == 2);
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+    CHECK(s.evalDiags[0].message ==
+          "DEPRECATED: child() will be removed in future releases. Use children() instead.");
+
+    s = evaluate("module child() sphere(1); child();");
+    CHECK(s.roots.size() == 1);
+    CHECK(s.evalDiags.empty());
+
+    // Like children(i), a missing child isn't an empty operand.
+    s = evaluate("module m() intersection() { cube(1); child(4); } m() cube(1);");
+    CHECK(s.roots.size() == 1);
+}

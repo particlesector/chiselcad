@@ -241,6 +241,7 @@ const std::unordered_map<std::string_view, MakeNode> kBuiltins = {
     {"assign", makeAssignNode},
     {"group", nullptr},
     {"children", nullptr},
+    {"child", nullptr},
     {"import", nullptr},
     {"surface", nullptr},
     {"text", nullptr},
