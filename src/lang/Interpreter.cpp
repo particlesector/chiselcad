@@ -81,13 +81,13 @@ static std::string formatValueRec(const Value& v) {
         return s + "]";
     }
     if (v.isRange())
-        return "[" + formatValueRec(Value::fromNumber(v.rangeStart)) + " : " +
-               formatValueRec(Value::fromNumber(v.rangeStep)) + " : " +
-               formatValueRec(Value::fromNumber(v.rangeEnd)) + "]";
+        return "[" + formatValueRec(Value::fromNumber(v.asRange().start)) + " : " +
+               formatValueRec(Value::fromNumber(v.asRange().step)) + " : " +
+               formatValueRec(Value::fromNumber(v.asRange().end)) + "]";
     if (v.isFunction()) {
         std::string s = "function(";
-        if (v.closure && v.closure->def) {
-            const auto& params = v.closure->def->params;
+        if (v.asClosure() && v.asClosure()->def) {
+            const auto& params = v.asClosure()->def->params;
             for (std::size_t i = 0; i < params.size(); ++i) {
                 if (i > 0) s += ", ";
                 s += params[i].name;
@@ -119,16 +119,16 @@ std::string formatEchoValue(const Value& v) {
         return s + "]";
     }
     if (v.isRange())
-        return "[" + formatEchoValue(Value::fromNumber(v.rangeStart)) + " : " +
-               formatEchoValue(Value::fromNumber(v.rangeStep)) + " : " +
-               formatEchoValue(Value::fromNumber(v.rangeEnd)) + "]";
+        return "[" + formatEchoValue(Value::fromNumber(v.asRange().start)) + " : " +
+               formatEchoValue(Value::fromNumber(v.asRange().step)) + " : " +
+               formatEchoValue(Value::fromNumber(v.asRange().end)) + "]";
     return formatValueRec(v);
 }
 
 // Structural equality used by the `==`/`!=` fallback for non-numeric,
 // non-bool types (string content, and element-wise vector comparison).
 static bool valEqRec(const Value& a, const Value& b) {
-    if (a.tag != b.tag) return false;
+    if (a.tag() != b.tag()) return false;
     if (a.isNumber()) return a.asNumber() == b.asNumber();
     if (a.isBool())   return a.asBool()   == b.asBool();
     if (a.isString()) return a.asString() == b.asString();
@@ -141,9 +141,9 @@ static bool valEqRec(const Value& a, const Value& b) {
         return true;
     }
     if (a.isRange())
-        return a.rangeStart == b.rangeStart && a.rangeStep == b.rangeStep && a.rangeEnd == b.rangeEnd;
+        return a.asRange() == b.asRange();
     if (a.isFunction())
-        return a.closure == b.closure; // identity: same closure instance
+        return a.asClosure() == b.asClosure(); // identity: same closure instance
     return a.isUndef(); // both Undef, since tags already matched
 }
 
@@ -812,7 +812,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                 return Value::fromString(std::move(ch));
             }
             if (target.isRange()) {
-                auto vals = expandRange(target.rangeStart, target.rangeStep, target.rangeEnd);
+                auto vals = expandRange(target.asRange());
                 if (static_cast<std::size_t>(i) >= vals.size()) return Value::undef();
                 return vals[static_cast<std::size_t>(i)];
             }
@@ -824,9 +824,9 @@ Value Interpreter::evaluate(const ExprNode& expr) {
         else if constexpr (std::is_same_v<T, MemberExpr>) {
             Value target = evaluate(*node.target);
             if (target.isRange()) {
-                if (node.member == "begin") return Value::fromNumber(target.rangeStart);
-                if (node.member == "step")  return Value::fromNumber(target.rangeStep);
-                if (node.member == "end")   return Value::fromNumber(target.rangeEnd);
+                if (node.member == "begin") return Value::fromNumber(target.asRange().start);
+                if (node.member == "step")  return Value::fromNumber(target.asRange().step);
+                if (node.member == "end")   return Value::fromNumber(target.asRange().end);
                 return Value::undef();
             }
             if (target.isVector()) {
@@ -1003,7 +1003,7 @@ Value Interpreter::evaluate(const ExprNode& expr) {
                 orderedArgs.push_back({arg.name, evaluate(*arg.value)});
 
             if (!callee.isFunction()) return Value::undef();
-            return callClosure(std::move(callee), orderedArgs, node.loc);
+            return callClosure(callee, orderedArgs, node.loc);
         }
     }, expr);
 }
@@ -1047,7 +1047,8 @@ std::array<double, 3> Interpreter::evalVec3(const ExprNode& expr) {
 // empty range (not an infinite loop), and so does a bound that isn't finite:
 // OpenSCAD refuses to iterate those ("too many elements").
 // ---------------------------------------------------------------------------
-std::vector<Value> Interpreter::expandRange(double start, double step, double end) const {
+std::vector<Value> Interpreter::expandRange(const Value::Range& range) const {
+    const auto& [start, step, end] = range;
     std::vector<Value> values;
     if (step == 0.0 || std::isnan(step) || !std::isfinite(start) || !std::isfinite(end))
         return values;
@@ -1065,7 +1066,7 @@ std::vector<Value> Interpreter::expandRange(double start, double step, double en
 // ---------------------------------------------------------------------------
 std::vector<Value> Interpreter::iterationValues(const Value& v) const {
     if (v.isVector()) return v.asVec();
-    if (v.isRange())  return expandRange(v.rangeStart, v.rangeStep, v.rangeEnd);
+    if (v.isRange())  return expandRange(v.asRange());
     if (v.isUndef())  return {};
     if (v.isString()) {
         std::vector<Value> chars;
@@ -1220,26 +1221,28 @@ void Interpreter::setVar(const std::string& name, Value val) {
 
 void Interpreter::assignVar(const std::string& name, const ExprNode& valueExpr) {
     Value v = evaluate(valueExpr);
-    if (v.isFunction() && v.closure && std::holds_alternative<FunctionLit>(valueExpr))
-        v.closure->name = name;
+    if (v.isFunction() && v.asClosure() && std::holds_alternative<FunctionLit>(valueExpr))
+        v.asClosure()->name = name;
     setVar(name, std::move(v));
 }
 
 // ---------------------------------------------------------------------------
 // callClosure — invoke a Value::Tag::Function closure
 // ---------------------------------------------------------------------------
-Value Interpreter::callClosure(Value fnVal,
+Value Interpreter::callClosure(const Value& fnVal,
                                 const std::vector<std::pair<std::string, Value>>& orderedArgs,
                                 const SourceLoc& callLoc) {
-    if (!fnVal.closure || !fnVal.closure->def) return Value::undef();
-    const std::string name = fnVal.closure->name.empty() ? "function" : fnVal.closure->name;
+    // Keeps the closure alive during the call.
+    const std::shared_ptr<ClosureEnv> closure = fnVal.asClosure();
+    if (!closure || !closure->def) return Value::undef();
+    const std::string name = closure->name.empty() ? "function" : closure->name;
     if (m_callDepth >= kMaxCallDepth) {
         abortRecursion(name, callLoc);
         return Value::undef();
     }
-    const FunctionLit& def = *fnVal.closure->def;
+    const FunctionLit& def = *closure->def;
 
-    const CallScope scope(*this, fnVal.closure->scope);
+    const CallScope scope(*this, closure->scope);
     bindOrderedArgs(def.params, orderedArgs);
 
     ++m_callDepth;
@@ -1371,7 +1374,7 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
             if (args[0].isString()) return Value::fromNumber(static_cast<double>(utf8Length(args[0].asString())));
             if (args[0].isRange())
                 return Value::fromNumber(static_cast<double>(
-                    expandRange(args[0].rangeStart, args[0].rangeStep, args[0].rangeEnd).size()));
+                    expandRange(args[0].asRange()).size()));
         }
         return Value::undef();
     }

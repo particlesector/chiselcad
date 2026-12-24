@@ -213,7 +213,7 @@ public:
     // memory the way an unbounded for-loop already can't (see ForNode's own
     // matching cap in CsgEvaluator.cpp).
     static constexpr int kMaxRangeCount = 10000;
-    std::vector<Value> expandRange(double start, double step, double end) const;
+    std::vector<Value> expandRange(const Value::Range& range) const;
 
     // Expands a value into the sequence of per-iteration values a for-loop
     // or list-comprehension for-clause visits for it: a Range expands via
@@ -401,19 +401,19 @@ private:
     // Invokes a closure Value (see Value::Tag::Function): binds fnVal's
     // params against orderedArgs the same way a named FunctionDef call does
     // (see bindOrderedArgs), in a new scope inside the one where
-    // `function(...) ...` was written. Takes fnVal by value: the caller's
-    // reference is typically to a variable, which might not outlive the call.
+    // `function(...) ...` was written.
     //
     // callLoc is the *call* expression's own location (FunctionCall::loc or
     // CallExpr::loc at each of this function's two call sites) — deliberately
-    // not fnVal.closure->def->loc (the closure literal's definition site):
+    // not the closure's def->loc (the closure literal's definition site):
     // a recursion abort's TRACE line for this frame must name where this
     // particular call was textually made, the same as the sibling
     // FunctionDef call path a few lines up in evaluate() (which pushes its
     // own node.loc, not the callee's def->loc either), not the one fixed
     // location every call of the same closure would otherwise share.
-    Value callClosure(Value fnVal, const std::vector<std::pair<std::string, Value>>& orderedArgs,
-                    const SourceLoc& callLoc);
+    Value callClosure(const Value& fnVal,
+                      const std::vector<std::pair<std::string, Value>>& orderedArgs,
+                      const SourceLoc& callLoc);
 
     // Evaluates a *named* user function's body, trampolining through any
     // call in tail position instead of recursing — the fix for issue #83's

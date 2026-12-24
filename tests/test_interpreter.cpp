@@ -1027,30 +1027,30 @@ TEST_CASE("Interp:range literal evaluates to a Range value, not a Vector", "[int
     Value v = evalVal("[0:5]");
     REQUIRE(v.isRange());
     REQUIRE_FALSE(v.isVector());
-    REQUIRE(v.rangeStart == Approx(0.0));
-    REQUIRE(v.rangeStep  == Approx(1.0)); // omitted step defaults to 1
-    REQUIRE(v.rangeEnd   == Approx(5.0));
+    REQUIRE(v.asRange().start == Approx(0.0));
+    REQUIRE(v.asRange().step == Approx(1.0)); // omitted step defaults to 1
+    REQUIRE(v.asRange().end == Approx(5.0));
 }
 
 TEST_CASE("Interp:range literal with explicit step", "[interp][bugfix]") {
     Value v = evalVal("[0:2:10]");
     REQUIRE(v.isRange());
-    REQUIRE(v.rangeStart == Approx(0.0));
-    REQUIRE(v.rangeStep  == Approx(2.0));
-    REQUIRE(v.rangeEnd   == Approx(10.0));
+    REQUIRE(v.asRange().start == Approx(0.0));
+    REQUIRE(v.asRange().step == Approx(2.0));
+    REQUIRE(v.asRange().end == Approx(10.0));
 }
 
 TEST_CASE("Interp:range bounds can reference variables", "[interp][bugfix]") {
     Value v = evalVal("let (a = 2, b = 12) [a:2:b]");
     REQUIRE(v.isRange());
-    REQUIRE(v.rangeStart == Approx(2.0));
-    REQUIRE(v.rangeStep  == Approx(2.0));
-    REQUIRE(v.rangeEnd   == Approx(12.0));
+    REQUIRE(v.asRange().start == Approx(2.0));
+    REQUIRE(v.asRange().step == Approx(2.0));
+    REQUIRE(v.asRange().end == Approx(12.0));
 }
 
 TEST_CASE("Interp:expandRange produces the inclusive stepped sequence", "[interp][bugfix]") {
     Interpreter interp;
-    auto vals = interp.expandRange(0.0, 2.0, 6.0);
+    auto vals = interp.expandRange({0.0, 2.0, 6.0});
     REQUIRE(vals.size() == 4);
     REQUIRE(vals[0].asNumber() == Approx(0.0));
     REQUIRE(vals[1].asNumber() == Approx(2.0));
@@ -1060,7 +1060,7 @@ TEST_CASE("Interp:expandRange produces the inclusive stepped sequence", "[interp
 
 TEST_CASE("Interp:expandRange with negative step counts down", "[interp][bugfix]") {
     Interpreter interp;
-    auto vals = interp.expandRange(10.0, -5.0, 0.0);
+    auto vals = interp.expandRange({10.0, -5.0, 0.0});
     REQUIRE(vals.size() == 3);
     REQUIRE(vals[0].asNumber() == Approx(10.0));
     REQUIRE(vals[2].asNumber() == Approx(0.0));
@@ -1068,7 +1068,7 @@ TEST_CASE("Interp:expandRange with negative step counts down", "[interp][bugfix]
 
 TEST_CASE("Interp:expandRange with a zero step is empty, not infinite", "[interp][bugfix]") {
     Interpreter interp;
-    REQUIRE(interp.expandRange(0.0, 0.0, 10.0).empty());
+    REQUIRE(interp.expandRange({0.0, 0.0, 10.0}).empty());
 }
 
 TEST_CASE("Interp:len() on a range counts its elements", "[interp][bugfix]") {
@@ -1526,7 +1526,7 @@ TEST_CASE("Interp:self-recursive function literal does not leak a shared_ptr ref
         auto ctx = loadEnvWithFuncs("fact = function(n) n <= 1 ? 1 : n * fact(n - 1);");
         Value f = ctx.interp.getVar("fact");
         REQUIRE(f.isFunction());
-        weakClosure = f.closure;
+        weakClosure = f.asClosure();
         REQUIRE_FALSE(weakClosure.expired());
 
         ExprNode call = makeCall("fact", {6.0});
@@ -1932,4 +1932,38 @@ TEST_CASE("Interp:trigonometry is exact at special angles", "[interp][issue151]"
         INFO(src);
         CHECK(std::isnan(evalVal(src).asNumber()));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Values share their contents (#162)
+// ---------------------------------------------------------------------------
+TEST_CASE("Interp:reading a list variable shares the list", "[interp][issue162]") {
+    auto interp = loadEnv("v = [for (i = [0:999]) i]; w = v; x = [v, v]; s = \"text\"; t = s;");
+    const Value v = interp.getVar("v");
+    REQUIRE(v.asVec().size() == 1000);
+    CHECK(&interp.getVar("v").asVec() == &v.asVec());
+    CHECK(&interp.getVar("w").asVec() == &v.asVec());
+    CHECK(&interp.getVar("x").asVec()[1].asVec() == &v.asVec());
+    CHECK(&interp.getVar("s").asString() == &interp.getVar("t").asString());
+}
+
+TEST_CASE("Interp:accessors of another type are empty", "[interp][issue162]") {
+    const Value n = Value::fromNumber(3);
+    CHECK(n.asVec().empty());
+    CHECK(n.asString().empty());
+    CHECK_FALSE(n.asBool());
+    CHECK(n.asClosure() == nullptr);
+    CHECK(Value::fromBool(true).asNumber() == 0.0);
+
+    Value list = Value::fromVec({n});
+    const Value taken = std::move(list);
+    CHECK(taken.asVec().size() == 1);
+    CHECK(list.asVec().empty()); // NOLINT(bugprone-use-after-move): safe, but unspecified
+}
+
+TEST_CASE("Interp:a list nested very deeply is freed without recursion", "[interp][issue162]") {
+    Value nested;
+    for (int i = 0; i < 1'000'000; ++i)
+        nested = Value::fromVec({nested, Value::fromNumber(i)});
+    CHECK(nested.asVec().size() == 2);
 }

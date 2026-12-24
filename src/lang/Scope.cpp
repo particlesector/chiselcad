@@ -58,13 +58,13 @@ static bool onlyReferencedByItself(const ScopePtr& scope) {
     // How many of the variables hold each closure (`g = f;`).
     std::unordered_map<const ClosureEnv*, long> holders;
     for (const auto& [name, value] : scope->vars)
-        if (value.closure && value.closure->scope == scope)
-            ++holders[value.closure.get()];
+        if (value.asClosure() && value.asClosure()->scope == scope)
+            ++holders[value.asClosure().get()];
     if (scope.use_count() != static_cast<long>(holders.size()) + 1)
         return false;
     for (const auto& [name, value] : scope->vars)
-        if (value.closure && value.closure->scope == scope &&
-            value.closure.use_count() != holders[value.closure.get()])
+        if (value.asClosure() && value.asClosure()->scope == scope &&
+            value.asClosure().use_count() != holders[value.asClosure().get()])
             return false;
     return true;
 }

@@ -1107,7 +1107,7 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
             for (const auto& e : idxVal.asVec())
                 if (e.isNumber()) indices.push_back(static_cast<int>(e.asNumber()));
         } else if (idxVal.isRange()) {
-            for (const auto& v : m_interp->expandRange(idxVal.rangeStart, idxVal.rangeStep, idxVal.rangeEnd))
+            for (const auto& v : m_interp->expandRange(idxVal.asRange()))
                 if (v.isNumber()) indices.push_back(static_cast<int>(v.asNumber()));
         }
     }
