@@ -11,6 +11,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <system_error>
 #include <utility>
 
@@ -53,7 +54,7 @@ class Loader {
         // Linux opens a directory like a file, and only fails to read it.
         if (!f.is_open() || std::filesystem::is_directory(path, ec)) {
             addError((isRoot ? "cannot open file: " : "cannot open included file: ") +
-                         chisel::util::pathToUtf8(path) + (isRoot ? "" : searchedDirs()),
+                         chisel::util::pathToUtf8(path) + searchedDirs(path),
                      refLoc, refFile);
             return {};
         }
@@ -92,28 +93,34 @@ class Loader {
 
   private:
     std::vector<std::filesystem::path> m_libraryDirs;
+    std::set<std::filesystem::path> m_notFound;       // what findFile() returned for lack of a file
     std::vector<std::filesystem::path> m_activeStack; // cycle detection
     std::map<std::filesystem::path, const ParseResult*> m_libraryAt;
 
     // The file that include<name> or use<name> in a file in `baseDir` refers to. If
     // there's none, the path in `baseDir`, for the error message.
     std::filesystem::path findFile(const std::filesystem::path& baseDir,
-                                   const std::filesystem::path& name) const {
+                                   const std::filesystem::path& name) {
         const auto isFile = [](const std::filesystem::path& path) {
             std::error_code ec;
             return std::filesystem::exists(path, ec) && !std::filesystem::is_directory(path, ec);
         };
         const std::filesystem::path local = baseDir / name;
-        if (name.is_absolute() || isFile(local))
+        if (name.has_root_path() || isFile(local))
             return local;
         for (const auto& dir : m_libraryDirs)
             if (isFile(dir / name))
                 return dir / name;
+        m_notFound.insert(local);
         return local;
     }
 
-    std::string searchedDirs() const {
+    // For the error message about a file that couldn't be opened: where else it was
+    // looked for, if anywhere.
+    std::string searchedDirs(const std::filesystem::path& path) const {
         std::string text;
+        if (!m_notFound.contains(path))
+            return text;
         for (const auto& dir : m_libraryDirs)
             text += (text.empty() ? " (library folders searched: " : ", ") +
                     chisel::util::pathToUtf8(dir);
@@ -153,7 +160,7 @@ class Loader {
             addError("a font can't be included; write use <" + stmt.path + ">", stmt.loc, filePath);
         else if (std::error_code ec; !std::filesystem::is_regular_file(path, ec))
             addDiag(DiagLevel::Warning,
-                    "cannot open font: " + chisel::util::pathToUtf8(path) + searchedDirs(),
+                    "cannot open font: " + chisel::util::pathToUtf8(path) + searchedDirs(path),
                     stmt.loc, filePath);
         else
             fontFiles.push_back({path, stmt.loc});

@@ -1,15 +1,31 @@
 #include "app/Application.h"
-#include <spdlog/spdlog.h>
+
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <spdlog/spdlog.h>
+#include <string>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "util/PathUtf8.h"
-
 #include <windows.h>
+
+// An exception's text is UTF-8 or, for example from std::filesystem, in the ANSI code
+// page. This must not throw, because it's used while an exception is handled.
+static std::wstring widen(const char* text) {
+    for (const UINT codePage : {CP_UTF8, CP_ACP}) {
+        const DWORD flags = codePage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
+        const int size = MultiByteToWideChar(codePage, flags, text, -1, nullptr, 0);
+        if (size <= 0)
+            continue;
+        std::wstring wide(static_cast<std::size_t>(size), L'\0');
+        MultiByteToWideChar(codePage, flags, text, -1, wide.data(), size);
+        wide.pop_back(); // the terminating 0
+        return wide;
+    }
+    return L"ChiselCAD can't start.";
+}
 #endif
 
 int main(int argc, char** argv) {
@@ -26,8 +42,7 @@ int main(int argc, char** argv) {
         spdlog::critical("Fatal: {}", e.what());
 #ifdef _WIN32
         // Without this, someone who didn't start it from a console sees nothing at all.
-        MessageBoxW(nullptr, chisel::util::utf8ToPath(e.what()).wstring().c_str(), L"ChiselCAD",
-                    MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, widen(e.what()).c_str(), L"ChiselCAD", MB_OK | MB_ICONERROR);
 #endif
         return 1;
     }

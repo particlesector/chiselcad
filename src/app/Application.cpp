@@ -158,7 +158,8 @@ void Application::run() {
         if (m_state.meshDirty.exchange(false) && !m_state.scadPath.empty())
             m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
 
-        if (auto result = m_meshBuilder.poll()) {
+        // The build of a script can end after an STL file was opened instead.
+        if (auto result = m_meshBuilder.poll(); result && !m_isStlFile) {
             if (m_watcher && !m_watcher->isWatching()) {
                 lang::Diagnostic d;
                 d.level = lang::DiagLevel::Warning;

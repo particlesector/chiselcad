@@ -232,6 +232,12 @@ TEST_CASE("SourceLoader:the error for a missing library lists the folders search
     REQUIRE(hasError(loaded.diagnostics));
     CHECK(loaded.diagnostics[0].message.find("library folders searched: ") != std::string::npos);
     CHECK(loaded.diagnostics[0].message.find("missing") != std::string::npos);
+
+    // They aren't searched for an absolute path.
+    const auto absolute = loadSource(fixture("library_dirs/project/absolute.scad"),
+                                     {fixture("library_dirs/missing")});
+    REQUIRE(hasError(absolute.diagnostics));
+    CHECK(absolute.diagnostics[0].message.find("searched") == std::string::npos);
 }
 
 TEST_CASE("LibraryDirs:a search path is split at its separators", "[library-dirs]") {
