@@ -58,6 +58,7 @@ if(WIN32)
     )
     set(PLATFORM_UTIL_SOURCES
         src/util/ResourcePathsWin32.cpp
+        src/util/StackWin32.cpp
     )
 elseif(UNIX)
     set(PLATFORM_SOURCES
@@ -65,6 +66,7 @@ elseif(UNIX)
     )
     set(PLATFORM_UTIL_SOURCES
         src/util/ResourcePathsPosix.cpp
+        src/util/StackPosix.cpp
     )
 endif()
 
@@ -117,6 +119,13 @@ set(CHISELCAD_CORE_SOURCES
 )
 
 add_library(chiselcad_core STATIC ${CHISELCAD_CORE_SOURCES})
+
+# Recursive scripts can use as much stack as there is: 8 MiB on Linux, but only
+# 1 MiB on Windows, unless the program asks for more. This applies to its threads
+# as well. INTERFACE, because it's the executables that are linked with it.
+if(MSVC)
+    target_link_options(chiselcad_core INTERFACE /STACK:8388608)
+endif()
 
 target_include_directories(chiselcad_core PUBLIC
     src/

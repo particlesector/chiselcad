@@ -12,6 +12,7 @@
 #include "util/PathSuffix.h"
 #include "util/PathUtf8.h"
 #include "util/ResourcePaths.h"
+#include "util/Stack.h"
 
 #include <algorithm>
 #include <array>
@@ -127,6 +128,21 @@ void CsgEvaluator::appendFileLine(std::string& msg, const lang::SourceLoc& loc) 
     if (!fp.empty())
         msg += " in file " + std::filesystem::path(fp).filename().string() + ", line " +
                std::to_string(loc.line + 1);
+}
+
+void CsgEvaluator::abortStackFull(const AstNode& node) {
+    m_aborted = true;
+    lang::Diagnostic d;
+    d.level = lang::DiagLevel::Error;
+    d.loc = std::visit([](const auto& n) { return n.loc; }, node);
+    d.message = "statements are nested too deeply";
+    if (!m_ctxStack.empty()) {
+        d.loc = m_ctxStack.back().loc;
+        d.message = "module recursion limit exceeded calling '" + m_ctxStack.back().name + "'";
+    }
+    d.filePath = resolveFilePath(d.loc.fileId);
+    if (m_scene)
+        m_scene->evalDiags.push_back(std::move(d));
 }
 
 void CsgEvaluator::checkEvalAbort() {
@@ -262,6 +278,14 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
     checkEvalAbort();
     if (m_aborted)
         return nullptr;
+
+    // Leaves more than evaluate() does, so that deeply nested statements are
+    // reported here, not as an error in one of their expressions.
+    constexpr std::size_t kStackReserve = 192 * 1024;
+    if (chisel::util::stackLeft() < kStackReserve) {
+        abortStackFull(node);
+        return nullptr;
+    }
 
     // '*' (disable): the subtree is skipped entirely — not evaluated at all,
     // so nested echo()/assert() or expensive module calls inside it never

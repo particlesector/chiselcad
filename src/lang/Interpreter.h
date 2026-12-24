@@ -128,13 +128,13 @@ public:
     // Why evaluation was abandoned. Every kind is fatal in real OpenSCAD, as
     // opposed to every *other* Interpreter failure mode, which degrades
     // gracefully to undef and keeps going:
-    //  - Recursion: a recursion guard (kMaxCallDepth or evalFunctionBody's
-    //    kMaxTailCalls) tripped — "Recursion detected calling function 'X'",
+    //  - Recursion: a recursion guard (kMaxCallDepth, evalFunctionBody's
+    //    kMaxTailCalls, or a nearly full stack) tripped — "Recursion detected calling function 'X'",
     //    verified against a live OpenSCAD 2021.01 binary and
     //    openscad/openscad's own FunctionCall::evaluate.
     //  - AssertFailed: an assert() failed, in statement or expression form.
-    //  - Limit: a C-style `for` in a list comprehension didn't end, or a list
-    //    got too long.
+    //  - Limit: a C-style `for` in a list comprehension didn't end, a list got
+    //    too long, or an expression outside any function is nested too deeply.
     struct EvalAbort {
         enum class Kind { Recursion, AssertFailed, Limit };
         Kind        kind = Kind::Recursion;
@@ -301,43 +301,12 @@ private:
     double m_vpd = 140.0;
     double m_vpf = 22.5;
 
-    // Guards against unbounded recursion in user-defined functions (e.g. a
-    // missing base case) blowing the native call stack. Silent cap, no
-    // diagnostic, matching the existing `for`-loop kMaxIter convention.
+    // The deepest that calls of user-defined functions may nest. Tail calls don't
+    // nest: see evalFunctionBody() and kMaxTailCalls below.
     //
-    // Kept conservative rather than generous: each recursive evaluate() call
-    // carries several locals (arg vectors,
-    // Value copies), and the smallest stack we need to fit under is MSVC's
-    // default 1 MiB thread stack (Windows CI build has no custom /STACK).
-    //
-    // Re-measured for issue #83 (previous cap: 200) by driving unguarded
-    // recursion (via a scratch copy of this file with kMaxCallDepth raised
-    // to a no-op-large value) inside a pthread with an explicit 1 MiB stack,
-    // GCC 13 -O3 -DNDEBUG, catching the resulting SIGSEGV to binary-search
-    // the deepest surviving call. Two shapes were measured since per-call
-    // frame cost varies a lot by body: a bare numeric recursion
-    // (`f(n) = n<=0 ? 0 : f(n-1)`) survived to ~1180, while the heavier,
-    // more representative "recursive list-building" idiom this issue calls
-    // out (`f(n) = n<=0 ? [] : concat([n], f(n-1))`) only survived to ~680.
-    // 300 keeps a >2x margin under that worse-case measurement — deeper
-    // than the old 200, without eating into the safety margin the original
-    // conservative choice was protecting — while leaving headroom for
-    // MSVC's likely-larger per-frame footprint, which this pass could not
-    // measure directly (no Windows toolchain available).
-    //
-    // This only needs to cover genuinely *non-tail* recursion now — see
-    // evalFunctionBody()/kMaxTailCalls below for tail calls, which OpenSCAD's
-    // own tail-recursion-tests.scad (fetched directly from openscad/openscad
-    // to confirm, since it isn't in this repo) needs at depths from 2,000 to
-    // 50,000 that no native-stack cap could satisfy. Checked against that
-    // same file: its one genuinely non-tail-recursive case (`f3a`, `a + f3a
-    // (a - 1)` — the recursive call is an operand of `+`, not the whole tail
-    // expression) only goes to depth 100, well inside this cap either way.
-    //
-    // Recursion through the file-scope assignments of used files (two libraries
-    // that each call the other there) takes more stack per call, because each
-    // one also passes through startLibrary(): about 650 KiB for `1 + f()` at
-    // this cap, against 500 KiB for plain functions (GCC 13 -O3, Linux).
+    // This alone doesn't keep a script from overflowing the stack, because a call
+    // takes more of it the more brackets, operators or clauses there are around
+    // it. evaluate() checks what's left of the stack for that.
     static constexpr int kMaxCallDepth = 300;
     int m_callDepth = 0;
 
@@ -358,10 +327,13 @@ private:
     // HeadlessBuild.cpp/CsgEvaluator.cpp) rather than reused across scripts.
     std::optional<EvalAbort> m_abort;
 
-    // Records a recursion abort at one of the three guard trip sites.
+    // Records a recursion abort at one of the guard trip sites.
     // skipInnermost drops m_callStack.back() from the captured chain — see
     // m_callStack below for when that's needed.
     void abortRecursion(const std::string& fnName, const SourceLoc& loc, bool skipInnermost = false);
+
+    // Records an abort because the stack is nearly full.
+    void abortStackFull(const ExprNode& expr);
 
     // Records an abort of kind Limit.
     void abortLimit(const SourceLoc& loc, std::string message);
@@ -376,7 +348,7 @@ private:
     // function/closure call's body starts evaluating and popped right after
     // it returns, in evaluate()'s FunctionCall case and in callClosure().
     // Copied into EvalAbort::stack (innermost first, i.e. reversed) at each
-    // of the three recursion-abort trip sites: as a whole, for the
+    // of the recursion-abort trip sites: as a whole, for the
     // ordinary evaluate()/callClosure() kMaxCallDepth checks (nothing's been
     // pushed yet for the call that's about to be refused); with its own
     // back() dropped, for evalFunctionBody()'s kMaxTailCalls check (that

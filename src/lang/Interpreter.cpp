@@ -1,6 +1,7 @@
 #include "Interpreter.h"
 
 #include "DegreeTrig.h"
+#include "util/Stack.h"
 #include "util/Utf8.h"
 #include <algorithm>
 #include <cmath>
@@ -522,6 +523,17 @@ void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc
     m_abort = std::move(abort);
 }
 
+void Interpreter::abortStackFull(const ExprNode& expr) {
+    if (m_callStack.empty()) {
+        const SourceLoc loc = std::visit([](const auto& node) { return node.loc; }, expr);
+        abortLimit(loc, "Expression is nested too deeply");
+        return;
+    }
+    // The innermost call is reported itself, so it's left out of the ones around it.
+    const CallFrame call = m_callStack.back();
+    abortRecursion(call.name, call.loc, /*skipInnermost=*/true);
+}
+
 void Interpreter::abortLimit(const SourceLoc& loc, std::string message) {
     if (m_abort)
         return;
@@ -679,6 +691,13 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
 // ---------------------------------------------------------------------------
 Value Interpreter::evaluate(const ExprNode& expr) {
     if (m_abort) return Value::undef();
+    // More than enough for whatever runs until the next check. OpenSCAD keeps the
+    // same amount in reserve.
+    constexpr std::size_t kStackReserve = 128 * 1024;
+    if (chisel::util::stackLeft() < kStackReserve) {
+        abortStackFull(expr);
+        return Value::undef();
+    }
     return std::visit([&](const auto& node) -> Value {
         using T = std::decay_t<decltype(node)>;
 

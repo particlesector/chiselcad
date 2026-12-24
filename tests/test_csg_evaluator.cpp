@@ -3812,3 +3812,35 @@ TEST_CASE("CsgEval:for runs for all of a long range, or not at all", "[csg][issu
     CHECK(s.evalDiags[0].message ==
           "Bad range parameter for children: too many elements (1000001)");
 }
+
+// ---------------------------------------------------------------------------
+// Recursion that needs more stack than there is (#152). Both take well over
+// 8 MiB before they get to the limits on nested calls.
+// ---------------------------------------------------------------------------
+static std::string repeat(std::string_view text, int count) {
+    std::string out;
+    for (int i = 0; i < count; ++i)
+        out += text;
+    return out;
+}
+
+TEST_CASE("CsgEval:recursion inside nested brackets is an error, not a crash", "[csg][issue152]") {
+    const int depth = 300;
+    const auto s = evaluate("function f(n) = n <= 0 ? 0 : " + repeat("[", depth) + "f(n - 1)" +
+                            repeat("]", depth) + repeat("[0]", depth) + " + 1;\n" +
+                            "echo(f(290)); cube(1);");
+    CHECK(s.roots.empty());
+    CHECK(s.echoMessages.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].message.starts_with("Recursion detected calling function 'f'\n"
+                                             "TRACE: called by 'f'\nTRACE: called by 'f'\n"));
+    CHECK(s.evalDiags[0].message.ends_with("TRACE: called by 'echo'"));
+}
+
+TEST_CASE("CsgEval:recursion inside nested blocks is an error, not a crash", "[csg][issue152]") {
+    const auto s = evaluate("module m(n) if (n > 0) " + repeat("union() { ", 400) + "m(n - 1);" +
+                            repeat("}", 400) + "\nm(99); cube(1);");
+    CHECK(s.roots.empty());
+    REQUIRE(s.evalDiags.size() == 1);
+    CHECK(s.evalDiags[0].message == "module recursion limit exceeded calling 'm'");
+}
