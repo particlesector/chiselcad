@@ -259,12 +259,13 @@ class Resolver {
 
     void run(ParseResult& result) {
         for (const auto& def : result.moduleDefs)
-            if (def.useDepth <= 1)
+            define(def.name, 1);
+        for (const ParseResult* library : result.uses)
+            for (const auto& def : library->moduleDefs)
                 define(def.name, 1);
         block(result.roots);
         for (auto& def : result.moduleDefs)
-            if (def.useDepth == 0)
-                module(def);
+            module(def);
     }
 
   private:

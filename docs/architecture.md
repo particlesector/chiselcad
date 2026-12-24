@@ -205,7 +205,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Functions & modules: user-defined `function`/`module`, `children()`/`$children`, named + default args, recursion
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`
-- File I/O: `include <>`, `use <>` (via `SourceLoader`, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
+- File I/O: `include <>`, `use <>` (via `SourceLoader`, see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
 - Diagnostics: `echo()`, `assert()` — as statements and as chained expressions (`assert(cond, msg) expr`)
 - Quality: `$fn`, `$fs`, `$fa` — both global (file-scope) and per-node overrides
 - Literals: numbers, strings, vectors `[x,y,z]`, `true`/`false`, `undef`
@@ -293,7 +293,7 @@ and returns the `fileId -> path` table as `LoadedSource::files`.
 
 This matters because `include`/`use` don't concatenate source text — each
 file is lexed/parsed independently and `SourceLoader` splices already-parsed
-AST *nodes* from included files into the root's `ParseResult` — so once
+AST *nodes* from included files into the including file's `ParseResult` — so once
 `Lexer`/`Parser` are done, `filePath` string on lex/parse-time diagnostics
 is all a *file's own* diagnostics need, but **eval-time** diagnostics
 (`assert()`, `import()`/`surface()`/`text()`/`polyhedron()` errors, module
@@ -309,6 +309,20 @@ relative-path resolution: a relative path resolves against the directory of
 the file that actually contains the call (via `resolveFilePath(call.loc.fileId)`),
 not always the root file's directory (`CsgEvaluator::baseDir`, which is now
 only the fallback when `fileTable` is unset or the id is out of range).
+
+**The scope of a used file:** `use` doesn't splice anything. Each used file is
+loaded once and keeps its own `ParseResult`, which the files using it point to
+(`ParseResult::uses`); the root owns them all, since two files may use each
+other. A function or module that isn't found at file scope is looked up in the
+used files, last one first, but not in those that they use themselves. Calling
+one enters a file scope of the library's own (`Interpreter::CallScope`), where
+only the library's variables and definitions are visible.
+
+OpenSCAD runs a used file's assignments again for each call into it.
+`Interpreter::startLibrary()` does the same only if that could make a
+difference: if they print something, use unseeded `rands()` or
+`parent_module()`, or read a `$` variable of the caller. Otherwise the first
+call's scope is reused, so that a library with large tables stays fast.
 
 ---
 
@@ -415,8 +429,8 @@ precomputed bottom-up hash.
 **Scopes:** `Scope` (`src/lang/Scope.h`) holds the variables and definitions
 of a file, block or call, and links to the scope it's written in. Names are
 looked up along those links, so a function or module sees what surrounds its
-definition, never its caller's variables. `Interpreter::enterScope()` and
-`enterCallScope()` return a guard that ends the scope again. Within a block,
+definition, never its caller's variables. `Interpreter::enterScope()` returns a
+guard that ends the scope again, and `CallScope` is one for calls. Within a block,
 `CsgEvaluator::enterBlock()` runs all of its assignments before any other
 statement, using the same rule as file scope (`Interpreter::runAssignments()`):
 a repeated name keeps its first position but takes its last value. The

@@ -210,9 +210,6 @@ struct ModuleDef {
     std::vector<ModuleParam> params;
     std::vector<AstNodePtr>  body;
     SourceLoc                loc;
-    // How many `use` directives it came through. The file that a library was
-    // written for sees its modules, but not those the library itself uses.
-    int                      useDepth = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -406,9 +403,8 @@ inline void setAstModifiers(AstNode& node, uint8_t mods) {
 // IncludeStmt — a file-scope `include <path>;` or `use <path>;` directive.
 // The Parser only records these (it does no file I/O); SourceLoader resolves
 // them recursively, relative to the directory of the file that contains the
-// directive, and splices the target file's ParseResult into this one —
-// `Include` merges everything (roots/assignments/moduleDefs/functionDefs),
-// `Use` merges only moduleDefs/functionDefs, matching OpenSCAD semantics.
+// directive: `Include` splices everything in the target file into this one's
+// ParseResult, and `Use` adds the target file to ParseResult::uses.
 // ---------------------------------------------------------------------------
 struct IncludeStmt {
     enum class Kind { Include, Use };
@@ -443,6 +439,12 @@ struct ParseResult {
     std::vector<FunctionDef> functionDefs; // user-defined function definitions
     std::vector<IncludeStmt> includes;     // include<>/use<> directives, in source order
     std::vector<FontFile>    fontFiles;    // from this file and all it includes or uses
+    // The files this one uses, each once. It sees their functions and modules
+    // unless it has its own of that name; if several have one, the last wins.
+    // Two files can use each other, so the file that was loaded first (the root)
+    // owns all of them.
+    std::vector<const ParseResult*> uses;
+    std::vector<std::unique_ptr<ParseResult>> libraries;
     double globalFn = 0.0;                // $fn if set at file scope (0 = unset)
     double globalFs = 2.0;                // $fs default
     double globalFa = 12.0;              // $fa default

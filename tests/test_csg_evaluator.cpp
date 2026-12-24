@@ -3721,3 +3721,63 @@ TEST_CASE("CsgEval:values without a variable name", "[csg][issue153]") {
         CHECK(echoes(evaluate(src)) == expected);
     }
 }
+
+// ---------------------------------------------------------------------------
+// OpenSCAD 2021.01 evaluates a call's arguments in the scope of the call's own
+// block, and applies the block's $-variables to the module's body. Later versions
+// don't, and neither does ChiselCAD (issue #135).
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:a call doesn't see the assignments in its own block", "[csg][issue135]") {
+    using Strings = std::vector<std::string>;
+    CHECK(echoesOf("module m(a, b = x) { echo(a, b); children(); }"
+                   "x = 1; m(x) { x = 2; echo(x); }") == Strings{"ECHO: 1, 1", "ECHO: 2"});
+    CHECK(echoesOf("module m(a) { echo(a, $v); children(); }"
+                   "$v = 0; m($v) { $v = 2; echo($v); }") == Strings{"ECHO: 0, 0", "ECHO: 2"});
+    CHECK(echoesOf("module m(a = $v) echo(a);"
+                   "$v = 0; m() { $v = 2; }") == Strings{"ECHO: 0"});
+}
+
+TEST_CASE("CsgEval:calls to undefined functions and modules give a warning", "[csg][issue147]") {
+    auto s = evaluate("nothing(); for (i = [0:3]) nothing2(); echo(none(1)); x = 5; echo(x(1));");
+    std::vector<std::string> messages;
+    for (const auto& d : s.evalDiags) {
+        CHECK(d.level == DiagLevel::Warning);
+        messages.push_back(d.message);
+    }
+    CHECK(messages == std::vector<std::string>{
+                          "Ignoring unknown module 'nothing'",
+                          "Ignoring unknown module 'nothing2'",
+                          "Ignoring unknown function 'none'",
+                          "Ignoring unknown function 'x'",
+                      });
+    CHECK(s.echoMessages == std::vector<std::string>{"ECHO: undef", "ECHO: undef"});
+}
+
+TEST_CASE("CsgEval:$parent_modules is undefined outside of any module", "[csg]") {
+    CHECK(echoesOf("echo($parent_modules);") == std::vector<std::string>{"ECHO: undef"});
+}
+
+TEST_CASE("CsgEval:only a library whose assignments can't differ is reused", "[csg][issue147]") {
+    // Whether a library's file scope is kept after a script has called into it.
+    auto isReused = [](const std::string& file, const std::string& module) {
+        const auto loaded = loadSource(fixture("use_scope/" + file));
+        Interpreter interp;
+        interp.loadFunctions(loaded.result);
+        interp.loadAssignments(loaded.result);
+        CsgEvaluator().evaluate(loaded.result, interp);
+        const auto callee = interp.findModule(module);
+        REQUIRE(callee.library);
+        return callee.library->scope != nullptr;
+    };
+    CHECK(isReused("reuse.scad", "pure_module"));
+    CHECK_FALSE(isReused("rerun.scad", "state"));
+}
+
+TEST_CASE("CsgEval:file-scope assignments see the default resolution", "[csg]") {
+    CHECK(echoesOf("q = [$fn, $fs, $fa]; echo(q);") ==
+          std::vector<std::string>{"ECHO: [0, 2, 12]"});
+    auto s = evaluate("$fa = $fa / 2; $fn = $fn + 3;");
+    CHECK(s.globalFa == Approx(6.0));
+    CHECK(s.globalFn == Approx(3.0));
+    CHECK(s.globalFs == Approx(2.0));
+}
