@@ -98,7 +98,7 @@ chiselcad/
     │   ├── Lexer.h/cpp
     │   ├── AST.h              # std::variant-based AST nodes (§5.2)
     │   ├── Expr.h              # Expression sub-variant (literals, ops, calls)
-    │   ├── Value.h             # Runtime value type used by the interpreter
+    │   ├── Value.h/cpp         # Runtime value type used by the interpreter (lists are shared)
     │   ├── Parser.h/cpp       # Recursive descent, error recovery
     │   ├── Builtins.h/cpp     # Tells builtin modules from user-defined ones (§5.2)
     │   ├── DegreeTrig.h       # sin(), cos(), ... in degrees, exact at special angles
@@ -147,6 +147,7 @@ chiselcad/
         ├── ThreadPool.h       # Unimplemented stub — not used by MeshBuilder
         ├── Debouncer.h        # Unimplemented stub — not used today
         ├── RingBuffer.h       # Lock-free SPSC — defined but currently unused (§7.3)
+        ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors
         ├── PathUtf8.h         # UTF-8-correct string -> std::filesystem::path
         ├── PathSuffix.h       # Case-insensitive filename-suffix matching (import()/surface() format dispatch)
         └── Log.h              # spdlog wrapper
