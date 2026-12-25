@@ -3,8 +3,8 @@
 // uses) on a .scad file and writes the unioned result as ASCII STL, in the
 // same text format OpenSCAD's `--export-format asciistl` produces.
 //
-// Not part of the CMake build — see tests/tools/README.md for how to build
-// and use this alongside stl_diff to compare ChiselCAD's actual geometry
+// Built with -DCHISELCAD_BUILD_TOOLS=ON — see tests/tools/README.md for how to
+// use this alongside stl_diff to compare ChiselCAD's actual geometry
 // output against real OpenSCAD's, tessellation differences aside (see
 // docs/roadmap.md v3.8/v3.9).
 //

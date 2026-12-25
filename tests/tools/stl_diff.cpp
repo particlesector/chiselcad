@@ -5,7 +5,7 @@
 // symmetric difference, which is ~0 iff they represent the same solid
 // regardless of how each one discretized it.
 //
-// Not part of the CMake build — see tests/tools/README.md.
+// Built with -DCHISELCAD_BUILD_TOOLS=ON — see tests/tools/README.md.
 //
 // Usage: stl_diff <a.stl> <b.stl>
 #include <manifold/manifold.h>

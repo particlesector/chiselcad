@@ -1,6 +1,6 @@
-// scad_dump — headless corpus-comparison runner (not part of the CMake
-// build; compiled standalone for comparing ChiselCAD's language/echo output
-// against real OpenSCAD's, see docs/roadmap.md v3.7 audit follow-up).
+// scad_dump — headless corpus-comparison runner, for comparing
+// ChiselCAD's language/echo output against real OpenSCAD's (see docs/roadmap.md
+// v3.7 audit follow-up). Built with -DCHISELCAD_BUILD_TOOLS=ON.
 //
 // Usage: scad_dump <file.scad>
 //

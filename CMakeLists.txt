@@ -39,6 +39,7 @@ endif()
 # (e.g. the OpenSCAD compat/regression suite) can configure with this OFF
 # and skip the entire Vulkan toolchain, including at `find_package` time.
 option(CHISELCAD_BUILD_GUI "Build the Vulkan GUI application (chiselcad)" ON)
+option(CHISELCAD_BUILD_TOOLS "Build the tools that compare ChiselCAD with OpenSCAD" OFF)
 
 # ============================================================
 # Dependencies shared by every target (via vcpkg)
@@ -346,3 +347,18 @@ endif()
 
 include(Catch)
 catch_discover_tests(chiselcad_tests)
+
+# ============================================================
+# Tools to compare ChiselCAD with OpenSCAD (see tests/tools/README.md)
+# ============================================================
+if(CHISELCAD_BUILD_TOOLS)
+    foreach(TOOL scad_dump scad_to_stl stl_diff)
+        add_executable(${TOOL} tests/tools/${TOOL}.cpp)
+        target_link_libraries(${TOOL} PRIVATE chiselcad_core)
+        if(MSVC)
+            target_compile_options(${TOOL} PRIVATE /W4 /WX /permissive-)
+        else()
+            target_compile_options(${TOOL} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+    endforeach()
+endif()
