@@ -58,6 +58,7 @@ if(WIN32)
     set(PLATFORM_SOURCES
         src/editor/FileWatcherWin32.cpp
     )
+    set(PLATFORM_MANIFEST src/chiselcad.manifest)
     set(PLATFORM_UTIL_SOURCES
         src/util/ResourcePathsWin32.cpp
         src/util/StackWin32.cpp
@@ -178,7 +179,7 @@ endif()
 # ============================================================
 # chiselcad_cli — headless entry point. No Vulkan/GLFW/ImGui/VMA.
 # ============================================================
-add_executable(chiselcad_cli src/cli_main.cpp)
+add_executable(chiselcad_cli src/cli_main.cpp ${PLATFORM_MANIFEST})
 target_link_libraries(chiselcad_cli PRIVATE chiselcad_core)
 
 if(MSVC)
@@ -263,7 +264,7 @@ if(CHISELCAD_BUILD_GUI)
         src/import/StlImporter.cpp
     )
 
-    add_executable(chiselcad ${CHISELCAD_GUI_SOURCES})
+    add_executable(chiselcad ${CHISELCAD_GUI_SOURCES} ${PLATFORM_MANIFEST})
     add_dependencies(chiselcad chiselcad_shaders)
 
     target_include_directories(chiselcad PRIVATE
@@ -323,6 +324,7 @@ set(CHISELCAD_TEST_SOURCES
     tests/test_font_library.cpp
     tests/test_text_loader.cpp
     tests/test_headless_build.cpp
+    tests/test_long_paths.cpp
     tests/test_mesh_builder.cpp
     tests/test_polygon_mesh.cpp
     tests/test_gui_parts.cpp
@@ -335,7 +337,7 @@ set(CHISELCAD_TEST_SOURCES
     ${PLATFORM_SOURCES}
 )
 
-add_executable(chiselcad_tests ${CHISELCAD_TEST_SOURCES})
+add_executable(chiselcad_tests ${CHISELCAD_TEST_SOURCES} ${PLATFORM_MANIFEST})
 
 target_include_directories(chiselcad_tests PRIVATE src/ third_party/)
 

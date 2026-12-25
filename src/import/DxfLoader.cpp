@@ -488,14 +488,16 @@ std::optional<double> joinTolerance(const std::vector<Points>& a, const std::vec
 
 } // namespace
 
-RawPolygon2D loadDxfPaths(const std::filesystem::path& path, const std::string& layer,
-                          const CurveResolution& resolution) {
-    RawPolygon2D out;
+struct DxfDrawing::Data {
+    std::vector<Entity> entities;
+    std::map<std::string, Block> blocks;
+};
 
+DxfDrawing::DxfDrawing(const std::filesystem::path& path) {
     std::ifstream f(path);
     if (!f) {
-        out.error = "Cannot open file: " + chisel::util::pathToUtf8(path);
-        return out;
+        m_error = "Cannot open file: " + chisel::util::pathToUtf8(path);
+        return;
     }
 
     // DXF ASCII is strictly two physical lines per (group code, value) pair.
@@ -516,15 +518,16 @@ RawPolygon2D loadDxfPaths(const std::filesystem::path& path, const std::string& 
         pairs.emplace_back(code, trim(valueLine));
     }
     if (pairs.empty()) {
-        out.error = "DXF file has no content";
-        return out;
+        m_error = "DXF file has no content";
+        return;
     }
 
     // Group pairs into entities: those of the ENTITIES section, and those between BLOCK
     // and ENDBLK in the BLOCKS section.
     std::string section;
-    std::vector<Entity> entities;
-    std::map<std::string, Block> blocks;
+    auto data = std::make_shared<Data>();
+    auto& entities = data->entities;
+    auto& blocks = data->blocks;
     Entity current;
 
     // Ends the current entity.
@@ -570,8 +573,31 @@ RawPolygon2D loadDxfPaths(const std::filesystem::path& path, const std::string& 
     }
     flushCurrent();
 
-    Collector collector(blocks, layer, resolution);
-    collector.add(entities);
+    m_data = std::move(data);
+}
+
+// Where the options put a drawing
+static Transform placement(const DxfOptions& options) {
+    return {glm::dmat2(options.scale), -options.scale * options.origin};
+}
+
+static std::string onLayer(const DxfOptions& options) {
+    return options.layer.empty() ? "" : " on layer '" + options.layer + "'";
+}
+
+RawPolygon2D loadDxfPaths(const std::filesystem::path& path, const DxfOptions& options) {
+    return DxfDrawing(path).outlines(options);
+}
+
+RawPolygon2D DxfDrawing::outlines(const DxfOptions& options) const {
+    RawPolygon2D out;
+    if (!m_data) {
+        out.error = m_error;
+        return out;
+    }
+
+    Collector collector(m_data->blocks, options.layer, options.resolution);
+    collector.add(m_data->entities, placement(options));
     if (!collector.error.empty()) {
         out.error = collector.error;
         return out;
@@ -588,16 +614,15 @@ RawPolygon2D loadDxfPaths(const std::filesystem::path& path, const std::string& 
     for (auto& outline : joinPieces(collector.pieces, *tolerance))
         outlines.push_back(std::move(outline));
 
-    const std::string onLayer = layer.empty() ? "" : " on layer '" + layer + "'";
     if (!collector.unsupported.empty()) {
         std::string list;
         for (const auto& [type, count] : collector.unsupported)
             list += (list.empty() ? "" : ", ") + type + " (" + std::to_string(count) + ")";
-        out.warnings.push_back("these parts of the DXF file" + onLayer +
+        out.warnings.push_back("these parts of the DXF file" + onLayer(options) +
                                " aren't supported and are left out: " + list);
     }
     if (outlines.empty()) {
-        out.error = "DXF file contains no outlines that enclose an area" + onLayer;
+        out.error = "DXF file contains no outlines that enclose an area" + onLayer(options);
         return out;
     }
 
@@ -611,6 +636,122 @@ RawPolygon2D loadDxfPaths(const std::filesystem::path& path, const std::string& 
         out.paths.push_back(std::move(indices));
     }
     return out;
+}
+
+DxfDrawing::Result<double> DxfDrawing::dimension(const std::string& name,
+                                                 const DxfOptions& options) const {
+    if (!m_data)
+        return {{}, m_error};
+    const auto found =
+        std::find_if(m_data->entities.begin(), m_data->entities.end(), [&](const Entity& e) {
+            return e.type == "DIMENSION" && (name.empty() || e.getString(1) == name) &&
+                   (options.layer.empty() || e.getString(8) == options.layer);
+        });
+    if (found == m_data->entities.end())
+        return {{},
+                (name.empty() ? "there's no dimension" : "there's no dimension '" + name + "'") +
+                    onLayer(options)};
+
+    const Entity& e = *found;
+    const double factor = std::fabs(options.scale);
+    const glm::dvec2 p10 = e.getPoint(10), p13 = e.getPoint(13), p14 = e.getPoint(14),
+                     p15 = e.getPoint(15);
+    const auto degrees = [](glm::dvec2 v) {
+        return std::atan2(v.y, v.x) * 180.0 / kPi;
+    };
+    // From 0 to less than 360
+    const auto turn = [&](glm::dvec2 from, glm::dvec2 to) {
+        const double angle = std::fmod(degrees(to) - degrees(from), 360.0);
+        return angle < 0.0 ? angle + 360.0 : angle;
+    };
+    double value = 0.0;
+    const int flags = e.getInt(70);
+    switch (flags & 15) {
+    case 0: { // horizontal, vertical, or at an angle
+        const double angle = e.getDouble(50) * kPi / 180.0;
+        const glm::dvec2 direction(std::cos(angle), std::sin(angle));
+        value = std::fabs(glm::dot(p14 - p13, direction)) * factor;
+        break;
+    }
+    case 1: // aligned
+        value = glm::length(p14 - p13) * factor;
+        break;
+    case 2: // the angle between two lines, 13 to 14 and 15 to 10
+        value = turn(p14 - p13, p10 - p15);
+        value = std::min(value, 360.0 - value);
+        break;
+    case 3: // diameter
+    case 4: // radius
+        value = glm::length(p15 - p10) * factor;
+        break;
+    case 5: // the angle at 15 from 13 to 14, on the side where the arc is
+        value = turn(p13 - p15, p14 - p15);
+        if (turn(p13 - p15, p10 - p15) > value)
+            value = 360.0 - value;
+        break;
+    case 6: { // the position of a point: x or y
+        const glm::dvec2 position = placement(options)(p13);
+        value = (flags & 64) != 0 ? position.x : position.y;
+        break;
+    }
+    default:
+        return {{}, "dimension '" + e.getString(1) + "' is of an unknown type"};
+    }
+    if (!std::isfinite(value))
+        return {{}, "dimension '" + e.getString(1) + "' is too large"};
+    return {value, {}};
+}
+
+DxfDrawing::Result<glm::dvec2> DxfDrawing::cross(const DxfOptions& options) const {
+    if (!m_data)
+        return {{}, m_error};
+    Collector collector(m_data->blocks, options.layer, options.resolution);
+    collector.add(m_data->entities, placement(options));
+    if (!collector.error.empty())
+        return {{}, collector.error};
+
+    // The pieces with two points are the lines, and polylines that are as good as one.
+    std::vector<std::array<glm::dvec2, 2>> lines;
+    for (const auto& piece : collector.pieces)
+        if (piece.size() == 2)
+            lines.push_back({piece[0], piece[1]});
+    // Each one is compared with all others.
+    constexpr std::size_t kMaxLines = 20'000;
+    if (lines.size() > kMaxLines)
+        return {{}, "there are too many lines" + onLayer(options)};
+
+    // The positions of the crossing on both lines: from 0 at the start to 1 at the end
+    const auto positions = [](const auto& a, const auto& b) -> std::optional<glm::dvec2> {
+        const glm::dvec2 u = a[1] - a[0], v = b[1] - b[0], w = b[0] - a[0];
+        const auto det = [](glm::dvec2 p, glm::dvec2 q) {
+            return p.x * q.y - p.y * q.x;
+        };
+        const double d = det(u, v);
+        // Also if the numbers are too large
+        if (!(std::fabs(d) > 1e-9 * glm::length(u) * glm::length(v)))
+            return std::nullopt;
+        return glm::dvec2(det(w, v), det(w, u)) / d;
+    };
+    constexpr double kEps = 1e-6;
+    const auto isOn = [](double t) {
+        return t >= -kEps && t <= 1.0 + kEps;
+    };
+    const auto isInside = [](double t) {
+        return t > kEps && t < 1.0 - kEps;
+    };
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        for (std::size_t j = i + 1; j < lines.size(); ++j) {
+            const auto t = positions(lines[i], lines[j]);
+            if (!t)
+                continue;
+            const bool crosses = isOn(t->x) && isOn(t->y);
+            // Two lines that only share an end are a corner.
+            const bool isCorner = crosses && !isInside(t->x) && !isInside(t->y);
+            if ((crosses && !isCorner) || (lines.size() == 2 && !isCorner))
+                return {lines[i][0] + t->x * (lines[i][1] - lines[i][0]), {}};
+        }
+    }
+    return {{}, "there are no lines that cross" + onLayer(options)};
 }
 
 } // namespace chisel::io

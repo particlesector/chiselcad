@@ -641,8 +641,10 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         float  scaleX = static_cast<float>(getP("scale_x", 1.0));
         float  scaleY = static_cast<float>(getP("scale_y", 1.0));
         double slices = getP("slices", 0.0);
-        // Divisions are only needed for twist (to smoothly interpolate the
-        // rotation). A plain scale taper works correctly with 0 divisions.
+        // Divisions are only needed where the sides are curved: with a twist, or if x and y
+        // are scaled differently. A plain scale taper works correctly with 0 divisions.
+        // With both, the larger number counts. OpenSCAD only looks at the twist then, which
+        // is far too coarse if that is small.
         // An explicit slices=... always wins over the $fn/$fa/$fs-derived one —
         // it's OpenSCAD's dedicated knob for this and should be honored even
         // when the caller also set $fn for an unrelated reason (e.g. a
@@ -651,12 +653,18 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         int numSlices = 1;
         if (slices > 0.0)
             numSlices = std::max(1, toResolutionCount(slices));
-        else if (twist != 0.0) {
-            double r = 0.0;
+        else if (twist != 0.0 || scaleX != scaleY) {
+            double r = 0.0, length = 0.0;
             for (const auto& poly : polys)
-                for (const auto& pt : poly)
+                for (const auto& pt : poly) {
                     r = std::max(r, std::hypot(pt.x, pt.y));
-            numSlices = resolveTwistSlices(r, height, twist, fn, fa, fs);
+                    length = std::max(
+                        length, std::hypot(pt.x * (scaleX - 1.0), pt.y * (scaleY - 1.0), height));
+                }
+            if (twist != 0.0)
+                numSlices = resolveTwistSlices(r, height, twist, fn, fa, fs);
+            if (scaleX != scaleY)
+                numSlices = std::max(numSlices, resolveScaleSlices(length, fn, fs));
         }
         numSlices = limitSteps(numSlices, cs.NumVert(), "linear_extrude(): the number of slices");
         bool   center = (getP("center", 0.0) != 0.0);

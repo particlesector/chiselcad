@@ -1,7 +1,9 @@
 #include "Interpreter.h"
 
 #include "DegreeTrig.h"
+#include "import/DxfLoader.h"
 #include "util/Numeric.h"
+#include "util/PathUtf8.h"
 #include "util/Stack.h"
 #include "util/Utf8.h"
 
@@ -1326,6 +1328,9 @@ Value Interpreter::evaluateNode(const ExprNode& expr) {
                 return result;
             }
 
+            if (node.name == "dxf_dim" || node.name == "dxf_cross")
+                return callDxfFunction(node.name, orderedArgs, node.loc);
+
             // Fall back to built-ins (positional args in order, then named
             // args in order — builtins have no declared parameter list to
             // bind named args against by position).
@@ -1650,6 +1655,93 @@ static double randomFraction(std::mt19937& rng) {
 // ---------------------------------------------------------------------------
 // Built-in functions
 // ---------------------------------------------------------------------------
+std::filesystem::path resolveCallPath(const std::string& file, const SourceLoc& loc,
+                                      const std::vector<std::string>* fileTable,
+                                      const std::filesystem::path& baseDir) {
+    std::filesystem::path path = util::utf8ToPath(file);
+    if (!path.is_relative())
+        return path;
+    if (fileTable && loc.fileId < fileTable->size() && !(*fileTable)[loc.fileId].empty())
+        return util::utf8ToPath((*fileTable)[loc.fileId]).parent_path() / path;
+    return baseDir / path;
+}
+
+Value Interpreter::callDxfFunction(const std::string& name,
+                                   const std::vector<std::pair<std::string, Value>>& args,
+                                   const SourceLoc& loc) {
+    const bool isDim = name == "dxf_dim";
+    static const std::vector<std::string> kDimParams{"file", "layer", "name", "origin", "scale"};
+    static const std::vector<std::string> kCrossParams{"file", "layer", "origin", "scale"};
+    const auto& params = isDim ? kDimParams : kCrossParams;
+
+    std::unordered_map<std::string, Value> values;
+    std::size_t position = 0;
+    for (const auto& [argName, value] : args) {
+        if (!argName.empty())
+            values[argName] = value;
+        else if (position < params.size())
+            values[params[position++]] = value;
+    }
+
+    // After an abort, a value may only be wrong because its calculation was cut short.
+    const auto fail = [&](const std::string& problem) {
+        if (!m_abort)
+            warn(loc, name + "(): " + problem);
+    };
+    // undef is the same as not giving an argument.
+    const auto text = [&](const std::string& param) -> std::string {
+        const Value& v = values[param];
+        if (v.isString())
+            return v.asString();
+        if (!v.isUndef())
+            fail(param + " must be a string, not " + typeName(v) + "; ignoring it");
+        return "";
+    };
+
+    io::DxfOptions options;
+    options.layer = text("layer");
+    if (const Value& v = values["origin"]; !v.isUndef()) {
+        if (v.isVector() && v.asVec().size() == 2 && v.asVec()[0].isNumber() &&
+            v.asVec()[1].isNumber() && std::isfinite(v.asVec()[0].asNumber()) &&
+            std::isfinite(v.asVec()[1].asNumber()))
+            options.origin = {v.asVec()[0].asNumber(), v.asVec()[1].asNumber()};
+        else
+            fail("origin must be a list of 2 numbers; ignoring it");
+    }
+    if (const Value& v = values["scale"]; !v.isUndef()) {
+        if (v.isNumber() && std::isfinite(v.asNumber()) && v.asNumber() != 0.0)
+            options.scale = v.asNumber();
+        else
+            fail("scale must be a number other than 0; ignoring it");
+    }
+    const std::string dimension = isDim ? text("name") : "";
+    const std::string file = text("file");
+    if (file.empty()) {
+        fail("requires a file");
+        return Value::undef();
+    }
+
+    const auto path = resolveCallPath(file, loc, fileTable, baseDir);
+    m_files.insert(path);
+    auto& drawing = m_drawings[path];
+    if (!drawing)
+        drawing = std::make_shared<io::DxfDrawing>(path);
+    const std::string inFile = drawing->error().empty() ? " in '" + file + "'" : "";
+    if (isDim) {
+        const auto result = drawing->dimension(dimension, options);
+        if (result.value)
+            return Value::fromNumber(*result.value);
+        fail(result.error + inFile);
+    } else {
+        const auto result = drawing->cross(options);
+        if (result.value)
+            return Value::fromVec(
+                {Value::fromNumber(result.value->x), Value::fromNumber(result.value->y)});
+        fail(result.error + inFile);
+    }
+    return Value::undef();
+}
+
 std::optional<Value> Interpreter::callBuiltin(const std::string& name,
                                               const std::vector<Value>& args,
                                               const SourceLoc& loc) {

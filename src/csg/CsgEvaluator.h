@@ -1,6 +1,8 @@
 #pragma once
 #include "CsgNode.h"
+#include "import/DxfLoader.h"
 #include "import/FontLibrary.h"
+#include "import/SvgLoader.h"
 #include "lang/AST.h"
 #include "lang/Interpreter.h"
 
@@ -236,6 +238,29 @@ class CsgEvaluator {
     // positional-vs-named precedence rule.
     std::optional<std::filesystem::path>
     resolveFilePathArg(const chisel::lang::ModuleCallNode& call, std::string_view builtinName);
+
+    // Shared by everything that takes a file: the path for a name in the script, which
+    // counts as read from then on. `call` begins the error if it's a folder.
+    std::optional<std::filesystem::path> resolveFile(const std::string& file,
+                                                     const chisel::lang::SourceLoc& loc,
+                                                     const std::string& call);
+
+    // The arguments that say how to read a 2D file, for import() and the extrusions.
+    struct OutlineArgs {
+        chisel::io::DxfOptions dxf;
+        chisel::io::SvgOptions svg;
+
+        // Sets layer=, origin= or scale=. Returns false for any other argument.
+        bool set(const std::string& name, const chisel::lang::Value& v,
+                 const CsgEvaluator& evaluator, const chisel::lang::SourceLoc& loc,
+                 const std::string& call);
+    };
+    // The outlines of a DXF or SVG file as a leaf, or null after an error. `resolution` has
+    // $fn, $fa and $fs.
+    CsgNodePtr importOutlines(const std::filesystem::path& path, OutlineArgs args,
+                              const std::unordered_map<std::string, double>& resolution,
+                              const chisel::lang::SourceLoc& loc, const std::string& call,
+                              const glm::mat4& xform, const ColorAttr& color);
 
     // Arguments that must be numbers. undef is the same as not giving the argument
     // at all, so that a module can pass on parameters that it didn't get. For any

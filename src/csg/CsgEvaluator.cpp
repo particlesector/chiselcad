@@ -1,11 +1,9 @@
 #include "CsgEvaluator.h"
 
 #include "import/AmfLoader.h"
-#include "import/DxfLoader.h"
 #include "import/OffLoader.h"
 #include "import/StlLoader.h"
 #include "import/SurfaceLoader.h"
-#include "import/SvgLoader.h"
 #include "import/TextLoader.h"
 #include "import/ThreeMfLoader.h"
 #include "Resolution.h"
@@ -51,6 +49,11 @@ static std::string describeUnusable(const Value& v) {
     return typeName(v);
 }
 
+// The 2D formats of import()
+static bool isOutlineFile(const std::filesystem::path& path) {
+    return util::hasSuffixCI(path, ".dxf") || util::hasSuffixCI(path, ".svg");
+}
+
 // Bundled fallback used by text() when its `font` argument is omitted/empty.
 // Not baseDir-relative — this is a build-time resource path, not a
 // .scad-file-relative user path (see resolveFilePathArg()).
@@ -63,6 +66,8 @@ static std::filesystem::path defaultFontPath() {
 // ---------------------------------------------------------------------------
 CsgScene CsgEvaluator::evaluate(const ParseResult& result) {
     Interpreter defaultInterp;
+    defaultInterp.baseDir = baseDir;
+    defaultInterp.fileTable = fileTable;
     defaultInterp.loadFunctions(result);
     defaultInterp.loadAssignments(result);
     return evaluate(result, defaultInterp);
@@ -131,6 +136,7 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
         rootLocs = m_rootOnlyLocs;
     }
     warnAbout2D(scene.roots, rootLocs);
+    scene.files.insert(interp.files().begin(), interp.files().end());
 
     scene.echoMessages = interp.takeEchoMessages();
     for (auto& w : interp.takeWarnings())
@@ -1426,38 +1432,66 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
     const bool isLinear = ext.kind == CsgExtrusion::Kind::Linear;
     const std::string call = isLinear ? "linear_extrude()" : "rotate_extrude()";
 
-    // Resolve numeric params; treat "scale" and "center" specially
-    for (const auto& [name, exprPtr] : e.params) {
-        if (isSpecial(name))
+    std::unordered_map<std::string, Value> args;
+    for (const auto& [name, exprPtr] : e.params)
+        if (!isSpecial(name))
+            args[name] = m_interp->evaluate(*exprPtr); // also unused ones, for their echo()
+
+    // The old form without children: linear_extrude(file = "a.dxf"). The file and the
+    // others can also be given without names, in this order.
+    if (const Value first = args["_pos0"];
+        first.isString() && isOutlineFile(util::utf8ToPath(first.asString()))) {
+        std::vector<const char*> names{"file", "layer", "origin", "scale"};
+        if (isLinear)
+            names = {"file", "layer", "height", "origin", "scale", "center", "twist", "slices"};
+        // Nobody means the layer by linear_extrude("a.dxf", 5).
+        if (isLinear && args["_pos1"].isNumber())
+            names.erase(names.begin() + 1);
+        for (std::size_t i = 0; i < names.size(); ++i)
+            if (const auto value = args.extract("_pos" + std::to_string(i)); !value.empty())
+                args.try_emplace(names[i], value.mapped()); // a name counts more
+    }
+    std::string file;
+    if (const Value& v = args["file"]; v.isString())
+        file = v.asString();
+    else if (!v.isUndef())
+        warnUnusable(e.loc, call + ": file must be a string, not " + describeUnusable(v) +
+                                "; ignoring it");
+    OutlineArgs outlineArgs;
+
+    // Treats "scale" and "center" specially
+    for (const auto& [name, v] : args) {
+        // There's no top that a rotate_extrude() could scale, so it's the drawing's.
+        if (name == "layer" || name == "origin" || (name == "scale" && !isLinear)) {
+            if (!file.empty())
+                outlineArgs.set(name, v, *this, e.loc, call);
             continue;
+        }
         if (name == "scale") {
             // One number, or exactly 2. OpenSCAD ignores e.g. a list of 3, rather
             // than taking the first two (docs/roadmap.md v3.9). A non-finite scale
             // would give Manifold corrupt geometry (issue #105).
-            const Value sv = m_interp->evaluate(*exprPtr);
-            if (isUsable(sv)) {
-                ext.params["scale_x"] = sv.asNumber();
-                ext.params["scale_y"] = sv.asNumber();
-            } else if (sv.isVector() && sv.asVec().size() == 2 && isUsable(sv.asVec()[0]) &&
-                       isUsable(sv.asVec()[1])) {
-                ext.params["scale_x"] = sv.asVec()[0].asNumber();
-                ext.params["scale_y"] = sv.asVec()[1].asNumber();
-            } else if (!sv.isUndef()) {
+            if (isUsable(v)) {
+                ext.params["scale_x"] = v.asNumber();
+                ext.params["scale_y"] = v.asNumber();
+            } else if (v.isVector() && v.asVec().size() == 2 && isUsable(v.asVec()[0]) &&
+                       isUsable(v.asVec()[1])) {
+                ext.params["scale_x"] = v.asVec()[0].asNumber();
+                ext.params["scale_y"] = v.asVec()[1].asNumber();
+            } else if (!v.isUndef()) {
                 warnUnusable(e.loc, call + ": scale must be a number or a list of 2 numbers; "
                                            "ignoring it");
             }
         } else if (name == "center") {
-            ext.params["center"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
+            ext.params["center"] = v.isTrue() ? 1.0 : 0.0;
         } else if (isLinear ? name == "height" || name == "h" || name == "_pos0" ||
                                   name == "twist" || name == "slices"
                             : name == "angle") {
             // undef and unusable values are left out, so that MeshEvaluator uses
             // the default
             const std::string what = call + ": " + (name == "_pos0" ? "height" : name);
-            if (const auto number = numberArg(m_interp->evaluate(*exprPtr), e.loc, what))
+            if (const auto number = numberArg(v, e.loc, what))
                 ext.params[name] = *number;
-        } else {
-            m_interp->evaluate(*exprPtr); // unused, but it may have an echo()
         }
     }
 
@@ -1472,6 +1506,18 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
     // Evaluate 2-D children in local space (identity xform)
     // The outer xform is stored in ext.transform and applied to the final solid.
     const glm::mat4 identity{1.0f};
+    if (!file.empty()) {
+        if (!e.children.empty())
+            m_interp->warn(e.loc, call + ": the children are ignored because of the file");
+        const auto path = resolveFile(file, e.loc, call);
+        if (path && !isOutlineFile(*path))
+            reportEvalError(e.loc, call + ": file must be a .dxf or .svg file");
+        else if (path)
+            if (auto outlines = importOutlines(*path, std::move(outlineArgs), ext.params, e.loc,
+                                               call, identity, color))
+                ext.children.push_back(std::move(outlines));
+        return makeExtrusion(std::move(ext));
+    }
     const auto scope = m_interp->enterScope();
     enterBlock(e.children, specials);
     for (const auto& child : e.children) {
@@ -1606,28 +1652,74 @@ CsgEvaluator::resolveFilePathArg(const ModuleCallNode& call, std::string_view bu
         reportEvalError(call.loc, std::string(builtinName) + "(): file path must be a string");
         return std::nullopt;
     }
+    return resolveFile(pathVal.asString(), call.loc, std::string(builtinName) + "()");
+}
 
-    std::filesystem::path filePath = chisel::util::utf8ToPath(pathVal.asString());
-    if (filePath.is_relative()) {
-        // Prefer the directory of the file that actually contains this call
-        // (via fileTable) over baseDir (always the root file's directory) —
-        // matters when the call is reached through include/use, since
-        // OpenSCAD resolves a relative import()/surface() path relative to
-        // the file it's written in, not the root file being built.
-        std::string callerFile = resolveFilePath(call.loc.fileId);
-        std::filesystem::path dir =
-            callerFile.empty() ? baseDir : util::utf8ToPath(callerFile).parent_path();
-        filePath = dir / filePath;
-    }
+std::optional<std::filesystem::path>
+CsgEvaluator::resolveFile(const std::string& file, const SourceLoc& loc, const std::string& call) {
+    // In a file that is reached through include/use, the path is relative to that file, as
+    // in OpenSCAD.
+    const std::filesystem::path path = lang::resolveCallPath(file, loc, fileTable, baseDir);
     if (m_scene)
-        m_scene->files.insert(filePath);
+        m_scene->files.insert(path);
     // Some streams throw when a folder is read, others just seem to be empty.
-    if (std::error_code ec; std::filesystem::is_directory(filePath, ec)) {
-        reportEvalError(call.loc, std::string(builtinName) + "(): this is a folder, not a file: " +
-                                      util::pathToUtf8(filePath));
+    if (std::error_code ec; std::filesystem::is_directory(path, ec)) {
+        reportEvalError(loc, call + ": this is a folder, not a file: " + util::pathToUtf8(path));
         return std::nullopt;
     }
-    return filePath;
+    return path;
+}
+
+bool CsgEvaluator::OutlineArgs::set(const std::string& name, const Value& v,
+                                    const CsgEvaluator& evaluator, const SourceLoc& loc,
+                                    const std::string& call) {
+    if (name == "layer") {
+        if (v.isString())
+            dxf.layer = v.asString();
+        else if (!v.isUndef())
+            evaluator.warnUnusable(loc, call + ": layer must be a string, not " +
+                                            describeUnusable(v) + "; ignoring it");
+    } else if (name == "origin") {
+        if (v.isVector() && v.asVec().size() == 2 && isUsable(v.asVec()[0]) &&
+            isUsable(v.asVec()[1]))
+            dxf.origin = {v.asVec()[0].asNumber(), v.asVec()[1].asNumber()};
+        else if (!v.isUndef())
+            evaluator.warnUnusable(loc, call + ": origin must be a list of 2 numbers; "
+                                               "ignoring it");
+    } else if (name == "scale") {
+        if (isUsable(v) && v.asNumber() != 0.0)
+            dxf.scale = v.asNumber();
+        else if (!v.isUndef())
+            evaluator.warnUnusable(loc, call + ": scale must be a number other than 0; "
+                                               "ignoring it");
+    } else {
+        return false;
+    }
+    return true;
+}
+
+CsgNodePtr CsgEvaluator::importOutlines(const std::filesystem::path& path, OutlineArgs args,
+                                        const std::unordered_map<std::string, double>& resolution,
+                                        const SourceLoc& loc, const std::string& call,
+                                        const glm::mat4& xform, const ColorAttr& color) {
+    args.dxf.resolution = {resolution.at("$fn"), resolution.at("$fa"), resolution.at("$fs")};
+    args.svg.resolution = args.dxf.resolution;
+    io::RawPolygon2D poly = util::hasSuffixCI(path, ".dxf") ? io::loadDxfPaths(path, args.dxf)
+                                                            : io::loadSvgPaths(path, args.svg);
+    for (const auto& warning : poly.warnings)
+        m_interp->warn(loc, call + ": " + warning);
+    if (!poly.error.empty()) {
+        reportEvalError(loc, call + ": " + poly.error);
+        return nullptr;
+    }
+
+    CsgLeaf leaf;
+    leaf.kind = CsgLeaf::Kind::Polygon2D;
+    leaf.transform = xform;
+    leaf.color = color;
+    leaf.polyPoints = std::move(poly.points);
+    leaf.polyPaths = std::move(poly.paths);
+    return makeLeaf(std::move(leaf));
 }
 
 // import(file) / import(file="...") [, layer=, center=, dpi=] — loads external
@@ -1637,57 +1729,42 @@ CsgEvaluator::resolveFilePathArg(const ModuleCallNode& call, std::string_view bu
 // e.g. ".stl" as having *no* extension per the standard's "dotfile" rule).
 // .stl/.off/.3mf/.amf are 3-D triangle-soup formats -> Mesh; .dxf/.svg are
 // 2-D outline formats -> Polygon2D, matching OpenSCAD's own format-determines-dimension
-// behavior for import(). `layer=` is for DXF only, and `center=` and `dpi=` for
-// SVG; every other format ignores them, matching OpenSCAD 2021.01.
+// behavior for import(). `layer=`, `origin=` and `scale=` are for DXF only, and `center=`
+// and `dpi=` for SVG; every other format ignores them, matching OpenSCAD 2021.01.
 CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4& xform,
                                     const ColorAttr& color) {
     auto filePath = resolveFilePathArg(call, "import");
     if (!filePath)
         return nullptr;
 
-    if (chisel::util::hasSuffixCI(*filePath, ".dxf") ||
-        chisel::util::hasSuffixCI(*filePath, ".svg")) {
-        std::string layer;
-        chisel::io::SvgOptions svg;
+    if (isOutlineFile(*filePath)) {
+        OutlineArgs args;
+        // The order of the arguments without names, of which the first one is the file
+        const std::vector<std::string> names{"file", "layer", "convexity", "origin", "scale"};
+        std::size_t position = 0;
         for (const auto& arg : call.args) {
-            if (arg.name == "layer") {
-                Value v = m_interp->evaluate(*arg.value);
-                if (v.isString())
-                    layer = v.asString();
-            } else if (arg.name == "center") {
-                svg.center = m_interp->evaluate(*arg.value).isTrue();
-            } else if (arg.name == "dpi") {
-                const double dpi =
-                    numberArg(m_interp->evaluate(*arg.value), call.loc, "import(): dpi")
-                        .value_or(svg.dpi);
+            std::string name = arg.name;
+            if (name.empty() && position < names.size())
+                name = names[position++];
+            if (name.empty() || isSpecial(name) || name == "file" || name == "filename")
+                continue;
+            const Value v = m_interp->evaluate(*arg.value);
+            if (args.set(name, v, *this, call.loc, "import()"))
+                continue;
+            if (name == "center") {
+                args.svg.center = v.isTrue();
+            } else if (name == "dpi") {
+                const double dpi = numberArg(v, call.loc, "import(): dpi").value_or(args.svg.dpi);
                 if (std::isfinite(dpi) && dpi >= 0.001)
-                    svg.dpi = dpi;
+                    args.svg.dpi = dpi;
                 else
                     m_interp->warn(call.loc, "import(): dpi must be positive; using 72");
             }
         }
         std::unordered_map<std::string, double> resolution;
         storeResolution(resolution, evalSpecials(call.args));
-        svg.resolution = {resolution["$fn"], resolution["$fa"], resolution["$fs"]};
-
-        chisel::io::RawPolygon2D poly =
-            chisel::util::hasSuffixCI(*filePath, ".dxf")
-                ? chisel::io::loadDxfPaths(*filePath, layer, svg.resolution)
-                : chisel::io::loadSvgPaths(*filePath, svg);
-        for (const auto& warning : poly.warnings)
-            m_interp->warn(call.loc, "import(): " + warning);
-        if (!poly.error.empty()) {
-            reportEvalError(call.loc, "import(): " + poly.error);
-            return nullptr;
-        }
-
-        CsgLeaf leaf;
-        leaf.kind = CsgLeaf::Kind::Polygon2D;
-        leaf.transform = xform;
-        leaf.color = color;
-        leaf.polyPoints = std::move(poly.points);
-        leaf.polyPaths = std::move(poly.paths);
-        return makeLeaf(std::move(leaf));
+        return importOutlines(*filePath, std::move(args), resolution, call.loc, "import()", xform,
+                              color);
     }
 
     std::vector<glm::vec3> positions;
@@ -1796,11 +1873,7 @@ std::filesystem::path CsgEvaluator::findFont(const ModuleCallNode& call, const s
     if (font.empty())
         return defaultFontPath();
 
-    std::filesystem::path path = chisel::util::utf8ToPath(font);
-    if (path.is_relative()) {
-        const std::string callerFile = resolveFilePath(call.loc.fileId);
-        path = (callerFile.empty() ? baseDir : util::utf8ToPath(callerFile).parent_path()) / path;
-    }
+    const std::filesystem::path path = lang::resolveCallPath(font, call.loc, fileTable, baseDir);
     if (chisel::util::isFontFile(path))
         return path;
 

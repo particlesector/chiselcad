@@ -5,12 +5,20 @@
 #include "Value.h"
 
 #include <array>
+#include <filesystem>
+#include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+namespace chisel::io {
+class DxfDrawing;
+}
 
 namespace chisel::lang {
 
@@ -21,12 +29,26 @@ std::string formatEchoValue(const Value& v);
 // What OpenSCAD's messages call the type of a value, e.g. "string".
 const char* typeName(const Value& v);
 
+// The path of a file that a script names, e.g. in import(). A relative one starts at the
+// folder of the script file that the call at `loc` is in, which fileTable gives, and
+// otherwise at baseDir: see CsgEvaluator.
+std::filesystem::path resolveCallPath(const std::string& file, const SourceLoc& loc,
+                                      const std::vector<std::string>* fileTable,
+                                      const std::filesystem::path& baseDir);
+
 // ---------------------------------------------------------------------------
 // Interpreter — evaluates ExprNode trees in the current scope.
 // ---------------------------------------------------------------------------
 class Interpreter {
 public:
     Interpreter();
+
+    // For the relative paths in dxf_dim() and dxf_cross(): the same as in CsgEvaluator.
+    std::filesystem::path baseDir;
+    const std::vector<std::string>* fileTable = nullptr;
+
+    // The files that those functions read or tried to read.
+    const std::set<std::filesystem::path>& files() const { return m_files; }
 
     // Runs the file-scope assignments.
     void loadAssignments(const ParseResult& result);
@@ -317,6 +339,14 @@ private:
     // still terminate an unconditionally-recursive tail call like
     // `function f() = f();` promptly.
     static constexpr int kMaxTailCalls = 1'000'000;
+
+    std::set<std::filesystem::path> m_files; // see files()
+    // The same file is often read for several values.
+    std::map<std::filesystem::path, std::shared_ptr<const io::DxfDrawing>> m_drawings;
+    // dxf_dim() and dxf_cross(). `args` are named or, if the name is empty, positional.
+    Value callDxfFunction(const std::string& name,
+                          const std::vector<std::pair<std::string, Value>>& args,
+                          const SourceLoc& loc);
 
     // Backing state for evalAbort() above. Never cleared automatically, since
     // an Interpreter is constructed fresh per build/evaluation (see

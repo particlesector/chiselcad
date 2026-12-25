@@ -67,12 +67,12 @@ TEST_CASE("DxfLoader:layer= filters to entities on that layer only", "[dxf-loade
     REQUIRE(all.error.empty());
     REQUIRE(all.paths.size() == 2);
 
-    auto onlyOutline = loadDxfPaths(fixture("import/layered.dxf"), "outline");
+    auto onlyOutline = loadDxfPaths(fixture("import/layered.dxf"), {.layer = "outline"});
     REQUIRE(onlyOutline.error.empty());
     REQUIRE(onlyOutline.paths.size() == 1);
     REQUIRE(onlyOutline.points[0].x == Approx(0.0));
 
-    auto onlyHoles = loadDxfPaths(fixture("import/layered.dxf"), "holes");
+    auto onlyHoles = loadDxfPaths(fixture("import/layered.dxf"), {.layer = "holes"});
     REQUIRE(onlyHoles.error.empty());
     REQUIRE(onlyHoles.paths.size() == 1);
     REQUIRE(onlyHoles.points[0].x == Approx(5.0));
@@ -95,7 +95,7 @@ static RawPolygon2D loadEntities(const std::string& entities, const std::string&
     for (std::string word; words >> word;)
         lines += word + "\n";
     const TempFile file(lines, ".dxf");
-    return loadDxfPaths(file.path, layer, resolution);
+    return loadDxfPaths(file.path, {.layer = layer, .resolution = resolution});
 }
 
 static std::string line(double x0, double y0, double x1, double y1) {

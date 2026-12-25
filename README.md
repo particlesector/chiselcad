@@ -78,7 +78,7 @@ difference() {
 | Functions & modules | user-defined `function`/`module`, `children()`/`$children` (and the deprecated `child()`), named + default args |
 | Built-ins | full math set, string/vector helpers (`concat`, `str`, `len`, `lookup`, `rands`, ...) |
 | 2D → 3D | `linear_extrude`, `rotate_extrude` (including nested extrusion), `offset()`, `projection()` |
-| File I/O | `include <>`, `use <>` (per-file diagnostics), `import()` (STL, OFF, 3MF, AMF, DXF, SVG), `surface()` (`.dat` or `.png`) |
+| File I/O | `include <>`, `use <>` (per-file diagnostics), `import()` (STL, OFF, 3MF, AMF, DXF, SVG), `dxf_dim()`, `dxf_cross()`, `surface()` (`.dat` or `.png`) |
 | Diagnostics | `echo()`, `assert()` (as statements and as chained expressions) |
 | Quality | `$fn`, `$fs`, `$fa`, `$vpr`/`$vpt`/`$vpd`/`$vpf` (global and per-node) |
 | Export | Binary STL |
