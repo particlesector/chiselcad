@@ -432,6 +432,10 @@ void Application::loadStlFile(const std::filesystem::path& path) {
 
 void Application::exportStl() {
     if (m_meshVerts.empty()) return;
+    if (m_realIndexCount == 0) {
+        m_exportError = "There is nothing to export: the model has no 3D objects";
+        return;
+    }
     std::filesystem::path defaultName = m_state.scadPath.stem();
     if (defaultName.empty()) defaultName = "export";
     defaultName += ".stl";
@@ -620,7 +624,7 @@ void Application::drawImGui() {
         ImGui::Text("File: %s", util::pathToUtf8(m_state.scadPath.filename()).c_str());
 
         if (m_isStlFile) {
-            ImGui::TextDisabled("STL — view only");
+            ImGui::TextDisabled("STL, view only");
             ImGui::Separator();
             ImGui::Text("%s facets | %s vertices",
                 formatCount(m_stlTriCount).c_str(),
@@ -666,8 +670,7 @@ void Application::drawImGui() {
                     ImGui::Text("Area:    %.4f", m_meshBuilder.lastSurfaceArea());
                     break;
                 case BuildPhase::Error:
-                    ImGui::TextColored({1.0f, 0.35f, 0.35f, 1.0f},
-                                       "Error — see Diagnostics");
+                    ImGui::TextColored({1.0f, 0.35f, 0.35f, 1.0f}, "Error, see Diagnostics");
                     break;
             }
         }

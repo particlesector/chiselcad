@@ -320,6 +320,7 @@ set(CHISELCAD_TEST_SOURCES
     # Parts of the GUI that don't need any of its libraries
     src/app/Config.cpp
     src/app/MeshBuilder.cpp
+    src/editor/ExternalEditor.cpp
     ${PLATFORM_SOURCES}
 )
 
