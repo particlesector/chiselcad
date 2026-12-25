@@ -3,6 +3,7 @@
 #include "lang/Parser.h"
 #include "lang/SourceLoader.h"
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
@@ -1636,21 +1637,17 @@ TEST_CASE("CsgEval:rotate_extrude angle keeps NaN/Infinity distinct from a liter
     // Real OpenSCAD (Value::getFiniteDouble()) treats a non-finite angle=
     // as "not given" (full 360° circle), which is a completely different
     // outcome from a literal angle=0 (MeshEvaluator's "no geometry at all"
-    // case) — but the generic evalNumber() path collapses any non-finite
-    // number to 0.0, which would silently turn a NaN/Infinity angle into
-    // the "no geometry" case instead of "full circle". evalExtrusion()
-    // special-cases "angle" to resolve non-finite values to 360 before that
-    // collapse can happen; this checks the resolved IR param, not
-    // MeshEvaluator's geometry (which isn't part of this Manifold-free test
-    // binary — see the file-header comment above).
-    auto nan = asExtrusion(evaluate("rotate_extrude(angle=0/0) circle(5);").roots[0]);
-    REQUIRE(nan.params.at("angle") == Approx(360.0));
-
-    auto posInf = asExtrusion(evaluate("rotate_extrude(angle=1/0) circle(5);").roots[0]);
-    REQUIRE(posInf.params.at("angle") == Approx(360.0));
-
-    auto negInf = asExtrusion(evaluate("rotate_extrude(angle=-1/0) circle(5);").roots[0]);
-    REQUIRE(negInf.params.at("angle") == Approx(360.0));
+    // case). It's left out of the params then, with a warning.
+    for (const char* angle : {"0/0", "1/0", "-1/0", "\"a\""}) {
+        INFO(angle);
+        const auto s = evaluate(std::string("rotate_extrude(angle=") + angle + ") circle(5);");
+        CHECK(asExtrusion(s.roots.at(0)).params.count("angle") == 0);
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].message.starts_with("rotate_extrude(): angle must be a number"));
+    }
+    const auto undefined = evaluate("rotate_extrude(angle=undef) circle(5);");
+    CHECK(asExtrusion(undefined.roots.at(0)).params.count("angle") == 0);
+    CHECK(undefined.evalDiags.empty());
 
     // A literal 0 is preserved as 0, not folded into the "not given" case.
     auto zero = asExtrusion(evaluate("rotate_extrude(angle=0) circle(5);").roots[0]);
@@ -1741,10 +1738,11 @@ TEST_CASE("CsgEval:import() dispatches a .off path to the OFF loader", "[csg][ti
 }
 
 TEST_CASE("CsgEval:import() dispatches a .dxf path to a Polygon2D leaf", "[csg][tier-e]") {
-    std::string src = "import(\"" + fixture("import/square.dxf").string() + "\");";
+    std::string src =
+        "linear_extrude(1) import(\"" + fixture("import/square.dxf").string() + "\");";
     auto s = evaluate(src);
     REQUIRE(s.roots.size() == 1);
-    const auto& leaf = asLeaf(s.roots[0]);
+    const auto& leaf = asLeaf(asExtrusion(s.roots[0]).children.at(0));
     REQUIRE(leaf.kind == CsgLeaf::Kind::Polygon2D);
     REQUIRE(leaf.polyPaths.size() == 1);
     REQUIRE(s.evalDiags.empty());
@@ -1784,10 +1782,10 @@ TEST_CASE("CsgEval:import() dispatches a .amf path to a Mesh leaf", "[csg][tier-
 }
 
 TEST_CASE("CsgEval:import() dispatches a .svg path to a Polygon2D leaf", "[csg][tier-e]") {
-    std::string src = "import(\"" + fixture("import/rect.svg").string() + "\");";
+    std::string src = "linear_extrude(1) import(\"" + fixture("import/rect.svg").string() + "\");";
     auto s = evaluate(src);
     REQUIRE(s.roots.size() == 1);
-    const auto& leaf = asLeaf(s.roots[0]);
+    const auto& leaf = asLeaf(asExtrusion(s.roots[0]).children.at(0));
     REQUIRE(leaf.kind == CsgLeaf::Kind::Polygon2D);
     REQUIRE(leaf.polyPaths.size() == 1);
     REQUIRE(s.evalDiags.empty());
@@ -1906,9 +1904,9 @@ TEST_CASE("CsgEval:surface() dispatches a .png path to the PNG heightmap loader"
 // ---------------------------------------------------------------------------
 TEST_CASE("CsgEval:text() produces a Polygon2D leaf using the bundled default font",
           "[csg][tier-e]") {
-    auto s = evaluate("text(\"A\");");
+    auto s = evaluate("linear_extrude(1) text(\"A\");");
     REQUIRE(s.roots.size() == 1);
-    const auto& leaf = asLeaf(s.roots[0]);
+    const auto& leaf = asLeaf(asExtrusion(s.roots[0]).children.at(0));
     REQUIRE(leaf.kind == CsgLeaf::Kind::Polygon2D);
     REQUIRE_FALSE(leaf.polyPoints.empty());
     REQUIRE_FALSE(leaf.polyPaths.empty());
@@ -1916,9 +1914,9 @@ TEST_CASE("CsgEval:text() produces a Polygon2D leaf using the bundled default fo
 }
 
 TEST_CASE("CsgEval:text() with named text= argument", "[csg][tier-e]") {
-    auto s = evaluate("text(text=\"A\");");
+    auto s = evaluate("linear_extrude(1) text(text=\"A\");");
     REQUIRE(s.roots.size() == 1);
-    REQUIRE(asLeaf(s.roots[0]).kind == CsgLeaf::Kind::Polygon2D);
+    REQUIRE(asLeaf(asExtrusion(s.roots[0]).children.at(0)).kind == CsgLeaf::Kind::Polygon2D);
     REQUIRE(s.evalDiags.empty());
 }
 
@@ -1933,17 +1931,19 @@ TEST_CASE("CsgEval:text() honors an outer transform and color", "[csg][tier-e]")
 }
 
 TEST_CASE("CsgEval:text() with a custom font resolves relative to baseDir", "[csg][tier-e]") {
-    auto s = evaluateWithBaseDir("text(\"A\", font=\"custom.ttf\");", fixture("text"));
+    auto s =
+        evaluateWithBaseDir("linear_extrude(1) text(\"A\", font=\"custom.ttf\");", fixture("text"));
     REQUIRE(s.roots.size() == 1);
-    REQUIRE(asLeaf(s.roots[0]).kind == CsgLeaf::Kind::Polygon2D);
+    REQUIRE(asLeaf(asExtrusion(s.roots[0]).children.at(0)).kind == CsgLeaf::Kind::Polygon2D);
     REQUIRE(s.evalDiags.empty());
 }
 
 TEST_CASE("CsgEval:text() with a custom font at an absolute path", "[csg][tier-e]") {
-    std::string src = "text(\"A\", font=\"" + fixture("text/custom.ttf").string() + "\");";
+    std::string src =
+        "linear_extrude(1) text(\"A\", font=\"" + fixture("text/custom.ttf").string() + "\");";
     auto s = evaluate(src);
     REQUIRE(s.roots.size() == 1);
-    REQUIRE(asLeaf(s.roots[0]).kind == CsgLeaf::Kind::Polygon2D);
+    REQUIRE(asLeaf(asExtrusion(s.roots[0]).children.at(0)).kind == CsgLeaf::Kind::Polygon2D);
     REQUIRE(s.evalDiags.empty());
 }
 
@@ -1976,9 +1976,11 @@ TEST_CASE("CsgEval:text() uses the default font for a name it can't find", "[csg
     const auto expected = asLeaf(evaluate("text(\"A\");").roots.at(0)).polyPoints;
     auto check = [&](const char* font, std::size_t warnings) {
         INFO(font);
-        auto s = evaluate(std::string("for (i = [0:1]) text(\"A\", font = \"") + font + "\");");
+        auto s = evaluate(std::string("linear_extrude(1) for (i = [0:1]) text(\"A\", font = \"") +
+                          font + "\");");
         REQUIRE(s.roots.size() == 1);
-        REQUIRE(asLeaf(asBool(s.roots[0]).children.at(0)).polyPoints == expected);
+        REQUIRE(asLeaf(asBool(asExtrusion(s.roots[0]).children.at(0)).children.at(0)).polyPoints ==
+                expected);
         REQUIRE(s.evalDiags.size() == warnings); // once, not for every iteration
         for (const auto& d : s.evalDiags)
             CHECK(d.level == chisel::lang::DiagLevel::Warning);
@@ -1991,7 +1993,8 @@ TEST_CASE("CsgEval:text() uses the default font for a name it can't find", "[csg
 
 TEST_CASE("CsgEval:text() ignores direction/language/script for forward compatibility",
           "[csg][tier-e]") {
-    auto s = evaluate("text(\"A\", direction=\"ltr\", language=\"en\", script=\"latin\");");
+    auto s = evaluate(
+        "linear_extrude(1) text(\"A\", direction=\"ltr\", language=\"en\", script=\"latin\");");
     REQUIRE(s.roots.size() == 1);
     REQUIRE(s.evalDiags.empty());
 }
@@ -2558,7 +2561,7 @@ TEST_CASE("CsgEval:recursion-detected abort TRACE lines walk nested module calls
     REQUIRE(posB < posA);
 }
 
-// General case, ordinary (non-tail) recursion via kMaxCallDepth rather than
+// General case, ordinary (non-tail) recursion rather than
 // evalFunctionBody()'s tail-hop trampoline: each real nested call is its own
 // Interpreter::m_callStack frame, so the abort's TRACE should walk all of
 // them (unlike the collapsed single self-line a pure tail call produces
@@ -2585,7 +2588,7 @@ TEST_CASE("CsgEval:recursion-detected abort TRACE lines walk ordinary (non-tail)
 // Same general case as above, but for a recursive *closure* (a function-
 // literal value bound to a variable) rather than a `function` def — self-
 // calls on a closure route through Interpreter::callClosure(), a separate
-// kMaxCallDepth check/m_callStack push site from evaluate()'s FunctionCall
+// m_callStack push site from evaluate()'s FunctionCall
 // case the tests above exercise (see PR #103 review).
 //
 // The fixture deliberately puts the recursive call `f(n)` on a *different*
@@ -2673,19 +2676,29 @@ TEST_CASE("CsgEval:expression and statement echoes share one ordered log", "[csg
 }
 
 TEST_CASE("CsgEval:node arguments are evaluated exactly once", "[csg][issue109]") {
-    for (const char* src :
-         {"cube(echo(1) 3);", "cube(size = echo(1) [1, 2, 3]);", "sphere(d = echo(1) 2);",
-          "cylinder(h = 1, d1 = echo(1) 2, r2 = 1);", "square(echo(1) 2);", "circle(echo(1) 2);",
-          "polygon(echo(1) [[0, 0], [1, 0], [0, 1]]);", "translate(echo(1) [1, 2, 3]) cube(1);",
-          "rotate(echo(1) 30) cube(1);", "rotate(a = 30, v = echo(1) [1, 0, 0]) cube(1);",
-          "scale(echo(1) 2) cube(1);", "mirror(echo(1) [1, 0, 0]) cube(1);",
-          "color(echo(1) \"red\") cube(1);", "resize(echo(1) [1, 2, 3]) cube(1);",
-          "linear_extrude(height = echo(1) 2) square(1);",
-          "rotate_extrude(angle = echo(1) 90) translate([2, 0]) square(1);",
-          "offset(r = echo(1) 1) square(1);", "projection(cut = echo(1) true) cube(1);",
-          "text(echo(1) \"a\");", "if (echo(1) true) cube(1);", "for (i = echo(1) [1, 2]) cube(i);",
-          "module m(p) { cube(p); cube(p); } m(echo(1) 1);",
-          "module m(p = echo(1) 1) { cube(p); cube(p); } m();"}) {
+    for (const char* src : {"cube(echo(1) 3);",
+                            "cube(size = echo(1) [1, 2, 3]);",
+                            "sphere(d = echo(1) 2);",
+                            "cylinder(h = 1, d1 = echo(1) 2, r2 = 1);",
+                            "linear_extrude(1) square(echo(1) 2);",
+                            "linear_extrude(1) circle(echo(1) 2);",
+                            "linear_extrude(1) polygon(echo(1) [[0, 0], [1, 0], [0, 1]]);",
+                            "translate(echo(1) [1, 2, 3]) cube(1);",
+                            "rotate(echo(1) 30) cube(1);",
+                            "rotate(a = 30, v = echo(1) [1, 0, 0]) cube(1);",
+                            "scale(echo(1) 2) cube(1);",
+                            "mirror(echo(1) [1, 0, 0]) cube(1);",
+                            "color(echo(1) \"red\") cube(1);",
+                            "resize(echo(1) [1, 2, 3]) cube(1);",
+                            "linear_extrude(height = echo(1) 2) square(1);",
+                            "rotate_extrude(angle = echo(1) 90) translate([2, 0]) square(1);",
+                            "linear_extrude(1) offset(r = echo(1) 1) square(1);",
+                            "linear_extrude(1) projection(cut = echo(1) true) cube(1);",
+                            "linear_extrude(1) text(echo(1) \"a\");",
+                            "if (echo(1) true) cube(1);",
+                            "for (i = echo(1) [1, 2]) cube(i);",
+                            "module m(p) { cube(p); cube(p); } m(echo(1) 1);",
+                            "module m(p = echo(1) 1) { cube(p); cube(p); } m();"}) {
         INFO(src);
         auto s = evaluate(src);
         CHECK(s.echoMessages.size() == 1);
@@ -2801,7 +2814,7 @@ TEST_CASE("CsgEval:recursion abort inside echo's child traces through the echo",
 TEST_CASE("CsgEval:runaway module recursion through guards hits the depth limit cleanly",
           "[csg][issue113]") {
     auto s = evaluate("module m(n) { assert(n >= 0) echo(n) assert(true) m(n + 1); } m(0);");
-    REQUIRE(s.echoMessages.size() == 100); // kMaxModuleDepth
+    REQUIRE(s.echoMessages.size() > 100); // how deep exactly depends on the stack
     REQUIRE(s.evalDiags.size() == 1);
     REQUIRE(s.evalDiags[0].message.find("module recursion limit") != std::string::npos);
     REQUIRE(s.roots.empty());
@@ -2899,9 +2912,10 @@ TEST_CASE("CsgEval:size takes a number or a vector of the right length", "[csg][
     CHECK(cube("v") == V{1, 2, 3});
     CHECK(cube("[for (i = v) i * 2]") == V{2, 4, 6});
     CHECK(cube("v[1]") == V{2, 2, 2});
-    // Anything else is ignored as a whole.
     CHECK(cube("[5, 6]") == V{1, 1, 1});
-    CHECK(cube("[5, undef, 6]") == V{1, 1, 1});
+    // As in OpenSCAD, the numbers before one that can't be used still count.
+    CHECK(cube("[5, undef, 6]") == V{5, 1, 1});
+    CHECK(cube("[1, 2, \"a\"]") == V{1, 2, 1});
     CHECK(cube("undef") == V{1, 1, 1});
 
     auto square = asLeaf(evaluate("v = [4, 5]; square(v);").roots[0]).params;
@@ -3921,7 +3935,7 @@ TEST_CASE("CsgEval:child() gives a warning, and can be replaced", "[csg][issue15
 
 TEST_CASE("CsgEval:using a list nested too deeply is an error, not a crash", "[csg][issue152]") {
     const std::string deep = "function f(n, a = []) = n == 0 ? a : f(n - 1, [a]);\n"
-                             "a = f(200000); b = f(200000);\n";
+                             "a = f(900000); b = f(900000);\n";
     CHECK(echoesOf(deep + "echo(len(a));") == std::vector<std::string>{"ECHO: 1"});
     for (const char* use : {"echo(a);", "echo(str(a));", "echo(a == b);", "echo(-a);",
                             "echo(a + b);", "echo(2 * a);", "assert(false, a);"}) {
@@ -3943,4 +3957,192 @@ TEST_CASE("CsgEval:scale() leaves out axes that aren't given", "[csg][issue170]"
     CHECK(scaled[1][1] == 3.0f);
     CHECK(scaled[2][2] == 1.0f);
     CHECK(std::get<CsgLeaf>(*s.roots[1]).transform == glm::mat4(1.0f));
+}
+
+// ---------------------------------------------------------------------------
+// Arguments that can't be used (#206)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:a transform with an argument that can't be used is ignored", "[csg][issue206]") {
+    for (const char* call :
+         {"translate(5)", "translate([1, \"a\", 2])", "translate([1, undef])",
+          "translate([1/0, 0])", "translate([1e39, 0])", "translate([1, 2, 3, 4])",
+          "translate(\"a\")", "rotate(\"a\")", "rotate([45, \"a\", 45])", "rotate(1/0)",
+          "scale(\"a\")", "scale([2, true])", "scale(0/0)", "multmatrix(3)", "multmatrix([1])",
+          "multmatrix([[\"a\"]])", "multmatrix([[2,0,0,0], [0,2,0,0], [0,0,2,0], [0,0,0,0]])"}) {
+        INFO(call);
+        // In a loop, but it's only reported once
+        const auto s = evaluate(std::string("for (i = [0, 1]) ") + call + " cube(1);");
+        const auto& cube = asLeaf(asBool(s.roots.at(0)).children.at(0));
+        CHECK(cube.transform == glm::mat4(1.0f));
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+        CHECK(s.evalDiags[0].message.ends_with("; ignoring it"));
+        CHECK(s.evalDiags[0].loc.col == 17);
+    }
+    for (const char* call : {"translate(undef)", "translate([])", "rotate(undef)", "scale(undef)",
+                             "multmatrix(undef)", "multmatrix([])", "translate()"}) {
+        INFO(call);
+        const auto s = evaluate(std::string(call) + " cube(1);");
+        CHECK(asLeaf(s.roots.at(0)).transform == glm::mat4(1.0f));
+        CHECK(s.evalDiags.empty());
+    }
+}
+
+TEST_CASE("CsgEval:mirror() and the axis of rotate() have defaults", "[csg][issue206]") {
+    auto transformOf = [](const char* call, std::size_t warnings) {
+        const auto s = evaluate(std::string(call) + " cube(1);");
+        CHECK(s.evalDiags.size() == warnings);
+        return asLeaf(s.roots.at(0)).transform;
+    };
+    CHECK(transformOf("mirror(\"a\")", 1) == transformOf("mirror([1, 0, 0])", 0));
+    CHECK(transformOf("mirror(5)", 1) == transformOf("mirror()", 0));
+    CHECK(transformOf("rotate(90, \"a\")", 1) == transformOf("rotate(90)", 0));
+    CHECK(transformOf("rotate(90, undef)", 0) == transformOf("rotate([0, 0, 90])", 0));
+}
+
+TEST_CASE("CsgEval:the last number of a multmatrix() is a divisor", "[csg][issue206]") {
+    const auto s =
+        evaluate("multmatrix([[1, 0, 0, 6], [0, 1, 0, 0], [0, 0, 1, 0], [5, 5, 5, 2]]) cube(10);");
+    CHECK(s.evalDiags.empty());
+    const auto& m = asLeaf(s.roots.at(0)).transform;
+    CHECK(m[0][0] == 0.5f);
+    CHECK(m[1][1] == 0.5f);
+    CHECK(m[3][0] == 3.0f);
+    CHECK(m[0][3] == 0.0f); // the others in the last row have no effect
+    CHECK(m[3][3] == 1.0f);
+}
+
+TEST_CASE("CsgEval:a wrong argument of a shape is reported", "[csg][issue206]") {
+    for (const auto& [src, start] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"cube([1, 2, \"a\"]);", "cube(): size must be"},
+             {"cube([1, 2]);", "cube(): size must be"},
+             {"linear_extrude(1) square(\"a\");", "square(): size must be"},
+             {"sphere(\"a\");", "sphere(): r must be a number, not string"},
+             {"cylinder(h = [1]);", "cylinder(): h must be a number, not vector"},
+             {"linear_extrude(\"a\") square(1);", "linear_extrude(): height must be"},
+             {"linear_extrude(1, twist = \"a\") square(1);", "linear_extrude(): twist must be"},
+             {"linear_extrude(1, scale = [1, 2, 3]) square(1);", "linear_extrude(): scale must"},
+             {"linear_extrude(1, slices = 0/0) square(1);",
+              "linear_extrude(): slices must be a number, not nan"},
+             {"linear_extrude(1) offset(delta = \"a\") square(1);", "offset(): delta must be"},
+             {"resize([5, \"a\"]) cube(1);", "resize(): newsize must be"},
+             {"linear_extrude(1) text(\"a\", size = \"b\");", "text(): size must be"},
+             {"color(\"nocolor\") cube(1);", "color(): the color must be"},
+             {"color([1, \"a\", 0]) cube(1);", "color(): the color must be"},
+             {"color(\"red\", \"a\") cube(1);", "color(): alpha must be"}}) {
+        INFO(src);
+        const auto s = evaluate(src);
+        CHECK(s.roots.size() == 1);
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+        CHECK(s.evalDiags[0].message.starts_with(start));
+    }
+    // A module may pass on parameters that it didn't get.
+    const auto s = evaluate("module m(h, t, s, c) color(c) linear_extrude(h, twist = t, scale = s)"
+                            " offset(delta = h) square(1); m();");
+    CHECK(s.evalDiags.empty());
+    CHECK(asExtrusion(s.roots.at(0)).params.count("height") == 0);
+    CHECK(asExtrusion(s.roots.at(0)).params.count("_pos0") == 0);
+}
+
+TEST_CASE("CsgEval:a failed assertion in an argument is the only error", "[csg][issue206]") {
+    for (const char* src :
+         {"translate([1, assert(false) 2]) cube(1);",
+          "linear_extrude(1) polygon([[0, assert(false) 1]]);", "cube([1, 2, assert(false) 3]);"}) {
+        INFO(src);
+        const auto s = evaluate(src);
+        CHECK(s.roots.empty());
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].message == "assert failed");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// polygon() (#212)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:a polygon() with wrong points or paths is left out", "[csg][issue212]") {
+    for (const char* args :
+         {"[[\"a\", \"b\"], [1, 0], [0, 1]]", "[[0, 0], [1e300, 0], [0, 1]]",
+          "[[0, 0], [1e30, 0], [0, 1]]", "[[0, 0], [1, 0/0], [0, 1]]", "[[0], [1, 0], [0, 1]]",
+          "[1, 2, 3]", "\"a\"", "[[0, 0], [1, 0], [0, 1]], [[0, 1, 3]]",
+          "[[0, 0], [1, 0], [0, 1]], [[0, 1, -1]]", "[[0, 0], [1, 0], [0, 1]], [[0, 1, 0/0]]",
+          "[[0, 0], [1, 0], [0, 1]], [[0, 1, 1e300]]", "[[0, 0], [1, 0], [0, 1]], [[0, 1, 2], 5]",
+          "[[0, 0], [1, 0], [0, 1]], [[0, 1, \"a\"]]"}) {
+        INFO(args);
+        const auto s =
+            evaluate(std::string("linear_extrude(1) { polygon(") + args + "); square(1); }");
+        CHECK(asExtrusion(s.roots.at(0)).children.size() == 1);
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
+        CHECK(s.evalDiags[0].message.starts_with("polygon(): "));
+        CHECK(s.evalDiags[0].message.ends_with("; the polygon is left out"));
+        CHECK(s.evalDiags[0].loc.col == 20);
+    }
+}
+
+TEST_CASE("CsgEval:the paths of a polygon()", "[csg][issue212]") {
+    auto pathsOf = [](const std::string& paths, std::size_t warnings) {
+        const auto s =
+            evaluate("linear_extrude(1) polygon([[0, 0], [1, 0], [0, 1], [1, 1]], " + paths + ");");
+        CHECK(s.evalDiags.size() == warnings);
+        return asLeaf(asExtrusion(s.roots.at(0)).children.at(0)).polyPaths;
+    };
+    using Paths = std::vector<std::vector<int>>;
+    CHECK(pathsOf("[[0, 1, 2]]", 0) == Paths{{0, 1, 2}});
+    CHECK(pathsOf("[0, 1, 2]", 0) == Paths{{0, 1, 2}}); // it can only mean one path
+    CHECK(pathsOf("[[0, 1.7, 2]]", 0) == Paths{{0, 1, 2}});
+    CHECK(pathsOf("undef", 0).empty());
+    CHECK(pathsOf("[]", 0).empty());
+    CHECK(pathsOf("5", 1).empty());
+}
+
+TEST_CASE("CsgEval:a point or face index of a polyhedron() must be a number",
+          "[csg][issue207][issue212]") {
+    for (const char* args : {"[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 0/0]]",
+                             "[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 1e300]]",
+                             "[[0, 0, 0], [1, 0, 0], [0, 1, \"a\"]], [[0, 1, 2]]"}) {
+        INFO(args);
+        const auto s = evaluate(std::string("polyhedron(") + args + ");");
+        CHECK(s.roots.empty());
+        CHECK(s.evalDiags.size() == 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2D shapes in the model (#183)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:2D shapes that don't become part of the model are reported", "[csg][issue183]") {
+    auto warnings = [](const char* src) {
+        std::vector<std::string> out;
+        for (const auto& d : evaluate(src).evalDiags)
+            out.push_back(std::to_string(d.loc.col) + d.message.substr(0, 13));
+        return out;
+    };
+    using W = std::vector<std::string>;
+    CHECK(warnings("cube(1); square(1); circle(1);") == W{"92D shapes are"}); // only once
+    CHECK(warnings("union() { cube(1); square(1); }") == W{"02D and 3D sha"});
+    CHECK(warnings("cube(1); !offset(1) square(1);") == W{"102D shapes are"});
+    CHECK(warnings("resize([1, 1]) projection() cube(1);") == W{"02D shapes are"});
+    CHECK(warnings("cube(1); %square(1);").empty());
+    CHECK(warnings("linear_extrude(1) square(1); !cube(1); square(1);").empty());
+}
+
+TEST_CASE("CsgEval:the number of segments of a sphere is limited", "[csg][issue210]") {
+    for (const char* src : {"sphere(1, $fn = 70000);", "sphere(1, $fn = 1e9);",
+                            "sphere(1e6, $fa = 0.01, $fs = 0.01);"}) {
+        INFO(src);
+        const auto s = evaluate(src);
+        REQUIRE(s.evalDiags.size() == 1);
+        CHECK(s.evalDiags[0].message.starts_with("sphere(): the number of segments"));
+    }
+    CHECK(evaluate("sphere(1, $fn = 1000); cylinder($fn = 5000);").evalDiags.empty());
+}
+
+TEST_CASE("CsgEval:a long trace is shortened", "[csg][issue192]") {
+    const auto s = evaluate("function f(n) = 1 + f(n); module m() echo(f(0)); m();");
+    REQUIRE(s.evalDiags.size() == 1);
+    const std::string& msg = s.evalDiags[0].message;
+    CHECK(std::count(msg.begin(), msg.end(), '\n') == 25);
+    CHECK(msg.find("\nTRACE: *** Excluding ") != std::string::npos);
+    CHECK(msg.ends_with("\nTRACE: called by 'echo'\nTRACE: called by 'm'"));
 }

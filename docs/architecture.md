@@ -148,7 +148,8 @@ chiselcad/
         ├── ThreadPool.h       # Unimplemented stub — not used by MeshBuilder
         ├── Debouncer.h        # Unimplemented stub — not used today
         ├── RingBuffer.h       # Lock-free SPSC — defined but currently unused (§7.3)
-        ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors
+        ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors; running on a larger one
+        ├── Numeric.h         # Converting any double to an integer, without undefined behaviour
         ├── PathUtf8.h         # UTF-8-correct string <-> std::filesystem::path
         ├── LibraryDirs.h/cpp  # The library folders that include/use search
         ├── PolygonMesh.h/cpp  # Splitting (concave) faces into triangles, turning inside-out meshes round
@@ -451,9 +452,36 @@ assigned after it. When it's also stored in that scope, the two form a
 `shared_ptr` cycle. `CapturedScopes` breaks simple cycles as soon as the scope
 ends, and any others when the `Interpreter` is destroyed.
 
-Known differences from OpenSCAD 2021.01: a parameter's default value can see
-the other parameters, and function literals made in a list comprehension keep
-their own iteration's variable instead of sharing the last one.
+**Recursion** is only limited by the stack. `Parser`, `Interpreter` and
+`CsgEvaluator` ask `util::stackLeft()` at every level and stop with an error
+when little is left, because the stack that a level takes depends on the code
+around the call. `runBuild()` runs on a thread with a stack of 256 MiB, enough
+for tens of thousands of calls.
+
+**Arguments that can't be used**, like the text in `translate([1, "a", 2])`,
+are ignored as a whole, with a warning. `undef` counts as not given and is
+ignored without one. See `CsgEvaluator::numberArg()` and `vectorArg()`.
+
+**2D shapes at the top level** are shown as thin plates, but aren't part of the
+model: `runBuild()` moves them to `CsgScene::backgroundRoots`, with the objects
+marked `%`. There's a warning for them, and for 2D shapes among 3D ones, which
+are left out.
+
+Known differences from OpenSCAD 2021.01:
+
+- A parameter's default value can see the other parameters.
+- Function literals made in a list comprehension keep their own iteration's
+  variable instead of sharing the last one.
+- `surface(invert = true)` turns the heights upside down but keeps the solid
+  where it is, with its lowest point near z = 0. In OpenSCAD the heights become
+  negative: an image gives a solid from about z = -100 to 0.
+- `polygon(points, [0, 1, 2])` is a polygon with one path. OpenSCAD wants
+  `[[0, 1, 2]]` and gives no geometry.
+- `translate([1, "a", 2])` doesn't move anything, and other transforms with a
+  number that can't be used have no effect either. OpenSCAD does the same for
+  `translate()`, but `rotate()`, `scale()` and `mirror()` still use some of the others.
+- 2D shapes are left out where they are combined with 3D ones. In OpenSCAD the
+  first one decides which kind is left out.
 
 ---
 

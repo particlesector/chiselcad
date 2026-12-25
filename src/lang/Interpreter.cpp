@@ -1,6 +1,7 @@
 #include "Interpreter.h"
 
 #include "DegreeTrig.h"
+#include "util/Numeric.h"
 #include "util/Stack.h"
 #include "util/Utf8.h"
 
@@ -23,6 +24,7 @@ namespace chisel::lang {
 using chisel::util::decodeUtf8At;
 using chisel::util::encodeUtf8;
 using chisel::util::isCharacter;
+using chisel::util::saturate;
 
 // ---------------------------------------------------------------------------
 // UTF-8 helpers backing len()/indexing on strings: OpenSCAD counts and indexes
@@ -119,6 +121,191 @@ static std::string formatNumber(double n) {
     return out + digits.substr(0, whole) + "." + digits.substr(whole);
 }
 
+// ---------------------------------------------------------------------------
+// Expressions, as echo() prints the body of a function literal. The format is
+// OpenSCAD 2021.01's: every operator with two or three operands is in parentheses.
+// ---------------------------------------------------------------------------
+static std::string formatExpr(const ExprNode& expr);
+
+// "x, y = 2": works for arguments, parameters and the bindings of a let or for.
+template <typename List, typename NameOf, typename ValueOf>
+static std::string formatList(const List& list, NameOf nameOf, ValueOf valueOf) {
+    std::string s;
+    for (const auto& item : list) {
+        if (!s.empty())
+            s += ", ";
+        const std::string& name = nameOf(item);
+        const ExprPtr& value = valueOf(item);
+        s += name;
+        if (value)
+            s += (name.empty() ? "" : " = ") + formatExpr(*value);
+    }
+    return s;
+}
+
+static std::string formatArgs(const std::vector<FunctionArg>& args) {
+    return "(" +
+           formatList(
+               args, [](const auto& a) -> auto& { return a.name; },
+               [](const auto& a) -> auto& { return a.value; }) +
+           ")";
+}
+
+static std::string formatBindings(const ListCompBody::Bindings& bindings) {
+    return formatList(
+        bindings, [](const auto& b) -> auto& { return b.first; },
+        [](const auto& b) -> auto& { return b.second; });
+}
+
+static std::string formatFunction(const FunctionLit& fn) {
+    return "function(" +
+           formatList(
+               fn.params, [](const auto& p) -> auto& { return p.name; },
+               [](const auto& p) -> auto& { return p.defaultVal; }) +
+           ") " + formatExpr(*fn.body);
+}
+
+static std::string formatListComp(const ListCompBody& body) {
+    checkNesting();
+    using Kind = ListCompBody::Kind;
+    switch (body.kind) {
+    case Kind::Expr:
+        return formatExpr(*body.expr);
+    case Kind::Each:
+        return "each (" + formatListComp(*body.body) + ")";
+    case Kind::If:
+        return "if(" + formatExpr(*body.condition) + ") (" + formatListComp(*body.thenBody) + ")" +
+               (body.elseBody ? " else (" + formatListComp(*body.elseBody) + ")" : "");
+    case Kind::Let:
+        return "let(" + formatBindings(body.bindings) + ") (" + formatListComp(*body.body) + ")";
+    case Kind::For:
+        return "for(" + formatBindings(body.bindings) + ") (" + formatListComp(*body.body) + ")";
+    case Kind::CFor:
+        return "for(" + formatBindings(body.bindings) + ";" + formatExpr(*body.condition) + ";" +
+               formatBindings(body.updates) + ") " + formatListComp(*body.body);
+    }
+    return {};
+}
+
+static const char* operatorText(BinaryExpr::Op op) {
+    using Op = BinaryExpr::Op;
+    switch (op) {
+    case Op::Add:
+        return "+";
+    case Op::Sub:
+        return "-";
+    case Op::Mul:
+        return "*";
+    case Op::Div:
+        return "/";
+    case Op::Mod:
+        return "%";
+    case Op::Pow:
+        return "^";
+    case Op::Eq:
+        return "==";
+    case Op::Ne:
+        return "!=";
+    case Op::Lt:
+        return "<";
+    case Op::Le:
+        return "<=";
+    case Op::Gt:
+        return ">";
+    case Op::Ge:
+        return ">=";
+    case Op::And:
+        return "&&";
+    case Op::Or:
+        return "||";
+    }
+    return "?";
+}
+
+static std::string formatExpr(const ExprNode& expr) {
+    checkNesting();
+    return std::visit(
+        [](const auto& n) -> std::string {
+            using T = std::decay_t<decltype(n)>;
+            if constexpr (std::is_same_v<T, NumberLit>) {
+                return formatNumber(n.value);
+            } else if constexpr (std::is_same_v<T, BoolLit>) {
+                return n.value ? "true" : "false";
+            } else if constexpr (std::is_same_v<T, UndefLit>) {
+                return "undef";
+            } else if constexpr (std::is_same_v<T, StringLit>) {
+                // As it's written in the script
+                std::string s = "\"";
+                for (const char c : n.value) {
+                    switch (c) {
+                    case '\n':
+                        s += "\\n";
+                        break;
+                    case '\t':
+                        s += "\\t";
+                        break;
+                    case '\r':
+                        s += "\\r";
+                        break;
+                    case '"':
+                    case '\\':
+                        s += '\\';
+                        [[fallthrough]];
+                    default:
+                        s += c;
+                    }
+                }
+                return s + "\"";
+            } else if constexpr (std::is_same_v<T, VectorLit>) {
+                std::string s = "[";
+                for (const VectorElem& e : n.elements) {
+                    if (s.size() > 1)
+                        s += ", ";
+                    // toVectorElem() in Parser.cpp makes an `each` of any clause.
+                    const auto* clause = std::get_if<ListCompExpr>(e.value.get());
+                    if (e.isEach && clause)
+                        s += formatListComp(*clause->body);
+                    else
+                        s +=
+                            e.isEach ? "each (" + formatExpr(*e.value) + ")" : formatExpr(*e.value);
+                }
+                return s + "]";
+            } else if constexpr (std::is_same_v<T, ListCompExpr>) {
+                return "[" + formatListComp(*n.body) + "]";
+            } else if constexpr (std::is_same_v<T, VarRef>) {
+                return n.name;
+            } else if constexpr (std::is_same_v<T, BinaryExpr>) {
+                return "(" + formatExpr(*n.left) + " " + operatorText(n.op) + " " +
+                       formatExpr(*n.right) + ")";
+            } else if constexpr (std::is_same_v<T, UnaryExpr>) {
+                return (n.op == UnaryExpr::Op::Neg ? "-" : "!") + formatExpr(*n.operand);
+            } else if constexpr (std::is_same_v<T, TernaryExpr>) {
+                return "(" + formatExpr(*n.condition) + " ? " + formatExpr(*n.then) + " : " +
+                       formatExpr(*n.else_) + ")";
+            } else if constexpr (std::is_same_v<T, IndexExpr>) {
+                return formatExpr(*n.target) + "[" + formatExpr(*n.index) + "]";
+            } else if constexpr (std::is_same_v<T, MemberExpr>) {
+                return formatExpr(*n.target) + "." + n.member;
+            } else if constexpr (std::is_same_v<T, LetExpr>) {
+                return "let(" + formatBindings(n.bindings) + ") " + formatExpr(*n.body);
+            } else if constexpr (std::is_same_v<T, AssertExpr> || std::is_same_v<T, EchoExpr>) {
+                return (std::is_same_v<T, EchoExpr> ? "echo" : "assert") + formatArgs(n.args) +
+                       (n.body ? " " + formatExpr(*n.body) : "");
+            } else if constexpr (std::is_same_v<T, FunctionCall>) {
+                return n.name + formatArgs(n.args);
+            } else if constexpr (std::is_same_v<T, CallExpr>) {
+                return "(" + formatExpr(*n.callee) + ")" + formatArgs(n.args);
+            } else if constexpr (std::is_same_v<T, RangeLit>) {
+                return "[" + formatExpr(*n.start) + " : " +
+                       (n.step ? formatExpr(*n.step) + " : " : "") + formatExpr(*n.end) + "]";
+            } else {
+                static_assert(std::is_same_v<T, FunctionLit>, "unhandled ExprNode alternative");
+                return formatFunction(n);
+            }
+        },
+        expr);
+}
+
 // str() uses this as well, except for an argument that is a string itself: that's
 // added without the quotes.
 std::string formatEchoValue(const Value& v) {
@@ -144,16 +331,9 @@ std::string formatEchoValue(const Value& v) {
         return "[" + formatNumber(start) + " : " + formatNumber(step) + " : " + formatNumber(end) +
                "]";
     }
-    case Value::Tag::Function: {
-        std::string s = "function(";
-        if (v.asClosure() && v.asClosure()->def)
-            for (const auto& param : v.asClosure()->def->params) {
-                if (s.back() != '(')
-                    s += ", ";
-                s += param.name;
-            }
-        return s + ")";
-    }
+    case Value::Tag::Function:
+        return v.asClosure() && v.asClosure()->def ? formatFunction(*v.asClosure()->def)
+                                                   : "function()";
     case Value::Tag::Undef:
         break;
     }
@@ -225,7 +405,7 @@ static std::optional<std::partial_ordering> compareValues(const Value& a, const 
     return std::nullopt;
 }
 
-static const char* typeName(const Value& v) {
+const char* typeName(const Value& v) {
     switch (v.tag()) {
     case Value::Tag::Number:
         return "number";
@@ -611,14 +791,14 @@ std::vector<std::pair<std::string, Value>> Interpreter::specialsSince(std::size_
     return out;
 }
 
-void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc,
-                                 bool skipInnermost) {
+void Interpreter::abortRecursion(const std::string& fnName, const SourceLoc& loc) {
     if (m_abort) return;
     EvalAbort abort;
     abort.kind         = EvalAbort::Kind::Recursion;
     abort.loc          = loc;
     abort.functionName = fnName;
-    abort.stack.assign(m_callStack.rbegin() + (skipInnermost ? 1 : 0), m_callStack.rend());
+    if (!m_callStack.empty())
+        abort.stack.assign(m_callStack.rbegin() + 1, m_callStack.rend());
     m_abort = std::move(abort);
 }
 
@@ -642,7 +822,7 @@ void Interpreter::abortStackFull(const ExprNode& expr) {
     }
     // The innermost call is reported itself, so it's left out of the ones around it.
     const CallFrame call = m_callStack.back();
-    abortRecursion(call.name, call.loc, /*skipInnermost=*/true);
+    abortRecursion(call.name, call.loc);
 }
 
 void Interpreter::abortLimit(const SourceLoc& loc, std::string message) {
@@ -775,7 +955,7 @@ Value Interpreter::evalFunctionBody(const ExprNode& startBody) {
             if (calls++ == kMaxTailCalls) {
                 // m_callStack.back() is this same tail-hopping call — see
                 // m_callStack's own comment.
-                abortRecursion(call->name, call->loc, /*skipInnermost=*/true);
+                abortRecursion(call->name, call->loc);
                 return Value::undef();
             }
 
@@ -1124,23 +1304,14 @@ Value Interpreter::evaluateNode(const ExprNode& expr) {
 
             // Try user-defined function first
             if (const auto fn = findFunction(node.name); fn.def) {
-                if (m_callDepth >= kMaxCallDepth) {
-                    // Nothing's been pushed for this (refused) call yet, so
-                    // the whole current stack is "outer" frames.
-                    abortRecursion(node.name, node.loc);
-                    return Value::undef();
-                }
-
-                // Counted from here on, because a library's assignments may end
-                // up calling the same function again.
-                ++m_callDepth;
+                // Before the scope, because entering a library runs its
+                // assignments, which may call the same function again. So may
+                // the defaults of the parameters.
+                m_callStack.push_back({node.name, node.loc});
                 const CallScope scope(*this, fn);
                 bindOrderedArgs(fn.def->params, orderedArgs);
-
-                m_callStack.push_back({node.name, node.loc});
                 Value result = evalFunctionBody(*fn.def->body);
                 m_callStack.pop_back();
-                --m_callDepth;
                 return result;
             }
 
@@ -1424,21 +1595,45 @@ Value Interpreter::callClosure(const Value& fnVal,
     const std::shared_ptr<ClosureEnv> closure = fnVal.asClosure();
     if (!closure || !closure->def) return Value::undef();
     const std::string name = closure->name.empty() ? "function" : closure->name;
-    if (m_callDepth >= kMaxCallDepth) {
-        abortRecursion(name, callLoc);
-        return Value::undef();
-    }
     const FunctionLit& def = *closure->def;
 
+    m_callStack.push_back({name, callLoc});
     const CallScope scope(*this, closure->scope);
     bindOrderedArgs(def.params, orderedArgs);
-
-    ++m_callDepth;
-    m_callStack.push_back({name, callLoc});
     Value result = evaluate(*def.body);
     m_callStack.pop_back();
-    --m_callDepth;
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// rands() — the same numbers for a seed as OpenSCAD 2021.01, on every platform.
+// The standard only specifies the generator itself, not how to seed it with a
+// double or how to make a double in some range from its output.
+// ---------------------------------------------------------------------------
+
+// The number modulo the prime 2^31 - 1, which also works for fractions: dividing by
+// 2 is multiplying by 2^30. (Python's hash() of a float is the same with another prime.)
+static std::uint32_t seedFrom(double v) {
+    constexpr std::int64_t kPrime = (std::int64_t{1} << 31) - 1;
+    std::int64_t hash = 0;
+    if (std::isinf(v)) {
+        hash = 314159;
+    } else if (!std::isnan(v)) {
+        int exponent = 0;
+        const double fraction = std::frexp(std::abs(v), &exponent);
+        hash = static_cast<std::int64_t>(std::ldexp(fraction, 53)) % kPrime;
+        // 2^31 is 1, so only the exponent's remainder counts.
+        const int shift = ((exponent - 53) % 31 + 31) % 31;
+        hash = (hash << shift) % kPrime;
+    }
+    return static_cast<std::uint32_t>(v < 0.0 ? -hash : hash);
+}
+
+// A random number from 0 up to but not including 1.
+static double randomFraction(std::mt19937& rng) {
+    const double low = static_cast<double>(rng());
+    const double high = static_cast<double>(rng());
+    return std::min(std::ldexp(low + std::ldexp(high, 32), -64), std::nextafter(1.0, 0.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -1683,29 +1878,32 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
 
     // ---- rands(min, max, count [, seed]) ----
     if (name == "rands") {
-        if (args.size() < 3) return Value::undef();
-        double minVal = num(0);
-        double maxVal = num(1);
-        double countArg = num(2);
-        if (!std::isfinite(countArg) || countArg <= 0 || minVal > maxVal)
+        if (!areNumbers(3))
+            return Value::undef();
+        const auto [minVal, maxVal] = std::minmax({num(0), num(1)});
+        const double countArg = num(2);
+        if (!std::isfinite(minVal) || !std::isfinite(maxVal)) {
+            warn(loc, "rands(): the limits must be finite");
+            return Value::undef();
+        }
+        if (!std::isfinite(countArg) || countArg <= 0)
             return Value::fromVec({});
         if (countArg > static_cast<double>(kMaxListElements)) {
             abortListTooLong(loc);
             return Value::undef();
         }
         const int count = static_cast<int>(countArg);
-        std::mt19937_64 rng;
+        std::mt19937 rng;
         if (args.size() >= 4 && args[3].isNumber())
-            rng.seed(static_cast<uint64_t>(args[3].asNumber()));
+            rng.seed(seedFrom(args[3].asNumber()));
         else {
             noteNotReusable();
             rng.seed(std::random_device{}());
         }
-        std::uniform_real_distribution<double> dist(minVal, maxVal);
         std::vector<Value> result;
         result.reserve(static_cast<std::size_t>(count));
         for (int i = 0; i < count; ++i)
-            result.push_back(Value::fromNumber(dist(rng)));
+            result.push_back(Value::fromNumber(randomFraction(rng) * (maxVal - minVal) + minVal));
         return Value::fromVec(std::move(result));
     }
 
@@ -1771,11 +1969,10 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         // verified against a live OpenSCAD 2021.01 binary via
         // parent_module-tests.scad, which 1-indexes from the caller, not
         // 0-indexes.
-        if (args.size() >= 1 && args[0].isNumber()) {
-            int idx = static_cast<int>(args[0].asNumber());
-            int i   = static_cast<int>(m_moduleNameStack.size()) - 1 - idx;
-            if (idx >= 0 && i >= 0)
-                return Value::fromString(m_moduleNameStack[static_cast<std::size_t>(i)]);
+        if (args.size() >= 1 && args[0].isNumber() && !std::isnan(args[0].asNumber())) {
+            const int idx = saturate<int>(args[0].asNumber());
+            if (idx >= 0 && static_cast<std::size_t>(idx) < m_moduleNameStack.size())
+                return Value::fromString(m_moduleNameStack.rbegin()[idx]);
         }
         return Value::undef();
     }
@@ -1787,9 +1984,11 @@ std::optional<Value> Interpreter::callBuiltin(const std::string& name,
         if (!target.isString() && !target.isVector()) return Value::undef();
 
         int numReturns = 1;
-        if (args.size() >= 3 && args[2].isNumber()) numReturns = static_cast<int>(args[2].asNumber());
+        if (args.size() >= 3 && args[2].isNumber())
+            numReturns = saturate<int>(args[2].asNumber());
         int indexCol = 0;
-        if (args.size() >= 4 && args[3].isNumber()) indexCol = static_cast<int>(args[3].asNumber());
+        if (args.size() >= 4 && args[3].isNumber())
+            indexCol = saturate<int>(args[3].asNumber());
 
         // One value per character of a string, so that positions are the same as
         // in s[i] and len(s).

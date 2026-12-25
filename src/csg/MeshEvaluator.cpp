@@ -2,11 +2,14 @@
 
 #include "Minkowski2D.h"
 #include "Resolution.h"
-#include <glm/glm.hpp>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <glm/glm.hpp>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -237,11 +240,38 @@ std::vector<manifold::Manifold> MeshEvaluator::evaluate(const CsgScene& scene) {
     // surface-area stats and STL export while still meshing/rendering them.
     std::vector<manifold::Manifold> result;
     result.reserve(scene.roots.size() + scene.backgroundRoots.size());
+    // One that fails is left out, the others are still built.
+    auto add = [&](const CsgNode& root, bool isBackground) {
+        try {
+            // A 2D shape is only for show, so it can't be one of the "real" ones.
+            result.push_back(isBackground && dimensionsOf(root).only2D() ? makePlate(root, gen)
+                                                                         : evalNode(root, gen));
+        } catch (const std::bad_alloc&) {
+            throw; // the others would probably fail as well
+        } catch (const std::exception& e) {
+            chisel::lang::Diagnostic d;
+            d.level = chisel::lang::DiagLevel::Error;
+            d.message = std::string("An object could not be built and is left out: ") + e.what();
+            m_diags.push_back(std::move(d));
+            result.emplace_back();
+        }
+    };
     for (const auto& root : scene.roots)
-        result.push_back(evalNode(*root, gen));
+        add(*root, false);
     for (const auto& root : scene.backgroundRoots)
-        result.push_back(evalNode(*root, gen));
+        add(*root, true);
     return result;
+}
+
+manifold::Manifold MeshEvaluator::makePlate(const CsgNode& node, const PrimitiveGen& gen) {
+    const manifold::CrossSection cs = getChildCrossSection(node, gen);
+    if (cs.IsEmpty())
+        return {};
+    const auto size = cs.Bounds().Size();
+    const double thickness = std::max(size.x, size.y) / 100.0;
+    return checkStatus(manifold::Manifold::Extrude(cs.ToPolygons(), thickness)
+                           .Translate({0.0, 0.0, -thickness / 2.0}),
+                       "2D shape");
 }
 
 manifold::Manifold MeshEvaluator::evalNode(const CsgNode& node, const PrimitiveGen& gen) {
@@ -309,10 +339,44 @@ manifold::Manifold MeshEvaluator::evalBoolean(const CsgBoolean& b, const Primiti
     return checkStatus(std::move(result), booleanOpName(b.op));
 }
 
+// The factor by which resize() scales each axis of a shape with the given extent, of
+// which it only looks at the first `dims` axes.
+//
+// Matches real OpenSCAD's GeometryUtils::getResizeTransform() exactly
+// (confirmed against a live export — docs/roadmap.md, issue #88's
+// resize-tests.scad corpus mismatch: `resize([-5,0,0])` leaves the
+// shape completely unresized in real OpenSCAD, not scaled by |-5|):
+// (1) an axis is only "explicitly resized" when newsize is *strictly
+// positive*, not merely non-zero — a negative newsize is ignored, not scaled
+// by its magnitude; (2) `auto=`'s scale factor is the scale of whichever axis
+// has the largest *raw* newsize value (which may itself default to 1.0
+// if that axis isn't itself >0), not the largest *scale factor* among
+// the explicitly-resized axes — those two only coincide when extents
+// happen to be uniform across axes.
+static std::array<double, 3> resizeScale(const CsgResize& r, const std::array<double, 3>& extent,
+                                         std::size_t dims) {
+    const std::array<double, 3> newsize{r.newX, r.newY, r.newZ};
+    const std::array<bool, 3> autosize{r.autoX, r.autoY, r.autoZ};
+
+    std::array<double, 3> scale{1.0, 1.0, 1.0};
+    std::size_t maxdim = 0;
+    for (std::size_t i = 0; i < dims; ++i) {
+        if (newsize[i] > newsize[maxdim])
+            maxdim = i;
+        if (newsize[i] > 0.0 && extent[i] > 1e-9)
+            scale[i] = newsize[i] / extent[i];
+    }
+    const double autoscale = scale[maxdim];
+    for (std::size_t i = 0; i < dims; ++i)
+        if (autosize[i] && newsize[i] <= 0.0)
+            scale[i] = autoscale;
+    return scale;
+}
+
 // ---------------------------------------------------------------------------
 // getChildCrossSection — recursively build a CrossSection from a 2-D subtree.
-// Handles CsgLeaf (2-D kinds), CsgBoolean (of 2-D children), CsgOffset (grow/shrink),
-// and CsgProjection (3-D → 2-D).
+// Handles CsgLeaf (2-D kinds), CsgBoolean and CsgResize (of 2-D children),
+// CsgOffset (grow/shrink), and CsgProjection (3-D → 2-D).
 // 3-D leaves produce an empty CrossSection.
 // ---------------------------------------------------------------------------
 manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
@@ -406,15 +470,14 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
             return polys.empty() ? manifold::CrossSection{}
                                  : manifold::CrossSection(polys, manifold::CrossSection::FillRule::EvenOdd);
         } else {
-            // CsgResize: 3-D only, no 2-D representation. Flag it explicitly
-            // rather than silently returning empty geometry.
-            chisel::lang::Diagnostic d;
-            d.level   = chisel::lang::DiagLevel::Error;
-            d.message = "resize() has no 2-D representation and can't be used "
-                        "inside an extrude/offset/projection; its geometry was "
-                        "skipped";
-            m_diags.push_back(std::move(d));
-            return {};
+            manifold::CrossSection cs;
+            for (const auto& child : n.children)
+                cs = cs + getChildCrossSection(*child, gen);
+            if (cs.IsEmpty())
+                return {};
+            const auto size = cs.Bounds().Size();
+            const auto scale = resizeScale(n, {size.x, size.y, 0.0}, 2);
+            return apply2DTransform(cs.Scale({scale[0], scale[1]}), n.transform);
         }
     }, node);
 }
@@ -477,7 +540,7 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // so one less than the number of slices.
         int nDivs = 0;
         if (slices > 0.0)
-            nDivs = std::max(1, static_cast<int>(slices)) - 1;
+            nDivs = std::max(1, toResolutionCount(slices)) - 1;
         else if (twist != 0.0) {
             double r = 0.0;
             for (const auto& poly : cs.ToPolygons())
@@ -614,7 +677,9 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         if (angle < 0.0)
             result = result.Mirror({0.0, 1.0, 0.0});
 
-        if (mirrored)
+        // OpenSCAD starts a full turn on the opposite side, at -X. That only
+        // shows with an odd number of segments.
+        if (mirrored != (angle == 360.0))
             result = result.Rotate(0.0, 0.0, 180.0);
     }
 
@@ -638,44 +703,10 @@ manifold::Manifold MeshEvaluator::evalResize(const CsgResize& r, const Primitive
     for (std::size_t i = 1; i < r.children.size(); ++i)
         result = result + evalNode(*r.children[i], gen);
 
-    manifold::Box box = result.BoundingBox();
-    const double extent[3] = {
-        static_cast<double>(box.max.x - box.min.x),
-        static_cast<double>(box.max.y - box.min.y),
-        static_cast<double>(box.max.z - box.min.z),
-    };
-    const double newsize[3] = {r.newX, r.newY, r.newZ};
-    const bool autosize[3] = {r.autoX, r.autoY, r.autoZ};
-
-    // Matches real OpenSCAD's GeometryUtils::getResizeTransform() exactly
-    // (confirmed against a live export — docs/roadmap.md, issue #88's
-    // resize-tests.scad corpus mismatch: `resize([-5,0,0])` leaves the
-    // shape completely unresized in real OpenSCAD, not scaled by |-5|).
-    // Two things this codebase previously got wrong by generalizing instead
-    // of porting verbatim: (1) an axis is only "explicitly resized" when
-    // newsize is *strictly positive* (`newsize[i] > 0`), not merely
-    // non-zero — a negative newsize is silently ignored, not scaled by its
-    // magnitude; (2) `auto=`'s scale factor is the scale of whichever axis
-    // has the largest *raw* newsize value (which may itself default to 1.0
-    // if that axis isn't itself >0), not the largest *scale factor* among
-    // the explicitly-resized axes — those two only coincide when extents
-    // happen to be uniform across axes.
-    int maxdim = 0;
-    for (int i = 1; i < 3; ++i)
-        if (newsize[i] > newsize[maxdim]) maxdim = i;
-
-    double scale[3] = {1.0, 1.0, 1.0};
-    for (int i = 0; i < 3; ++i)
-        if (newsize[i] > 0.0 && extent[i] > 1e-9) scale[i] = newsize[i] / extent[i];
-
-    const double autoscale = scale[maxdim];
-    double newscale[3];
-    for (int i = 0; i < 3; ++i)
-        newscale[i] = (!autosize[i] || newsize[i] > 0.0) ? scale[i] : autoscale;
-
-    const double sx = newscale[0], sy = newscale[1], sz = newscale[2];
-
-    result = result.Scale({static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sz)});
+    const manifold::Box box = result.BoundingBox();
+    const auto scale =
+        resizeScale(r, {box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}, 3);
+    result = result.Scale({scale[0], scale[1], scale[2]});
 
     if (r.transform != glm::mat4{1.0f})
         result = result.Transform(toAffine(r.transform));

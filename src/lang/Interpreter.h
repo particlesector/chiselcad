@@ -18,6 +18,9 @@ namespace chisel::lang {
 // `[start : step : end]`) — also used for assert() messages and str().
 std::string formatEchoValue(const Value& v);
 
+// What OpenSCAD's messages call the type of a value, e.g. "string".
+const char* typeName(const Value& v);
+
 // ---------------------------------------------------------------------------
 // Interpreter — evaluates ExprNode trees in the current scope.
 // ---------------------------------------------------------------------------
@@ -128,8 +131,8 @@ public:
     // Why evaluation was abandoned. Every kind is fatal in real OpenSCAD, as
     // opposed to every *other* Interpreter failure mode, which degrades
     // gracefully to undef and keeps going:
-    //  - Recursion: a recursion guard (kMaxCallDepth, evalFunctionBody's
-    //    kMaxTailCalls, or a nearly full stack) tripped —
+    //  - Recursion: a recursion guard (evalFunctionBody's kMaxTailCalls, or a
+    //    nearly full stack) tripped —
     //    "Recursion detected calling function 'X'",
     //    verified against a live OpenSCAD 2021.01 binary and
     //    openscad/openscad's own FunctionCall::evaluate.
@@ -302,20 +305,12 @@ private:
     double m_vpd = 140.0;
     double m_vpf = 22.5;
 
-    // The deepest that calls of user-defined functions may nest. Tail calls don't
-    // nest: see evalFunctionBody() and kMaxTailCalls below.
-    //
-    // This alone doesn't keep a script from overflowing the stack, because a call
-    // takes more of it the more brackets, operators or clauses there are around
-    // it. evaluate() checks what's left of the stack for that.
-    static constexpr int kMaxCallDepth = 300;
-    int m_callDepth = 0;
-
     // Bounds evalFunctionBody()'s tail-call trampoline — see its own comment
-    // for why a tail hop needs a completely different (much larger) budget
-    // than kMaxCallDepth above: each hop is a plain loop iteration, not a
-    // new native stack frame, so it costs no stack regardless of how large
-    // this is. Matches real OpenSCAD's own tail-call iteration cap exactly
+    // for what a tail hop is: a plain loop iteration, not a new native stack
+    // frame. Ordinary calls have no limit of their own, because how many fit
+    // depends on the brackets, operators and clauses around them; evaluate()
+    // checks what's left of the stack instead. This one takes no stack, so it
+    // needs a limit. Matches real OpenSCAD's own tail-call iteration cap exactly
     // (`recursion_depth`'s 1,000,000 in FunctionCall::evaluate, upstream
     // src/core/Expression.cc) rather than picking an arbitrary round number
     // — confirmed empirically fast enough in practice (a few hundred ms) to
@@ -329,9 +324,7 @@ private:
     std::optional<EvalAbort> m_abort;
 
     // Records a recursion abort at one of the guard trip sites.
-    // skipInnermost drops m_callStack.back() from the captured chain — see
-    // m_callStack below for when that's needed.
-    void abortRecursion(const std::string& fnName, const SourceLoc& loc, bool skipInnermost = false);
+    void abortRecursion(const std::string& fnName, const SourceLoc& loc);
 
     // evaluate() without its checks.
     Value evaluateNode(const ExprNode& expr);
@@ -354,13 +347,9 @@ private:
     // function/closure call's body starts evaluating and popped right after
     // it returns, in evaluate()'s FunctionCall case and in callClosure().
     // Copied into EvalAbort::stack (innermost first, i.e. reversed) at each
-    // of the recursion-abort trip sites: as a whole, for the
-    // ordinary evaluate()/callClosure() kMaxCallDepth checks (nothing's been
-    // pushed yet for the call that's about to be refused); with its own
-    // back() dropped, for evalFunctionBody()'s kMaxTailCalls check (that
-    // back() *is* the frame currently tail-hopping — already represented by
-    // EvalAbort::functionName/loc — so including it too would duplicate the
-    // trace's first line).
+    // of the recursion-abort trip sites, without its own back(): that *is* the
+    // call that went too far, already represented by EvalAbort::functionName/
+    // loc, so including it too would duplicate the trace's first line.
     std::vector<CallFrame> m_callStack;
 
     // The most elements a list comprehension or rands() may make. More are an
@@ -414,13 +403,12 @@ private:
     // tail-recursion-tests.scad's ftail_mixed). Once unwrapping bottoms out
     // at a FunctionCall naming a user-defined function, that
     // call is resolved and looped into directly: no new evaluate() stack
-    // frame, so m_callDepth is never touched by a tail hop — only
-    // kMaxTailCalls bounds an unconditionally-recursive tail call (e.g.
+    // frame — only kMaxTailCalls bounds an unconditionally-recursive tail call (e.g.
     // `function f() = f();`) from looping forever. Anything else — a
     // variable bound to a function-literal value (which takes priority per
     // FunctionCall's own evaluate() case), a builtin, or any other
     // expression shape — isn't tail-simplifiable, so the
-    // loop stops and defers to one ordinary (real, kMaxCallDepth-guarded)
+    // loop stops and defers to one ordinary (real, stack-guarded)
     // evaluate() call, matching this function's pre-trampoline behavior
     // exactly for every case that isn't a bare tail call.
     Value evalFunctionBody(const ExprNode& body);

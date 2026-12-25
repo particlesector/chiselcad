@@ -4,6 +4,7 @@
 #include "lang/AST.h"
 #include "lang/Interpreter.h"
 
+#include <array>
 #include <filesystem>
 #include <glm/glm.hpp>
 #include <optional>
@@ -106,12 +107,6 @@ class CsgEvaluator {
     // Non-owning pointer to the scene being built — valid during evaluate().
     CsgScene* m_scene = nullptr;
 
-    // The deepest that calls of user-defined modules may nest. As with functions
-    // (see Interpreter::kMaxCallDepth), the statements around the calls take stack
-    // as well, so evalNode() also checks what's left of it.
-    static constexpr int kMaxModuleDepth = 100;
-    int m_moduleDepth = 0;
-
     // Set by a failed assert() and checked at the top of evalNode(): matches
     // OpenSCAD's fatal "assert failure aborts the script" semantics by
     // short-circuiting every subsequent evalNode() call for the rest of the
@@ -128,6 +123,7 @@ class CsgEvaluator {
     // this list, discarding everything else — matching OpenSCAD's "only show
     // this" semantics for `!`.
     std::vector<CsgNodePtr> m_rootOnlyNodes;
+    std::vector<chisel::lang::SourceLoc> m_rootOnlyLocs; // where each of them is
 
     // Reports that modules or blocks are nested too deeply for the stack, and halts
     // the rest of the script.
@@ -240,6 +236,29 @@ class CsgEvaluator {
     // positional-vs-named precedence rule.
     std::optional<std::filesystem::path>
     resolveFilePathArg(const chisel::lang::ModuleCallNode& call, std::string_view builtinName);
+
+    // Arguments that must be numbers. undef is the same as not giving the argument
+    // at all, so that a module can pass on parameters that it didn't get. For any
+    // other value that can't be used there's a warning, which begins with `what`, and
+    // the argument is ignored: both give std::nullopt.
+    std::optional<double> numberArg(const chisel::lang::Value& v,
+                                    const chisel::lang::SourceLoc& loc,
+                                    const std::string& what) const;
+    // Up to 3 numbers; those not in the list are set to `missing`.
+    std::optional<std::array<double, 3>> vectorArg(const chisel::lang::Value& v,
+                                                   const chisel::lang::SourceLoc& loc,
+                                                   const std::string& what, double missing) const;
+    glm::mat4 matrixArg(const chisel::lang::Value& v, const chisel::lang::SourceLoc& loc) const;
+    void warnUnusable(const chisel::lang::SourceLoc& loc, std::string msg) const;
+
+    // Sets the points and paths of a polygon(). Returns false, after a warning, if they
+    // can't be used.
+    bool resolvePolygon(const chisel::lang::Value& points, const chisel::lang::Value& paths,
+                        const chisel::lang::SourceLoc& loc, CsgLeaf& leaf) const;
+
+    // Warns about the roots with 2D shapes, which don't become part of the model.
+    void warnAbout2D(const std::vector<CsgNodePtr>& roots,
+                     const std::vector<chisel::lang::SourceLoc>& locs);
 
     glm::mat4 makeMatrix(const chisel::lang::TransformNode& t) const;
     bool resolveColor(const chisel::lang::Value& c, glm::vec4& out) const;

@@ -9,6 +9,7 @@
 #include "import/TextLoader.h"
 #include "import/ThreeMfLoader.h"
 #include "Resolution.h"
+#include "util/Numeric.h"
 #include "util/PathSuffix.h"
 #include "util/PathUtf8.h"
 #include "util/PolygonMesh.h"
@@ -23,6 +24,7 @@
 #include <filesystem>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
+#include <limits>
 #include <utility>
 
 namespace chisel::csg {
@@ -30,6 +32,24 @@ namespace chisel::csg {
 using namespace chisel::lang;
 
 static constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;
+
+// Whether the value can be used as a coordinate. Manifold and the matrices work with
+// floats, in which a large double is infinite.
+static bool isUsable(double v) {
+    return std::fabs(v) <= static_cast<double>(std::numeric_limits<float>::max());
+}
+static bool isUsable(const Value& v) {
+    return v.isNumber() && isUsable(v.asNumber());
+}
+
+// What's wrong with a value where a usable number is expected, for a warning. The text
+// has no details that differ from one iteration of a loop to the next, because the same
+// warning is only given once.
+static std::string describeUnusable(const Value& v) {
+    if (v.isNumber() && !isUsable(v))
+        return std::isnan(v.asNumber()) ? "nan" : "a number that is too large";
+    return typeName(v);
+}
 
 // Bundled fallback used by text() when its `font` argument is omitted/empty.
 // Not baseDir-relative — this is a build-time resource path, not a
@@ -89,19 +109,17 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
 
     const glm::mat4 identity{1.0f};
     const ColorAttr noColor{};
+    std::vector<SourceLoc> rootLocs;
     for (const auto& root : result.roots) {
-        if (auto node = evalNode(*root, identity, noColor))
+        if (auto node = evalNode(*root, identity, noColor)) {
             scene.roots.push_back(std::move(node));
+            rootLocs.push_back(std::visit([](const auto& n) { return n.loc; }, *root));
+        }
     }
     // evalNode() reports an abort raised while evaluating a node, but an
     // abort raised earlier, by a top-level assignment, would go unreported
     // in a file with no nodes to visit (e.g. a functions-only library).
     checkEvalAbort();
-    scene.echoMessages = interp.takeEchoMessages();
-    for (auto& w : interp.takeWarnings())
-        scene.evalDiags.push_back({lang::DiagLevel::Warning, std::move(w.message), w.loc,
-                                   resolveFilePath(w.loc.fileId)});
-
     // '!' (root/show-only): if any node anywhere in the tree carried it,
     // discard everything else — the marked subtree(s) become the entire
     // output, exactly as if the file contained only them. Background roots
@@ -110,14 +128,78 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
     if (!m_rootOnlyNodes.empty()) {
         scene.roots = m_rootOnlyNodes;
         scene.backgroundRoots.clear();
+        rootLocs = m_rootOnlyLocs;
     }
+    warnAbout2D(scene.roots, rootLocs);
+
+    scene.echoMessages = interp.takeEchoMessages();
+    for (auto& w : interp.takeWarnings())
+        scene.evalDiags.push_back(
+            {lang::DiagLevel::Warning, std::move(w.message), w.loc, resolveFilePath(w.loc.fileId)});
 
     m_interp = nullptr;
     m_scene = nullptr;
     m_childrenStack.clear();
     m_ctxStack.clear();
     m_rootOnlyNodes.clear();
+    m_rootOnlyLocs.clear();
     return scene;
+}
+
+void CsgEvaluator::warnAbout2D(const std::vector<CsgNodePtr>& roots,
+                               const std::vector<SourceLoc>& locs) {
+    bool warnedFlat = false; // once is enough for a whole drawing
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+        const Dimensions dims = dimensionsOf(*roots[i]);
+        if (dims.has2D && dims.has3D) {
+            m_interp->warn(locs[i], "2D and 3D shapes can't be combined; the 2D ones are left out");
+        } else if (dims.has2D && !std::exchange(warnedFlat, true)) {
+            m_interp->warn(locs[i], "2D shapes are only shown as thin plates and aren't exported; "
+                                    "use linear_extrude() to make them part of the model");
+        }
+    }
+}
+
+void CsgEvaluator::warnUnusable(const SourceLoc& loc, std::string msg) const {
+    // After an abort, a value may only be wrong because its calculation was cut short.
+    if (!m_interp->evalAbort())
+        m_interp->warn(loc, std::move(msg));
+}
+
+std::optional<double> CsgEvaluator::numberArg(const Value& v, const SourceLoc& loc,
+                                              const std::string& what) const {
+    if (isUsable(v))
+        return v.asNumber();
+    if (!v.isUndef())
+        warnUnusable(loc, what + " must be a number, not " + describeUnusable(v) + "; ignoring it");
+    return std::nullopt;
+}
+
+std::optional<std::array<double, 3>> CsgEvaluator::vectorArg(const Value& v, const SourceLoc& loc,
+                                                             const std::string& what,
+                                                             double missing) const {
+    if (v.isUndef())
+        return std::nullopt;
+    std::string problem;
+    std::array<double, 3> out{missing, missing, missing};
+    if (!v.isVector()) {
+        problem = std::string("not ") + describeUnusable(v);
+    } else if (v.asVec().size() > out.size()) {
+        problem = "not more";
+    } else {
+        for (std::size_t i = 0; i < v.asVec().size(); ++i) {
+            const Value& element = v.asVec()[i];
+            if (!isUsable(element)) {
+                problem = "but one of them is " + describeUnusable(element);
+                break;
+            }
+            out[i] = element.asNumber();
+        }
+    }
+    if (problem.empty())
+        return out;
+    warnUnusable(loc, what + " must be a list of up to 3 numbers, " + problem + "; ignoring it");
+    return std::nullopt;
 }
 
 // Appends " in file X, line Y" to msg for loc, if loc's file is known —
@@ -186,7 +268,20 @@ void CsgEvaluator::checkEvalAbort() {
     // (EvalAbort::stack), then each enclosing
     // CsgEvaluator-level module/builtin call (m_ctxStack — e.g. "echo", or a
     // user module several calls deep), both innermost to outermost.
+    //
+    // There can be thousands of them, nearly all the same, so only those at both
+    // ends are shown.
+    constexpr std::size_t kTraceEnd = 12;
+    const std::size_t total = 1 + abort.stack.size() + m_ctxStack.size();
+    std::size_t index = 0;
     auto appendTrace = [&](const std::string& name, const lang::SourceLoc& loc) {
+        const std::size_t i = index++;
+        if (total > 2 * kTraceEnd && i >= kTraceEnd && i < total - kTraceEnd) {
+            if (i == kTraceEnd)
+                d.message += "\nTRACE: *** Excluding " + std::to_string(total - 2 * kTraceEnd) +
+                             " frames ***";
+            return;
+        }
         d.message += "\nTRACE: called by '" + name + "'";
         appendFileLine(d.message, loc);
     };
@@ -369,8 +464,10 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
 
     // '!' (root/show-only): stash this fully-evaluated subtree; evaluate()
     // swaps it in for the whole scene once the entire tree has been walked.
-    if (mods & ModRoot)
+    if (mods & ModRoot) {
         m_rootOnlyNodes.push_back(result);
+        m_rootOnlyLocs.push_back(std::visit([](const auto& n) { return n.loc; }, node));
+    }
 
     // '%' (background): excluded from whatever boolean/group it's nested
     // in — returning nullptr here means the parent's own children/geometry
@@ -389,6 +486,24 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
 // ---------------------------------------------------------------------------
 // Primitive — resolve ExprPtr params, bake the transform into the leaf
 // ---------------------------------------------------------------------------
+static const char* shapeName(PrimitiveNode::Kind kind) {
+    switch (kind) {
+    case PrimitiveNode::Kind::Cube:
+        return "cube()";
+    case PrimitiveNode::Kind::Sphere:
+        return "sphere()";
+    case PrimitiveNode::Kind::Cylinder:
+        return "cylinder()";
+    case PrimitiveNode::Kind::Square2D:
+        return "square()";
+    case PrimitiveNode::Kind::Circle2D:
+        return "circle()";
+    case PrimitiveNode::Kind::Polygon2D:
+        return "polygon()";
+    }
+    return "";
+}
+
 CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& xform,
                                        const ColorAttr& color) {
     CsgLeaf leaf;
@@ -404,40 +519,58 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     const Value center = param("center");
     leaf.center = center.isTrue();
 
+    const std::string shape = shapeName(p.kind);
+
     const Specials specials = evalSpecials(p.params);
 
     // Copies the scalar params (r, h, ...) into the leaf. Anything but a
-    // number (undef above all, e.g. a parameter passed through unset) counts
-    // as not given, so the defaults in PrimitiveGen apply.
+    // number counts as not given, so the defaults in PrimitiveGen apply. That's
+    // normal for undef, e.g. a parameter passed through unset.
     //
-    // For 3D shapes a non-finite dimension (e.g. `sphere(1/0)`) is kept, so
-    // it reaches PrimitiveGen as inf/nan rather than being silently folded
-    // to a *different*, finite shape (0) — PrimitiveGen explicitly checks
-    // std::isfinite() before handing them to Manifold (issue #88).
-    auto finiteOrZero = [](double v) { return std::isfinite(v) ? v : 0.0; };
-    auto copyScalars = [&](bool keepNonFinite) {
+    // A non-finite dimension (e.g. `sphere(1/0)`) is a number, though, and is
+    // kept: PrimitiveGen makes no geometry for it (issue #88), rather than a
+    // shape with some other size.
+    auto copyScalars = [&] {
         for (const auto& [name, exprPtr] : p.params) {
             if (name == "size" || name == "center" || isSpecial(name))
                 continue;
-            if (Value v = m_interp->evaluate(*exprPtr); v.isNumber())
-                leaf.params[name] = keepNonFinite ? v.asNumber() : finiteOrZero(v.asNumber());
+            if (const Value v = m_interp->evaluate(*exprPtr); v.isNumber())
+                leaf.params[name] = v.asNumber();
+            else
+                numberArg(v, p.loc, shape + ": " + name);
         }
     };
 
     // size= for cube (3 dims) and square (2): one number for all of them, or
-    // a vector of exactly that many numbers. OpenSCAD ignores any other
-    // value as a whole, leaving the default of 1.
+    // a list of exactly that many numbers. For any other value the size is 1.
+    // If only some of the numbers can't be used, that goes for the first of those
+    // and the ones after it, as in OpenSCAD.
     auto evalSize = [&](std::size_t dims) {
         std::array<double, 3> size{1.0, 1.0, 1.0};
         const Value v = param("size");
         if (v.isNumber()) {
             size.fill(v.asNumber());
-        } else if (v.isVector() && v.asVec().size() == dims &&
-                   std::all_of(v.asVec().begin(), v.asVec().end(),
-                               [](const Value& e) { return e.isNumber(); })) {
-            for (std::size_t i = 0; i < dims; ++i)
-                size[i] = v.asVec()[i].asNumber();
+            return size;
         }
+        std::string problem;
+        if (v.isVector() && v.asVec().size() == dims) {
+            for (std::size_t i = 0; i < dims; ++i) {
+                const Value& element = v.asVec()[i];
+                if (!element.isNumber()) {
+                    problem = std::string("but one of them is ") + typeName(element);
+                    break;
+                }
+                size[i] = element.asNumber();
+            }
+        } else if (v.isVector()) {
+            problem = "not a list of another length";
+        } else if (!v.isUndef()) {
+            problem = std::string("not ") + typeName(v);
+        }
+        if (!problem.empty())
+            warnUnusable(p.loc, shape + ": size must be a number or a list of " +
+                                    std::to_string(dims) + " numbers, " + problem +
+                                    "; using 1 instead");
         return size;
     };
 
@@ -445,7 +578,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     // ---- cube(size, center) -----------------------------------------------
     case PrimitiveNode::Kind::Cube: {
         leaf.kind = CsgLeaf::Kind::Cube;
-        copyScalars(true);
+        copyScalars();
         const auto size = evalSize(3);
         leaf.params["x"] = size[0];
         leaf.params["y"] = size[1];
@@ -456,7 +589,7 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     // ---- sphere(r) / sphere(d) ---------------------------------------------
     case PrimitiveNode::Kind::Sphere:
         leaf.kind = CsgLeaf::Kind::Sphere;
-        copyScalars(true);
+        copyScalars();
         storeResolution(leaf.params, specials);
         // diameter → radius: d always wins over r when both are given
         // (order-independent — confirmed against real OpenSCAD, which
@@ -464,12 +597,17 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
         // r is absent.
         if (leaf.params.count("d"))
             leaf.params["r"] = leaf.params["d"] * 0.5;
+        if (const auto r = leaf.params.find("r");
+            resolveSegments(r == leaf.params.end() ? 1.0 : r->second, leaf.params["$fn"],
+                            leaf.params["$fa"], leaf.params["$fs"]) > kMaxSphereSegments)
+            m_interp->warn(p.loc, "sphere(): the number of segments is limited to " +
+                                      std::to_string(kMaxSphereSegments));
         break;
 
     // ---- cylinder(h, r1, r2, center) / cylinder(h=, r=/r1=/r2=/d=/d1=/d2=) -
     case PrimitiveNode::Kind::Cylinder:
         leaf.kind = CsgLeaf::Kind::Cylinder;
-        copyScalars(true);
+        copyScalars();
         storeResolution(leaf.params, specials);
         // diameter → radius conversions: d/d1/d2 always win over r/r1/r2
         // when both are given (see the sphere case above for why).
@@ -484,17 +622,17 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     // ---- square(size, center) ---------------------------------------------
     case PrimitiveNode::Kind::Square2D: {
         leaf.kind = CsgLeaf::Kind::Square2D;
-        copyScalars(false);
+        copyScalars();
         const auto size = evalSize(2);
-        leaf.params["sx"] = finiteOrZero(size[0]);
-        leaf.params["sy"] = finiteOrZero(size[1]);
+        leaf.params["sx"] = size[0];
+        leaf.params["sy"] = size[1];
         break;
     }
 
     // ---- circle(r) / circle(d) --------------------------------------------
     case PrimitiveNode::Kind::Circle2D:
         leaf.kind = CsgLeaf::Kind::Circle2D;
-        copyScalars(false);
+        copyScalars();
         storeResolution(leaf.params, specials);
         // diameter → radius: d always wins over r when both are given
         // (see the sphere case above for why).
@@ -505,67 +643,93 @@ CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& 
     // ---- polygon(points=[[x,y],...], paths=[[i,j,...],...]) ---------------
     case PrimitiveNode::Kind::Polygon2D: {
         leaf.kind = CsgLeaf::Kind::Polygon2D;
-        if (p.params.count("points")) {
-            Value pts = m_interp->evaluate(*p.params.at("points"));
-            if (pts.isVector()) {
-                leaf.polyPoints.reserve(pts.asVec().size());
-                for (const auto& pt : pts.asVec()) {
-                    if (pt.isVector() && pt.asVec().size() >= 2) {
-                        leaf.polyPoints.push_back({static_cast<float>(pt.asVec()[0].asNumber()),
-                                                   static_cast<float>(pt.asVec()[1].asNumber())});
-                    }
-                }
-            }
-        }
-        if (p.params.count("paths")) {
-            Value paths = m_interp->evaluate(*p.params.at("paths"));
-            if (paths.isVector()) {
-                for (const auto& path : paths.asVec()) {
-                    if (path.isVector()) {
-                        std::vector<int> indices;
-                        indices.reserve(path.asVec().size());
-                        for (const auto& idx : path.asVec())
-                            indices.push_back(static_cast<int>(idx.asNumber()));
-                        leaf.polyPaths.push_back(std::move(indices));
-                    }
-                }
-            }
-        }
+        if (!resolvePolygon(param("points"), param("paths"), p.loc, leaf))
+            return nullptr;
         break;
     }
     }
 
-    // A size of 0 is a normal way to leave a part out, but a negative one is
-    // probably a mistake. Both give no geometry.
-    const char* shape = nullptr;
-    switch (leaf.kind) {
-    case CsgLeaf::Kind::Cube:
-        shape = "cube";
-        break;
-    case CsgLeaf::Kind::Sphere:
-        shape = "sphere";
-        break;
-    case CsgLeaf::Kind::Cylinder:
-        shape = "cylinder";
-        break;
-    case CsgLeaf::Kind::Square2D:
-        shape = "square";
-        break;
-    case CsgLeaf::Kind::Circle2D:
-        shape = "circle";
-        break;
-    default:
-        break; // the others have no size
-    }
-    if (shape)
-        for (const char* name : {"x", "y", "z", "h", "r", "r1", "r2", "sx", "sy"})
-            if (const auto it = leaf.params.find(name);
-                it != leaf.params.end() && it->second < 0.0) {
-                m_interp->warn(p.loc, std::string(shape) + "(): a negative size gives no geometry");
-                break;
-            }
+    // A size of 0 is a normal way to leave a part out, but the others that give no
+    // geometry are probably mistakes.
+    for (const char* name : {"x", "y", "z", "h", "r", "r1", "r2", "sx", "sy"})
+        if (const auto it = leaf.params.find(name); it != leaf.params.end()) {
+            const bool usable = isUsable(it->second);
+            if (usable && it->second >= 0.0)
+                continue;
+            m_interp->warn(p.loc, shape + (usable ? ": a negative size gives no geometry"
+                                                  : ": a size that isn't finite or is too large "
+                                                    "gives no geometry"));
+            break;
+        }
 
     return makeLeaf(std::move(leaf));
+}
+
+bool CsgEvaluator::resolvePolygon(const Value& points, const Value& paths, const SourceLoc& loc,
+                                  CsgLeaf& leaf) const {
+    auto fail = [&](const std::string& problem) {
+        warnUnusable(loc, "polygon(): " + problem + "; the polygon is left out");
+        return false;
+    };
+
+    if (points.isUndef())
+        return true; // an empty polygon
+    if (!points.isVector())
+        return fail(std::string("points must be a list of [x, y] points, not ") + typeName(points));
+    leaf.polyPoints.reserve(points.asVec().size());
+    for (const auto& pt : points.asVec()) {
+        if (!pt.isVector() || pt.asVec().size() < 2)
+            return fail("each point must be a list of 2 numbers");
+        for (std::size_t i = 0; i < 2; ++i)
+            if (!isUsable(pt.asVec()[i]))
+                return fail("the coordinates of a point must be numbers, not " +
+                            describeUnusable(pt.asVec()[i]));
+        // About the largest that Clipper2, which builds the 2D shapes, can handle
+        constexpr double kMaxCoordinate = 1e10;
+        if (std::max(std::fabs(pt.asVec()[0].asNumber()), std::fabs(pt.asVec()[1].asNumber())) >
+            kMaxCoordinate)
+            return fail("the coordinates of a point must not be larger than 1e10");
+        leaf.polyPoints.push_back({static_cast<float>(pt.asVec()[0].asNumber()),
+                                   static_cast<float>(pt.asVec()[1].asNumber())});
+    }
+
+    // Without any paths, the points are the only one.
+    if (paths.isUndef())
+        return true;
+    if (!paths.isVector()) {
+        warnUnusable(loc, std::string("polygon(): paths must be a list of lists of point numbers, "
+                                      "not ") +
+                              typeName(paths) + "; ignoring it");
+        return true;
+    }
+    auto addPath = [&](const std::vector<Value>& path) {
+        std::vector<int> indices;
+        indices.reserve(path.size());
+        for (const auto& index : path) {
+            if (!index.isNumber())
+                return fail(std::string("a path must be a list of point numbers, but one is ") +
+                            typeName(index));
+            const auto i = util::saturate<long long>(index.asNumber());
+            if (std::isnan(index.asNumber()) || i < 0 ||
+                i >= static_cast<long long>(leaf.polyPoints.size()))
+                return fail("a path uses a point that doesn't exist");
+            indices.push_back(static_cast<int>(i));
+        }
+        leaf.polyPaths.push_back(std::move(indices));
+        return true;
+    };
+    const auto& list = paths.asVec();
+    if (!list.empty() &&
+        std::none_of(list.begin(), list.end(), [](const Value& path) { return path.isVector(); }))
+        return addPath(list); // paths=[0, 1, 2] can only mean this
+    for (const auto& path : list) {
+        if (!path.isVector())
+            return fail(std::string("each path must be a list of point numbers, not ") +
+                        typeName(path));
+        if (!addPath(path.asVec()))
+            return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -666,6 +830,65 @@ CsgNodePtr CsgEvaluator::evalTransform(const TransformNode& t, const glm::mat4& 
     return makeBoolean(std::move(u));
 }
 
+static const char* transformName(TransformNode::Kind kind) {
+    switch (kind) {
+    case TransformNode::Kind::Translate:
+        return "translate()";
+    case TransformNode::Kind::Rotate:
+        return "rotate()";
+    case TransformNode::Kind::Scale:
+        return "scale()";
+    case TransformNode::Kind::Mirror:
+        return "mirror()";
+    case TransformNode::Kind::Matrix:
+        return "multmatrix()";
+    case TransformNode::Kind::Identity:
+        return "render()";
+    }
+    return "";
+}
+
+glm::mat4 CsgEvaluator::matrixArg(const Value& value, const SourceLoc& loc) const {
+    const glm::mat4 identity{1.0f};
+    if (value.isUndef())
+        return identity;
+    auto fail = [&](const std::string& problem) {
+        warnUnusable(loc, "multmatrix(): " + problem + "; ignoring it");
+        return identity;
+    };
+    if (!value.isVector())
+        return fail(std::string("the matrix must be a list of rows, not ") + typeName(value));
+
+    std::array<std::array<double, 4>, 4> m{
+        {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}};
+    const auto& rows = value.asVec();
+    for (std::size_t row = 0; row < 4 && row < rows.size(); ++row) {
+        if (!rows[row].isVector())
+            return fail(std::string("a row of the matrix must be a list, not ") +
+                        typeName(rows[row]));
+        const auto& cols = rows[row].asVec();
+        for (std::size_t col = 0; col < 4 && col < cols.size(); ++col) {
+            if (!isUsable(cols[col]))
+                return fail("the matrix must have only numbers, but one of them is " +
+                            describeUnusable(cols[col]));
+            m[row][col] = cols[col].asNumber();
+        }
+    }
+
+    // The last element divides all the others. The rest of the last row has no effect.
+    const double divisor = m[3][3];
+    glm::mat4 out = identity;
+    for (std::size_t row = 0; row < 3; ++row)
+        for (std::size_t col = 0; col < 4; ++col) {
+            const double v = m[row][col] / divisor;
+            if (!isUsable(v))
+                return fail("the last number of the matrix is a divisor and can't be 0");
+            // glm's matrices have the column first
+            out[static_cast<int>(col)][static_cast<int>(row)] = static_cast<float>(v);
+        }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Build the local transform matrix — evaluates the vec3 expression.
 // Rotation order: Z first, then Y, then X (OpenSCAD convention).
@@ -678,64 +901,31 @@ glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
     // multmatrix(m) — m is a list of up to 4 rows of up to 4 numbers each
     // (OpenSCAD convention: missing trailing row defaults to [0,0,0,1],
     // missing trailing column in the top 3 rows defaults to 0).
-    // Rows are read directly into the matrix; glm is column-major, so
-    // element [row][col] of the OpenSCAD matrix goes to m[col][row].
-    if (t.kind == TransformNode::Kind::Matrix) {
-        Value matVal = t.vec ? m_interp->evaluate(*t.vec) : Value::undef();
-        glm::mat4 m{1.0f};
-        if (matVal.isVector()) {
-            const auto& rows = matVal.asVec();
-            for (std::size_t row = 0; row < 4 && row < rows.size(); ++row) {
-                if (!rows[row].isVector())
-                    continue;
-                const auto& cols = rows[row].asVec();
-                for (std::size_t col = 0; col < 4 && col < cols.size(); ++col)
-                    if (cols[col].isNumber())
-                        m[static_cast<int>(col)][static_cast<int>(row)] =
-                            static_cast<float>(cols[col].asNumber());
-            }
-        }
-        return m;
-    }
+    if (t.kind == TransformNode::Kind::Matrix)
+        return matrixArg(t.vec ? m_interp->evaluate(*t.vec) : Value::undef(), t.loc);
+
+    const std::string name = transformName(t.kind);
 
     // Evaluate once, share result. t.vec is null for a completely empty
-    // argument list (e.g. bare `mirror()`/`rotate()`), which is distinct
-    // from evaluating to a non-vector/non-number value (e.g. `scale(undef)`
-    // or a typo'd string) — both fall through to the same "not vector, not
-    // number" default below, matching OpenSCAD's own behavior of falling
-    // back to its pre-conversion default in either case.
-    Value rotVal = t.vec ? m_interp->evaluate(*t.vec) : Value::undef();
-    auto vec = [&]() -> std::array<double, 3> {
-        if (rotVal.isVector()) {
-            // scale([2, 3]) leaves z as it is
-            const double missing = t.kind == TransformNode::Kind::Scale ? 1.0 : 0.0;
-            std::array<double, 3> r = {missing, missing, missing};
-            for (std::size_t i = 0; i < 3 && i < rotVal.asVec().size(); ++i)
-                if (rotVal.asVec()[i].isNumber())
-                    r[i] = rotVal.asVec()[i].asNumber();
-            return r;
+    // argument list (e.g. bare `mirror()`/`rotate()`).
+    const Value rotVal = t.vec ? m_interp->evaluate(*t.vec) : Value::undef();
+    const auto vec = [&]() -> std::array<double, 3> {
+        const bool isScale = t.kind == TransformNode::Kind::Scale;
+        if (rotVal.isNumber() && (isScale || t.kind == TransformNode::Kind::Rotate)) {
+            const double n =
+                numberArg(rotVal, t.loc, name + ": the argument").value_or(isScale ? 1.0 : 0.0);
+            // scale(2) scales all three axes, and rotate(2) turns around z
+            // (or around `v`, see below).
+            return isScale ? std::array{n, n, n} : std::array{0.0, 0.0, n};
         }
-        if (rotVal.isNumber()) {
-            double n = rotVal.asNumber();
-            // scale(2) broadcasts uniformly to all three axes — confirmed
-            // against real OpenSCAD's builtin_scale(), which falls back to
-            // `scalevec.setConstant(num)` when the argument isn't a vector
-            // but is a plain number. rotate(angle) still means "around Z"
-            // here; its scalar case is actually handled by its own branch
-            // below now, not this shared helper.
-            if (t.kind == TransformNode::Kind::Scale)
-                return {n, n, n};
-            return {0.0, 0.0, n};
-        }
-        // Argument missing entirely, or present but not a number/vector
-        // (undef, string, ...) — each transform's own OpenSCAD-documented
-        // pre-conversion default (see TransformNode.cc upstream):
-        //   translate → [0,0,0] (no-op)
-        //   scale     → [1,1,1] (no-op)
-        //   mirror    → [1,0,0]
-        if (t.kind == TransformNode::Kind::Scale)  return {1.0, 1.0, 1.0};
-        if (t.kind == TransformNode::Kind::Mirror) return {1.0, 0.0, 0.0};
-        return {0.0, 0.0, 0.0};
+        // scale([2, 3]) leaves z as it is
+        if (const auto v = vectorArg(rotVal, t.loc, name + ": the argument", isScale ? 1.0 : 0.0))
+            return *v;
+        // Without an argument, or with one that can't be used, only mirror()
+        // does something: its normal is x by default.
+        if (isScale)
+            return {1.0, 1.0, 1.0};
+        return {t.kind == TransformNode::Kind::Mirror ? 1.0 : 0.0, 0.0, 0.0};
     }();
     const double vx = vec[0], vy = vec[1], vz = vec[2];
 
@@ -780,17 +970,12 @@ glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
             // angle_axis_degrees(a, v) path. A scalar-only rotate(angle)
             // (no 'v') is the same rotation as the Z-axis case this used to
             // hard-code, so existing scalar callers are unaffected.
-            double angle = rotVal.isNumber() ? rotVal.asNumber() : 0.0;
+            const double angle = vz;
             glm::vec3 axis(0.0f, 0.0f, 1.0f);
             if (t.axis) {
-                Value axisVal = m_interp->evaluate(*t.axis);
-                if (axisVal.isVector()) {
-                    std::array<double, 3> a3 = {0.0, 0.0, 0.0};
-                    for (std::size_t i = 0; i < 3 && i < axisVal.asVec().size(); ++i)
-                        if (axisVal.asVec()[i].isNumber())
-                            a3[i] = axisVal.asVec()[i].asNumber();
-                    glm::vec3 candidate(static_cast<float>(a3[0]), static_cast<float>(a3[1]),
-                                         static_cast<float>(a3[2]));
+                if (const auto a3 =
+                        vectorArg(m_interp->evaluate(*t.axis), t.loc, name + ": v", 0.0)) {
+                    const glm::vec3 candidate((*a3)[0], (*a3)[1], (*a3)[2]);
                     if (glm::dot(candidate, candidate) > 1e-12f)
                         axis = candidate;
                 }
@@ -944,7 +1129,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
 //
 // Separate from evalModuleCall() to keep that function's much larger stack
 // frame out of the way: a recursive module may put several guards on every
-// level, and kMaxModuleDepth only counts the module calls.
+// level, and how deep it can go depends on the stack that a level takes.
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm::mat4& xform,
                                           const ColorAttr& color, bool& instantiated) {
@@ -1002,18 +1187,6 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     if (!callee.def) {
         m_interp->warn(call.loc, "Ignoring unknown module '" + call.name + "'");
         instantiated = false;
-        return nullptr;
-    }
-
-    if (m_moduleDepth >= kMaxModuleDepth) {
-        if (m_scene) {
-            lang::Diagnostic d;
-            d.level = lang::DiagLevel::Error;
-            d.loc = call.loc;
-            d.filePath = resolveFilePath(call.loc.fileId);
-            d.message = "module recursion limit exceeded calling '" + call.name + "'";
-            m_scene->evalDiags.push_back(std::move(d));
-        }
         return nullptr;
     }
 
@@ -1102,13 +1275,11 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
 
     // Evaluate the module body and collect geometry
     std::vector<CsgNodePtr> all;
-    ++m_moduleDepth;
     enterBlock(def.body); // after the local functions, which its assignments may call
     for (const auto& child : def.body) {
         if (auto c = evalNode(*child, xform, color))
             all.push_back(std::move(c));
     }
-    --m_moduleDepth;
 
     m_interp->popModuleName();
     m_childrenStack.pop_back();
@@ -1252,62 +1423,45 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
     const Specials specials = evalSpecials(e.params);
     storeResolution(ext.params, specials);
 
+    const bool isLinear = ext.kind == CsgExtrusion::Kind::Linear;
+    const std::string call = isLinear ? "linear_extrude()" : "rotate_extrude()";
+
     // Resolve numeric params; treat "scale" and "center" specially
     for (const auto& [name, exprPtr] : e.params) {
         if (isSpecial(name))
             continue;
         if (name == "scale") {
-            Value sv = m_interp->evaluate(*exprPtr);
-            if (sv.isNumber()) {
-                // A non-finite scale (1/0, -1/0, 0/0) is a real IEEE-754
-                // Number per evaluate()'s arithmetic propagation, so it'd
-                // sail past this isNumber() check — but unlike the generic
-                // param path below (which routes through evalNumber() and
-                // folds non-finite to 0.0), this branch used to assign the
-                // raw value straight into scale_x/scale_y. Manifold::Extrude
-                // then lerps every extruded vertex toward that inf/nan
-                // scale, producing corrupt geometry that free()s garbage
-                // heap metadata downstream (issue #105). Leaving scale_x/
-                // scale_y unset here falls back to MeshEvaluator's default
-                // 1.0 (no scaling), same as any other malformed scale value.
-                double s = sv.asNumber();
-                if (std::isfinite(s)) {
-                    ext.params["scale_x"] = s;
-                    ext.params["scale_y"] = s;
-                }
-            } else if (sv.isVector() && sv.asVec().size() == 2) {
-                // Exactly 2 elements — anything else (e.g. a stray 3-vector)
-                // isn't a valid linear_extrude() scale and OpenSCAD ignores
-                // it entirely (falls back to no scaling), rather than using
-                // just the first two components — confirmed against real
-                // OpenSCAD's STL output (docs/roadmap.md v3.9).
-                double sx = sv.asVec()[0].asNumber();
-                double sy = sv.asVec()[1].asNumber();
-                if (std::isfinite(sx) && std::isfinite(sy)) {
-                    ext.params["scale_x"] = sx;
-                    ext.params["scale_y"] = sy;
-                }
+            // One number, or exactly 2. OpenSCAD ignores e.g. a list of 3, rather
+            // than taking the first two (docs/roadmap.md v3.9). A non-finite scale
+            // would give Manifold corrupt geometry (issue #105).
+            const Value sv = m_interp->evaluate(*exprPtr);
+            if (isUsable(sv)) {
+                ext.params["scale_x"] = sv.asNumber();
+                ext.params["scale_y"] = sv.asNumber();
+            } else if (sv.isVector() && sv.asVec().size() == 2 && isUsable(sv.asVec()[0]) &&
+                       isUsable(sv.asVec()[1])) {
+                ext.params["scale_x"] = sv.asVec()[0].asNumber();
+                ext.params["scale_y"] = sv.asVec()[1].asNumber();
+            } else if (!sv.isUndef()) {
+                warnUnusable(e.loc, call + ": scale must be a number or a list of 2 numbers; "
+                                           "ignoring it");
             }
         } else if (name == "center") {
             ext.params["center"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
-        } else if (name == "angle") {
-            // rotate_extrude()'s angle needs to keep a non-finite (NaN/
-            // +-Infinity) value distinguishable from a literal 0 — the
-            // blanket evalNumber() below collapses both to 0.0, but they
-            // mean opposite things: real OpenSCAD treats a non-finite angle
-            // as "not given" (full 360° circle), while an actual angle=0 is
-            // a distinct "no geometry at all" case MeshEvaluator special-
-            // cases. Resolve the non-finite case to 360 here, before that
-            // collapse, rather than losing the distinction.
-            Value av  = m_interp->evaluate(*exprPtr);
-            double raw = av.isNumber() ? av.asNumber() : 360.0;
-            ext.params["angle"] = std::isfinite(raw) ? raw : 360.0;
+        } else if (isLinear ? name == "height" || name == "h" || name == "_pos0" ||
+                                  name == "twist" || name == "slices"
+                            : name == "angle") {
+            // undef and unusable values are left out, so that MeshEvaluator uses
+            // the default
+            const std::string what = call + ": " + (name == "_pos0" ? "height" : name);
+            if (const auto number = numberArg(m_interp->evaluate(*exprPtr), e.loc, what))
+                ext.params[name] = *number;
         } else {
-            ext.params[name] = m_interp->evalNumber(*exprPtr);
+            m_interp->evaluate(*exprPtr); // unused, but it may have an echo()
         }
     }
 
-    if (ext.kind == CsgExtrusion::Kind::Linear)
+    if (isLinear)
         for (const char* name : {"height", "h", "_pos0"}) // the first one given counts
             if (const auto it = ext.params.find(name); it != ext.params.end()) {
                 if (it->second < 0.0)
@@ -1347,9 +1501,9 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
             continue;
         if (name == "chamfer") {
             off.params["chamfer"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
-        } else if (const Value v = m_interp->evaluate(*exprPtr); v.isNumber()) {
-            // Anything but a number counts as not given.
-            off.params[name] = std::isfinite(v.asNumber()) ? v.asNumber() : 0.0;
+        } else if (const auto number =
+                       numberArg(m_interp->evaluate(*exprPtr), o.loc, "offset(): " + name)) {
+            off.params[name] = *number;
         }
     }
     if (!off.params.count("r") && !off.params.count("delta"))
@@ -1555,9 +1709,9 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
         indices = std::move(mesh.indices);
     } else {
         reportEvalError(
-            call.loc,
-            "import(): unsupported file format '" + util::pathToUtf8(filePath->extension()) +
-                "' — only .stl, .off, .3mf, .amf, .dxf, and .svg are currently supported");
+            call.loc, "import(): unsupported file format '" +
+                          util::pathToUtf8(filePath->extension()) +
+                          "'; only .stl, .off, .3mf, .amf, .dxf, and .svg are currently supported");
         return nullptr;
     }
 
@@ -1698,9 +1852,11 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     std::string font, halign = "left", valign = "baseline";
     for (const auto& arg : call.args) {
         if (arg.name == "size")
-            size = m_interp->evalNumber(*arg.value);
+            size =
+                numberArg(m_interp->evaluate(*arg.value), call.loc, "text(): size").value_or(size);
         else if (arg.name == "spacing")
-            spacing = m_interp->evalNumber(*arg.value);
+            spacing = numberArg(m_interp->evaluate(*arg.value), call.loc, "text(): spacing")
+                          .value_or(spacing);
         else if (arg.name == "font") {
             Value v = m_interp->evaluate(*arg.value);
             if (v.isString())
@@ -1789,6 +1945,13 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
             return nullptr;
         }
         const auto& v = pt.asVec();
+        for (std::size_t i = 0; i < 3; ++i)
+            if (!isUsable(v[i])) {
+                reportEvalError(call.loc,
+                                "polyhedron(): the coordinates of a point must be numbers, not " +
+                                    describeUnusable(v[i]));
+                return nullptr;
+            }
         positions.push_back({static_cast<float>(v[0].asNumber()),
                              static_cast<float>(v[1].asNumber()),
                              static_cast<float>(v[2].asNumber())});
@@ -1816,8 +1979,9 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
                 reportEvalError(call.loc, "polyhedron(): face indices must be numbers");
                 return nullptr;
             }
-            long long i = static_cast<long long>(idxVal.asNumber());
-            if (i < 0 || static_cast<std::size_t>(i) >= numPoints) {
+            const auto i = util::saturate<long long>(idxVal.asNumber());
+            if (std::isnan(idxVal.asNumber()) || i < 0 ||
+                static_cast<std::size_t>(i) >= numPoints) {
                 reportEvalError(call.loc,
                                 "polyhedron(): face references an out-of-range point index");
                 return nullptr;
@@ -1880,15 +2044,11 @@ CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4&
     }
 
     if (newsizeExpr) {
-        Value nv = m_interp->evaluate(*newsizeExpr);
-        if (nv.isVector()) {
-            const auto& v = nv.asVec();
-            if (v.size() >= 1 && v[0].isNumber())
-                r.newX = v[0].asNumber();
-            if (v.size() >= 2 && v[1].isNumber())
-                r.newY = v[1].asNumber();
-            if (v.size() >= 3 && v[2].isNumber())
-                r.newZ = v[2].asNumber();
+        if (const auto size =
+                vectorArg(m_interp->evaluate(*newsizeExpr), call.loc, "resize(): newsize", 0.0)) {
+            r.newX = (*size)[0];
+            r.newY = (*size)[1];
+            r.newZ = (*size)[2];
         }
     }
     if (autoExpr) {
@@ -1962,11 +2122,18 @@ CsgNodePtr CsgEvaluator::evalColor(const ColorNode& node, const glm::mat4& xform
         if (resolveColor(cv, rgba)) {
             cur.has = true;
             cur.value = rgba;
+        } else if (!cv.isUndef()) {
+            warnUnusable(node.loc,
+                         "color(): the color must be a known name, a \"#rrggbb\" string or "
+                         "a list of 3 or 4 numbers; ignoring it");
         }
     }
     if (node.alphaExpr) {
-        cur.has = true;
-        cur.value.a = static_cast<float>(m_interp->evalNumber(*node.alphaExpr));
+        if (const auto alpha =
+                numberArg(m_interp->evaluate(*node.alphaExpr), node.loc, "color(): alpha")) {
+            cur.has = true;
+            cur.value.a = static_cast<float>(*alpha);
+        }
     }
 
     std::vector<CsgNodePtr> children;
@@ -1999,7 +2166,8 @@ CsgNodePtr CsgEvaluator::evalColor(const ColorNode& node, const glm::mat4& xform
 bool CsgEvaluator::resolveColor(const Value& c, glm::vec4& out) const {
     if (c.isVector()) {
         const auto& v = c.asVec();
-        if (v.size() < 3)
+        if (v.size() < 3 || !std::all_of(v.begin(), v.begin() + (v.size() > 3 ? 4 : 3),
+                                         [](const Value& e) { return isUsable(e); }))
             return false;
         out = glm::vec4(static_cast<float>(v[0].asNumber()), static_cast<float>(v[1].asNumber()),
                         static_cast<float>(v[2].asNumber()),

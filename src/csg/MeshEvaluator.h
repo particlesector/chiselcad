@@ -39,6 +39,8 @@ public:
 
 private:
     manifold::Manifold    evalNode(const CsgNode& node, const PrimitiveGen& gen);
+    // A thin plate in the shape of a 2D node, to have something to show for it.
+    manifold::Manifold makePlate(const CsgNode& node, const PrimitiveGen& gen);
     manifold::Manifold    evalLeaf(const CsgLeaf& leaf, const PrimitiveGen& gen);
     manifold::Manifold    evalBoolean(const CsgBoolean& b, const PrimitiveGen& gen);
     manifold::Manifold    evalExtrusion(const CsgExtrusion& e, const PrimitiveGen& gen);

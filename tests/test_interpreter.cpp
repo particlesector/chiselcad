@@ -1,8 +1,10 @@
-#include <catch2/catch_approx.hpp>
-#include <catch2/catch_test_macros.hpp>
 #include "lang/Interpreter.h"
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
+#include "util/Stack.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -492,22 +494,20 @@ TEST_CASE("Interp:unbounded function recursion returns undef instead of crashing
 }
 
 TEST_CASE("Interp:deep-but-bounded recursion still computes the correct result", "[interp][bugfix]") {
-    // Depth 100 is comfortably under kMaxCallDepth (300); the guard must not
-    // affect legitimate recursive functions at ordinary depths.
+    // The recursion guard must not affect legitimate recursive functions.
     auto ctx = loadEnvWithFuncs("function sum(n) = n <= 0 ? 0 : n + sum(n - 1);");
     ExprNode call = makeCall("sum", {100.0});
     REQUIRE(ctx.interp.evalNumber(call) == Approx(5050.0));
 }
 
-TEST_CASE("Interp:recursion depth just under the raised cap still succeeds (issue #83)",
-          "[interp][bugfix]") {
-    // kMaxCallDepth was raised from 200 to 300 (issue #83, see the comment
-    // on its definition in Interpreter.h for the measurement behind the new
-    // value) specifically so legitimate recursion in this 200-300 band —
-    // previously silently truncated to undef — now computes a real result.
-    auto ctx = loadEnvWithFuncs("function sum(n) = n <= 0 ? 0 : n + sum(n - 1);");
-    ExprNode call = makeCall("sum", {250.0});
-    REQUIRE(ctx.interp.evalNumber(call) == Approx(250.0 * 251.0 / 2.0));
+TEST_CASE("Interp:recursion is only limited by the stack", "[interp][issue83][issue192]") {
+    // There was a limit of 300 calls, however little stack they took.
+    chisel::util::runWithStack(64 * 1024 * 1024, [] {
+        auto ctx = loadEnvWithFuncs("function sum(n) = n <= 0 ? 0 : n + sum(n - 1);");
+        ExprNode call = makeCall("sum", {5000.0});
+        CHECK(ctx.interp.evalNumber(call) == Approx(5000.0 * 5001.0 / 2.0));
+        CHECK_FALSE(ctx.interp.evalAbort());
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -515,7 +515,7 @@ TEST_CASE("Interp:recursion depth just under the raised cap still succeeds (issu
 // tests/data/scad/misc/tail-recursion-tests.scad, fetched directly from
 // openscad/openscad and run through scad_dump against these exact depths to
 // confirm parity (2000/50000 depths can only pass via a real trampoline, not
-// by raising kMaxCallDepth — see evalFunctionBody()'s comment in
+// with a larger stack — see evalFunctionBody()'s comment in
 // Interpreter.h).
 // ---------------------------------------------------------------------------
 TEST_CASE("Interp:tail-recursive function reaches a depth no native stack could survive",
@@ -548,7 +548,7 @@ TEST_CASE("Interp:tail call to a different function still trampolines (mutual ta
 TEST_CASE("Interp:non-tail recursion (f3a shape) is unaffected by the trampoline",
           "[interp][bugfix][tco]") {
     // The recursive call here is an operand of `+`, not the whole tail
-    // expression, so this must still go through ordinary (kMaxCallDepth-
+    // expression, so this must still go through ordinary (stack-
     // guarded) recursion rather than the trampoline — regression check that
     // evalFunctionBody's terminal case still defers to plain evaluate().
     auto ctx = loadEnvWithFuncs("function f3a(a) = a <= 0 ? 0 : a + f3a(a - 1);");
@@ -560,7 +560,7 @@ TEST_CASE("Interp:evalAbort() is set once an unconditional tail call exhausts kM
           "[interp][bugfix]") {
     // Matches upstream recursion-test-function.scad's `function crash() =
     // crash();` — a bare tail self-call with no base case ever hits
-    // kMaxTailCalls, not kMaxCallDepth (it never grows the native stack).
+    // kMaxTailCalls (it never grows the native stack).
     auto ctx = loadEnvWithFuncs("function crash() = crash();");
     ExprNode call = makeCall("crash", {});
     Value r = ctx.interp.evaluate(call);
@@ -570,13 +570,13 @@ TEST_CASE("Interp:evalAbort() is set once an unconditional tail call exhausts kM
     REQUIRE(ctx.interp.evalAbort()->functionName == "crash");
 }
 
-TEST_CASE("Interp:evalAbort() is also set by callClosure()'s kMaxCallDepth guard",
+TEST_CASE("Interp:evalAbort() is also set when a closure calls itself without end",
           "[interp][bugfix]") {
     // A closure bound to a variable name never goes through
     // evalFunctionBody()'s trampoline (only named m_funcDefs entries do —
     // see its own comment), so an unconditionally-recursive function
-    // literal exercises callClosure()'s separate kMaxCallDepth guard
-    // instead of evalFunctionBody()'s kMaxTailCalls one.
+    // literal fills the stack, which evaluate() checks,
+    // instead of reaching evalFunctionBody()'s kMaxTailCalls one.
     auto ctx = loadEnvWithFuncs("f = function(x) f(x);");
     ExprNode call = makeCall("f", {0.0});
     Value r = ctx.interp.evaluate(call);
@@ -1741,7 +1741,7 @@ TEST_CASE("Interp:assert/echo work in list comprehensions, closures and let",
 }
 
 TEST_CASE("Interp:assert/echo keep a call in tail position", "[interp][issue109]") {
-    // 50,000 calls is far beyond kMaxCallDepth, so this only works if
+    // 50,000 calls is far more than the stack has room for, so this only works if
     // evalFunctionBody() looks through both forms.
     auto ctx = loadEnvWithFuncs("function f(n) = assert(n >= 0) n == 0 ? \"done\" : f(n - 1);"
                                 "function g(n) = echo(n) n == 0 ? \"done\" : g(n - 1);"
@@ -2182,4 +2182,62 @@ TEST_CASE("Interp:is_num is false for a NaN", "[interp][issue189]") {
     CHECK_FALSE(evalVal("is_num(0/0)").isTrue());
     CHECK(evalVal("is_num(1/0)").isTrue());
     CHECK(evalVal("is_num(1)").isTrue());
+}
+
+// ---------------------------------------------------------------------------
+// The values are those of OpenSCAD 2021.01.
+// ---------------------------------------------------------------------------
+TEST_CASE("Interp:rands() with a seed gives the numbers of OpenSCAD", "[interp][issue191]") {
+    auto check = [](const std::string& call, std::initializer_list<double> expected) {
+        INFO(call);
+        const Value v = evalVal(call);
+        REQUIRE(v.isVector());
+        REQUIRE(v.asVec().size() == expected.size());
+        std::size_t i = 0;
+        for (const double e : expected)
+            CHECK(v.asVec()[i++].asNumber() == Approx(e).epsilon(1e-5));
+    };
+    check("rands(0, 10, 3, 5)", {0.551801, 8.31328, 3.63737});
+    check("rands(5, 1, 2, 5)", {1.22072, 4.32531}); // the limits are swapped
+    check("rands(3, 3, 2, 1)", {3, 3});
+    check("rands(0, 1, 3, -5)", {0.580706, 0.0114547, 0.632857});
+    check("rands(0, 1, 2, 0)", {0.592845, 0.844266});
+    check("rands(0, 1, 2, 0/0)", {0.592845, 0.844266});
+    check("rands(0, 1, 2, 1.5)", {0.7768, 0.0249309});
+    check("rands(0, 1, 1, -0.5)", {0.300641});
+    check("rands(0, 1, 2, 1e300)", {0.73142, 0.800559});
+    check("rands(0, 1, 2, 1/0)", {0.0776717, 0.997662});
+    check("rands(0, 1, 2, -1/0)", {0.458262, 0.925352});
+}
+
+TEST_CASE("Interp:numbers that don't fit into an int", "[interp][issue207]") {
+    CHECK(evalNum("len(search(\"a\", \"aaa\", 1/0)[0])") == 3.0);
+    CHECK(evalNum("len(search(\"a\", \"aaa\", 0/0)[0])") == 3.0);
+    CHECK(evalVal("search(\"a\", \"aaa\", 0, 1e20)").isVector());
+    CHECK(evalVal("parent_module(1e300)").isUndef());
+    CHECK(evalVal("parent_module(0/0)").isUndef());
+}
+
+TEST_CASE("Interp:a function is printed with its body", "[interp][issue190]") {
+    for (const auto& [src, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"function(x) x*2", "function(x) (x * 2)"},
+             {"function(a, b=2, c) -a", "function(a, b = 2, c) -a"},
+             {"function(x) !(x^2)", "function(x) !(x ^ 2)"},
+             {"function(x) x ? 1 : \"q\\\"s\"", "function(x) (x ? 1 : \"q\\\"s\")"},
+             {"function(x) [0:0.1:x]", "function(x) [0 : 0.1 : x]"},
+             {"function() []", "function() []"},
+             {"function(x) x[0].y", "function(x) x[0].y"},
+             {"function(x) (function(y) y)(2)", "function(x) (function(y) y)(2)"},
+             {"function(x) let(a=1,b=a) sin(a,b=3)", "function(x) let(a = 1, b = a) sin(a, b = 3)"},
+             {"function(x) assert(x>0,\"m\") echo(\"h\",y=x) x",
+              "function(x) assert((x > 0), \"m\") echo(\"h\", y = x) x"},
+             {"function(x) [for(i=[0:3]) x*i]", "function(x) [for(i = [0 : 3]) ((x * i))]"},
+             {"function(x) [for(i=[0:3]) if(i>1) i else -i]",
+              "function(x) [for(i = [0 : 3]) (if((i > 1)) (i) else (-i))]"},
+             {"function(x) [each x]", "function(x) [each (x)]"},
+             {"function(x) [let(a=1) a]", "function(x) [let(a = 1) a]"},
+             {"function(x) [for(i=0;i<3;i=i+1) i]",
+              "function(x) [for(i = 0;(i < 3);i = (i + 1)) i]"}}) {
+        CHECK(evalVal("str(" + std::string(src) + ")").asString() == expected);
+    }
 }

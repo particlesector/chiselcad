@@ -104,6 +104,11 @@ private:
     // ---- error recovery --------------------------------------------------
     void synchronize();
     void addError(const std::string& msg, SourceLoc loc);
+    // Whether there's too little stack left to go on, for the functions that call
+    // themselves. If so, it reports that once and skips the rest of the file. `links`
+    // is how many operators have been chained by a loop, as in 1 + 1 + 1: parsing them
+    // takes no stack, but evaluating and freeing the resulting tree does.
+    bool nestedTooDeeply(std::size_t links = 0);
 
     // ---- state ------------------------------------------------------------
     std::vector<Token> m_tokens;
@@ -112,6 +117,7 @@ private:
     DiagList           m_diags;
     // Whether the statement being parsed is directly in a module's body.
     bool m_inModuleBody = false;
+    bool m_gaveUp = false; // see nestedTooDeeply()
 };
 
 } // namespace chisel::lang

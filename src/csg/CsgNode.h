@@ -200,10 +200,21 @@ inline const ColorAttr& nodeColor(const CsgNode& node) {
     return std::visit([](const auto& n) -> const ColorAttr& { return n.color; }, node);
 }
 
+// Whether this subtree makes flat shapes, solids, or both, which can't be combined:
+// a 2D shape among solids is left out, and the other way round.
+struct Dimensions {
+    bool has2D = false;
+    bool has3D = false;
+    bool only2D() const { return has2D && !has3D; }
+};
+Dimensions dimensionsOf(const CsgNode& node);
+
 // ---------------------------------------------------------------------------
 // CsgScene — output of CsgEvaluator
 // ---------------------------------------------------------------------------
 struct CsgScene {
+    // Their 2D shapes have no meshes. To show a root that is entirely 2D (see
+    // dimensionsOf()), move it to backgroundRoots.
     std::vector<CsgNodePtr>     roots;
     // `%`-tagged nodes (CSG modifier, see docs/roadmap.md v3 Phase 2):
     // evaluated but excluded from their parent's boolean/group, rendered
@@ -211,6 +222,7 @@ struct CsgScene {
     // from `roots` so MeshBuilder can exclude them from volume/surface-area
     // stats and STL export, matching OpenSCAD's "not part of the model"
     // semantics for background objects.
+    // 2D ones are shown as thin plates.
     std::vector<CsgNodePtr>     backgroundRoots;
     double globalFn = 0.0;
     double globalFs = 2.0;
