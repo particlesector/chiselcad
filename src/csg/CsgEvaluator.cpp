@@ -1619,6 +1619,8 @@ CsgEvaluator::resolveFilePathArg(const ModuleCallNode& call, std::string_view bu
             callerFile.empty() ? baseDir : util::utf8ToPath(callerFile).parent_path();
         filePath = dir / filePath;
     }
+    if (m_scene)
+        m_scene->files.insert(filePath);
     // Some streams throw when a folder is read, others just seem to be empty.
     if (std::error_code ec; std::filesystem::is_directory(filePath, ec)) {
         reportEvalError(call.loc, std::string(builtinName) + "(): this is a folder, not a file: " +
@@ -1891,6 +1893,8 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     }
 
     const std::filesystem::path fontPath = findFont(call, font);
+    if (m_scene)
+        m_scene->files.insert(fontPath);
 
     // OpenSCAD's rule: a glyph's curves are short, so each gets a fraction of
     // the segments of a full circle whose radius is `size`.

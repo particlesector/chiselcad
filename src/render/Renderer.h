@@ -20,7 +20,7 @@ static constexpr int kMaxFrames = 2;
 class Renderer {
 public:
     void init(const VulkanContext& ctx, const Swapchain& swapchain);
-    void destroy(VkDevice device);
+    void destroy(VkDevice device, VmaAllocator allocator);
 
     // Upload a new mesh (called when .scad is re-evaluated)
     void uploadMesh(const VulkanContext& ctx, VmaWrapper& vma,

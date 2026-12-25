@@ -86,11 +86,12 @@ chiselcad/
     │   ├── Application.h/cpp  # Main loop, init/shutdown, ImGui layout
     │   ├── AppState.h         # Global atomic state flags
     │   ├── Config.h/cpp       # User settings (JSON-backed)
+    │   ├── FileDialog.h/cpp   # The system's Open and Save dialogs
     │   └── MeshBuilder.h/cpp  # Background parse→CSG→mesh pipeline (§7)
     ├── editor/
     │   ├── EditorPanel.h      # Reserved placeholder — embedded editor not
     │   │                      # yet implemented; see §11
-    │   ├── FileWatcher.h + FileWatcherWin32.cpp/FileWatcherInotify.cpp
+    │   ├── FileWatcher.h/cpp + FileWatcherWin32.cpp/FileWatcherInotify.cpp
     │   ├── ExternalEditor.h/cpp # "Open in VS Code" + file sync
     │   └── DiagnosticsPanel.h/cpp
     ├── lang/
@@ -661,16 +662,27 @@ calls `vkDeviceWaitIdle()` before destroying and recreating the buffers on
 each upload — safe, but not lock-free; there is currently no
 render-thread-never-stalls guarantee during a mesh swap.
 
+### When a Frame Is Drawn
+
+The present mode is FIFO, so nothing is drawn more often than the screen shows it. The
+main loop draws for a moment after any input, during a build, and in presentation mode.
+Otherwise it sleeps in `glfwWaitEventsTimeout()` and only wakes up ten times per second to
+look at the watched files and an open file dialog. Whatever else changes the picture has to
+call `Application::redraw()`.
+
 ---
 
 ## 11. Editor System
 
 ChiselCAD currently has one editing mode: **external**. A `FileWatcher`
 (`src/editor/FileWatcher.h`, with `FileWatcherWin32.cpp`/`FileWatcherInotify.cpp`
-backends) monitors a `.scad` file on disk; on modification, the file is
-re-read and fed into `MeshBuilder`'s pipeline. Diagnostics appear in
+backends) monitors a `.scad` file on disk and every other file its last build read or
+looked for (`BuildResult::files`: included and used scripts, imported files, fonts); on
+modification, the file is re-read and fed into `MeshBuilder`'s pipeline. Diagnostics appear in
 `DiagnosticsPanel`; clicking one fires `code --goto filepath:line:col` to
-jump to the location in VS Code (`ExternalEditor.h/cpp`).
+jump to the location in VS Code (`ExternalEditor.h/cpp`). Without VS Code, it's opened in
+a text editor, but never with whatever program its type belongs to: a script can include
+any file, also one that would be run.
 
 An **embedded** editor mode (an in-app ImGui text panel with syntax
 highlighting and inline error squiggles) is planned but not built —
@@ -704,7 +716,7 @@ Pulled from the latest evaluated `manifold::Manifold`. Triggered via
 | Cancellation | Generation counter (not `std::stop_token`) | Simpler than cooperative cancellation; coarser-grained — see §7.2 |
 | Mesh precision | double in eval, float on GPU | Max precision through pipeline, GPU perf on upload |
 | Mesh handoff | Mutex-protected result pointer (not lock-free) | Simpler than a ring buffer; contention is negligible at one build per file save |
-| File watch | Platform-native | inotify / ReadDirectoryChangesW, no polling |
+| File watch | Platform-native | inotify / FindFirstChangeNotification on the folders |
 | Error recovery | Skip-to-delimiter | Maximizes useful output while user is mid-edit |
 | Shading | Multi-light Blinn-Phong + rim + ACES tonemap | Simpler and cheaper than PBR for v1-v2.5; PBR/SSAO are roadmap items (v4) |
 

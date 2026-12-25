@@ -3,7 +3,9 @@
 #include "ExternalEditor.h"
 #include "util/PathUtf8.h"
 
+#include <algorithm>
 #include <imgui.h>
+#include <string>
 
 namespace chisel::editor {
 
@@ -37,13 +39,25 @@ void DiagnosticsPanel::drawInline() {
                                       d.loc == (chisel::lang::SourceLoc{});
 
         if (isRuntimeWarning) {
+            ImGui::PushTextWrapPos(0.0f); // at the edge of the panel
             ImGui::TextUnformatted(d.message.c_str());
+            ImGui::PopTextWrapPos();
         } else {
-            char label[512];
-            std::snprintf(label, sizeof(label), "%d:%d: %s##diag%d",
-                d.loc.line + 1, d.loc.col + 1, d.message.c_str(), i);
+            const std::string text = std::to_string(d.loc.line + 1) + ":" +
+                                     std::to_string(d.loc.col + 1) + ": " + d.message;
 
-            if (ImGui::Selectable(label)) {
+            // A Selectable can't wrap its own label, so the text is drawn on top of an empty one.
+            const float width = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+            const float height = ImGui::CalcTextSize(text.c_str(), nullptr, false, width).y;
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            ImGui::PushID(i);
+            const bool clicked = ImGui::Selectable("##diag", false, 0, {0.0f, height});
+            ImGui::PopID();
+            const bool hovered = ImGui::IsItemHovered();
+            ImGui::GetWindowDrawList()->AddText(nullptr, 0.0f, pos, ImGui::GetColorU32(ImGuiCol_Text),
+                                                text.c_str(), nullptr, width);
+
+            if (clicked) {
                 std::filesystem::path filePath =
                     d.filePath.empty() ? m_scadPath : util::utf8ToPath(d.filePath);
                 if (!filePath.empty())
@@ -51,7 +65,7 @@ void DiagnosticsPanel::drawInline() {
                         static_cast<int>(d.loc.line + 1),
                         static_cast<int>(d.loc.col + 1));
             }
-            if (ImGui::IsItemHovered())
+            if (hovered)
                 ImGui::SetTooltip("Click to open in editor");
         }
 

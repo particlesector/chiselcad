@@ -1,6 +1,6 @@
 #pragma once
+#include <filesystem>
 #include <vulkan/vulkan.h>
-#include <string>
 
 namespace chisel::render {
 
@@ -17,7 +17,7 @@ enum class RenderMode { Solid, Wireframe, SolidEdges };
 class Pipeline {
 public:
     void init(VkDevice device, VkRenderPass renderPass,
-              const std::string& shaderDir, bool wireSupported = true);
+              const std::filesystem::path& shaderDir, bool wireSupported = true);
     void destroy(VkDevice device);
 
     VkPipeline       solidPipeline()  const { return m_solidPipeline; }
@@ -29,7 +29,7 @@ public:
     VkPipeline pipeline() const { return m_solidPipeline; }
 
 private:
-    VkShaderModule loadShader(VkDevice device, const std::string& path);
+    VkShaderModule loadShader(VkDevice device, const std::filesystem::path& path);
 
     VkPipeline buildPipeline(VkDevice device, VkRenderPass renderPass,
                              VkShaderModule vertMod, VkShaderModule fragMod,

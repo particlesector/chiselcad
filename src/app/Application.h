@@ -1,6 +1,7 @@
 #pragma once
 #include "AppState.h"
 #include "Config.h"
+#include "FileDialog.h"
 #include "MeshBuilder.h"
 #include "editor/DiagnosticsPanel.h"
 #include "editor/FileWatcher.h"
@@ -38,8 +39,6 @@ private:
     void initImGui();
     void shutdownImGui();
 
-    void onFileChanged(const std::filesystem::path& path);
-
     // Makes a script the current one: builds it, now and whenever it changes.
     void openScript(const std::filesystem::path& path);
     void setMeshBounds(const std::vector<render::Vertex>& verts);
@@ -52,9 +51,16 @@ private:
 
     // Camera / file helpers
     void fitToView();
-    void openFile();
-    void exportStl();
-    void loadStlFile(const std::filesystem::path& path);
+    void openFile();  // asks which
+    void exportStl(); // asks where to
+    void openPath(const std::filesystem::path& path, bool keepView = false);
+    void writeStl(std::filesystem::path outPath);
+    void loadStlFile(const std::filesystem::path& path, bool keepView = false);
+    void reload(); // the current file, if any
+
+    // Nothing is drawn while nothing changes. Draws for a moment, e.g. after input.
+    void redraw();
+    bool needsFrame() const;
 
     // Snapshot of m_camera for $vpr/$vpt/$vpd, passed to each requestBuild()
     // call so a build reflects the camera as of when the build was queued
@@ -69,12 +75,15 @@ private:
     static void onMouseButton(GLFWwindow* w, int button, int action, int mods);
     static void onMouseMove(GLFWwindow* w, double x, double y);
     static void onKey(GLFWwindow* w, int key, int scancode, int action, int mods);
+    static void onOther(GLFWwindow* w);
     static void onFramebufferResize(GLFWwindow* w, int width, int height);
 
     Config                             m_config;
     AppState                           m_state;
     GLFWwindow*                        m_window      = nullptr;
     bool                               m_resized     = false;
+    bool                               m_minimised   = false;
+    double                             m_drawUntil   = 1.0; // for the first second
 
     render::VulkanContext              m_ctx;
     render::VmaWrapper                 m_vma;
@@ -124,8 +133,13 @@ private:
     bool      m_showPrefs       = false;
     float     m_fontScale       = 1.0f;
 
-    // Export error shown in a modal
-    std::string m_exportError;
+    // Error shown in a modal
+    std::string m_error;
+
+    FileDialog m_fileDialog;
+    // Set by keys, for the main loop
+    bool m_openRequested   = false;
+    bool m_reloadRequested = false;
 
     VkDescriptorPool                   m_imguiPool   = VK_NULL_HANDLE;
 };

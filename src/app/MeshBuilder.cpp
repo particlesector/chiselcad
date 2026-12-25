@@ -96,6 +96,7 @@ void MeshBuilder::buildOne(std::filesystem::path path, int gen, ViewportState vi
         m_pendingResult = std::make_unique<BuildResult>(std::move(result));
         m_pendingGen = gen;
     }
+    m_finishedGen = gen;
 }
 
 } // namespace chisel::app

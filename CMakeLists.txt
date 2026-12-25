@@ -120,6 +120,7 @@ set(CHISELCAD_CORE_SOURCES
     # Util
     src/util/LibraryDirs.cpp
     src/util/PolygonMesh.cpp
+    src/util/ProgramArgs.cpp
     src/util/ResourcePaths.cpp
     ${PLATFORM_UTIL_SOURCES}
 )
@@ -236,11 +237,13 @@ if(CHISELCAD_BUILD_GUI)
         # App
         src/app/Application.cpp
         src/app/Config.cpp
+        src/app/FileDialog.cpp
         src/app/MeshBuilder.cpp
 
         # Editor (external editor + file watcher only; no embedded editor in v1)
         src/editor/ExternalEditor.cpp
         src/editor/DiagnosticsPanel.cpp
+        src/editor/FileWatcher.cpp
         ${PLATFORM_SOURCES}
 
         # Render
@@ -275,6 +278,10 @@ if(CHISELCAD_BUILD_GUI)
         glfw
         imgui::imgui
     )
+    if(NOT WIN32) # which has file dialogs of its own
+        find_path(PORTABLE_FILE_DIALOGS_INCLUDE_DIRS "portable-file-dialogs.h" REQUIRED)
+        target_include_directories(chiselcad SYSTEM PRIVATE ${PORTABLE_FILE_DIALOGS_INCLUDE_DIRS})
+    endif()
 
     if(MSVC)
         target_compile_options(chiselcad PRIVATE /W4 /WX /permissive-)
@@ -324,6 +331,7 @@ set(CHISELCAD_TEST_SOURCES
     src/app/Config.cpp
     src/app/MeshBuilder.cpp
     src/editor/ExternalEditor.cpp
+    src/editor/FileWatcher.cpp
     ${PLATFORM_SOURCES}
 )
 

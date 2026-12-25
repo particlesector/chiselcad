@@ -42,6 +42,10 @@ public:
     // discarded and nullptr is returned.
     std::unique_ptr<BuildResult> poll();
 
+    // Whether poll() has yet to return the result of the last requestBuild(). If this is
+    // false, poll() returns it now, unless it already did.
+    bool isBusy() const noexcept { return m_finishedGen.load() != m_currentGen.load(); }
+
     BuildPhase phase()           const noexcept { return m_phase.load(); }
     double     elapsedMs()       const noexcept { return m_elapsedMs.load(); }
     double     lastVolume()      const noexcept { return m_lastVolume.load(); }
@@ -74,6 +78,8 @@ private:
 
     // Incremented by requestBuild(); read by poll() to detect stale results.
     std::atomic<int>        m_currentGen{0};
+    // The last build whose result is there.
+    std::atomic<int>        m_finishedGen{0};
     std::atomic<bool>       m_useManifoldSphere{false};
     std::atomic<bool>       m_warnOverlappingRoots{false};
 

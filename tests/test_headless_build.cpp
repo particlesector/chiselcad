@@ -1054,3 +1054,36 @@ TEST_CASE("runBuild: extrusions have a limited number of triangles", "[headless]
         CHECK(result.diags[0].message.find("limited to") != std::string::npos);
     }
 }
+
+// ---------------------------------------------------------------------------
+// BuildResult::files
+// ---------------------------------------------------------------------------
+TEST_CASE("runBuild: lists every file that the model depends on", "[headless][issue196]") {
+    const TempFile part("module part() import(\"no such.svg\");", ".scad");
+    const TempFile broken("cube(", ".scad");
+    const auto folder = part.path.parent_path();
+    const auto build = [&](const std::string& source) {
+        const TempFile file(source, ".scad");
+        chisel::csg::MeshCache cache;
+        BuildResult result = runBuild(file.path, {}, {}, cache);
+        CHECK(std::count(result.files.begin(), result.files.end(), file.path) == 1);
+        return result;
+    };
+    const auto has = [](const BuildResult& result, const std::filesystem::path& path) {
+        return std::count(result.files.begin(), result.files.end(), path) > 0;
+    };
+    auto result = build("use <" + part.path.filename().string() +
+                        ">\npart(); surface(\"no such.dat\");"
+                        " linear_extrude(1) text(\"a\", font = \"no such.ttf\");");
+    CHECK(has(result, part.path));
+    // Also those that are missing: they could be created later.
+    CHECK(has(result, folder / "no such.svg"));
+    CHECK(has(result, folder / "no such.dat"));
+    CHECK(has(result, folder / "no such.ttf"));
+
+    // After an error as well, or saving the correction wouldn't start a build.
+    result = build("include <" + broken.path.filename().string() + ">\ninclude <missing.scad>");
+    CHECK_FALSE(result.ok());
+    CHECK(has(result, broken.path));
+    CHECK(has(result, folder / "missing.scad"));
+}

@@ -18,6 +18,18 @@
         "vulkan-memory-allocator",
         "glfw3",
         {
+          "name": "vulkan-loader",
+          "platform": "linux",
+          "features": [
+            "xcb",
+            "xlib"
+          ]
+        },
+        {
+          "name": "portable-file-dialogs",
+          "platform": "!windows"
+        },
+        {
           "name": "imgui",
           "features": [
             "vulkan-binding",

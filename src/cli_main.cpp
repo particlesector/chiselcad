@@ -16,10 +16,14 @@
 #include "app/BuildStats.h"
 #include "app/HeadlessBuild.h"
 #include "csg/MeshCache.h"
+#include "util/PathUtf8.h"
+#include "util/ProgramArgs.h"
 
 #include <fstream>
 #include <iostream>
 #include <spdlog/spdlog.h>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -32,22 +36,23 @@ void printUsage(const char* argv0) {
 int main(int argc, char** argv) {
     spdlog::set_level(spdlog::level::warn); // keep stdout clean for --stats -
 
-    if (argc < 2) {
+    const std::vector<std::string> args = chisel::util::programArgs(argc, argv);
+    if (args.empty()) {
         printUsage(argv[0]);
         return 2;
     }
 
-    std::filesystem::path scadPath = argv[1];
+    const std::filesystem::path scadPath = chisel::util::utf8ToPath(args[0]);
     std::filesystem::path outStlPath;
     std::string statsPath;
     bool wantStats = false;
 
-    for (int i = 2; i < argc; ++i) {
-        std::string arg = argv[i];
-        if (arg == "--out" && i + 1 < argc) {
-            outStlPath = argv[++i];
-        } else if (arg == "--stats" && i + 1 < argc) {
-            statsPath = argv[++i];
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg == "--out" && i + 1 < args.size()) {
+            outStlPath = chisel::util::utf8ToPath(args[++i]);
+        } else if (arg == "--stats" && i + 1 < args.size()) {
+            statsPath = args[++i];
             wantStats = true;
         } else {
             std::cerr << "Unrecognized argument: " << arg << "\n";
@@ -93,7 +98,7 @@ int main(int argc, char** argv) {
         if (statsPath == "-") {
             std::cout << json << "\n";
         } else {
-            std::ofstream f(statsPath, std::ios::binary);
+            std::ofstream f(chisel::util::utf8ToPath(statsPath), std::ios::binary);
             if (!f) {
                 std::cerr << "Could not open " << statsPath << " for writing\n";
                 outputFailed = true;
