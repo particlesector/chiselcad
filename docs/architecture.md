@@ -117,7 +117,7 @@ chiselcad/
     │   ├── StlLoader.h/cpp    # Render-independent binary/ASCII STL parsing
     │   ├── StlImporter.h/cpp  # render::Vertex wrapper around StlLoader
     │   ├── OffLoader.h/cpp    # import() OFF mesh parsing
-    │   ├── DxfLoader.h/cpp    # import() DXF 2-D outlines: joins lines and arcs, inserts blocks
+    │   ├── DxfLoader.h/cpp    # import() DXF 2-D outlines: joins lines and arcs, inserts blocks; dxf_dim(), dxf_cross()
     │   ├── SvgLoader.h/cpp    # import() SVG shapes with transforms, units, styles and strokes
     │   ├── MiniXml.h/cpp      # Minimal flat XML tokenizer shared by 3MF/AMF/SVG
     │   ├── ZipReader.h/cpp    # Minimal ZIP (stored/deflate) entry extraction, for 3MF
@@ -493,6 +493,11 @@ Known differences from OpenSCAD 2021.01:
 - `import()` of a DXF file reads the arcs of polylines (bulges), the base point of a
   block and arrays of blocks, and it ignores an outline that is there twice. What it can't
   read, e.g. a `SPLINE`, is listed in a warning.
+- `linear_extrude(file = "a.dxf")` and `rotate_extrude(file = "a.dxf")` also read SVG
+  files. `scale` is only that of the top; OpenSCAD scales the drawing with it as well.
+- `dxf_dim()` can read the angles of three points, and its arguments don't need names.
+  `dxf_cross()` finds the first pair of lines that really cross, wherever they are in the
+  file.
 - `linear_extrude()` with both a twist and different scales for x and y has enough slices
   for both. In OpenSCAD only the twist counts.
 - Extrusions have at most two million triangles or so. Beyond that, the number of slices

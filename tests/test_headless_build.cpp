@@ -18,6 +18,7 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1070,6 +1071,178 @@ TEST_CASE("runBuild: different scales for x and y need several slices", "[headle
     CHECK(extrude("scale = 2") == Approx(1166.6667));
     // With a small twist, OpenSCAD has a single slice, and a volume of 672.
     CHECK(extrude("scale = [2, 0.5], twist = 1") == Approx(557.3).epsilon(0.01));
+}
+
+// ---------------------------------------------------------------------------
+// DXF files in extrusions, and dxf_dim() and dxf_cross()
+// ---------------------------------------------------------------------------
+
+// A DXF file with these group codes and values, separated by spaces.
+static std::string dxf(const std::string& entities) {
+    std::istringstream words("0 SECTION 2 ENTITIES " + entities + " 0 ENDSEC 0 EOF");
+    std::string lines;
+    for (std::string word; words >> word;)
+        lines += word + "\n";
+    return lines;
+}
+
+// Rectangles: 2 x 1 at the origin on layer "a", and 5 x 1 at (10, 0) on layer "b"
+static const char* const kTwoLayers = "0 LWPOLYLINE 8 a 70 1 10 0 20 0 10 2 20 0 10 2 20 1 10 0 20 1 "
+                                      "0 LWPOLYLINE 8 b 70 1 10 10 20 0 10 15 20 0 10 15 20 1 10 10 20 1";
+
+TEST_CASE("runBuild: extrusions of a file", "[headless][issue225]") {
+    const TempFile drawing(dxf(kTwoLayers), ".dxf");
+    const auto build = [&](std::string source) {
+        for (std::size_t at; (at = source.find("FILE")) != std::string::npos;)
+            source.replace(at, 4, "\"" + drawing.path.filename().string() + "\"");
+        INFO(source);
+        const TempFile file(source, ".scad");
+        chisel::csg::MeshCache cache;
+        BuildResult result = runBuild(file.path, {}, {}, cache);
+        CHECK(result.ok());
+        CHECK(std::count(result.files.begin(), result.files.end(), drawing.path) == 1);
+        return result;
+    };
+    const auto volume = [&](const std::string& source) {
+        const BuildResult result = build(source);
+        for (const auto& d : result.diags)
+            UNSCOPED_INFO(d.message);
+        CHECK(result.diags.empty());
+        return result.volume;
+    };
+    CHECK(volume("linear_extrude(file = FILE);") == Approx(700));
+    CHECK(volume("linear_extrude(file = FILE, height = 3, layer = \"b\");") == Approx(15));
+    CHECK(volume("linear_extrude(3, file = FILE);") == Approx(21));
+    CHECK(volume("linear_extrude(FILE, \"a\", 3);") == Approx(6));
+    CHECK(volume("linear_extrude(FILE, 3);") == Approx(21));
+    CHECK(volume("linear_extrude(FILE, height = 3);") == Approx(21));
+    // The scale is only that of the top, as without a file. OpenSCAD applies it twice.
+    CHECK(volume("linear_extrude(file = FILE, layer = \"a\", height = 3, scale = 2);") == Approx(14));
+    // By the theorem of Pappus: 1 x 5 at a distance of 12.5, and moved to 2.5
+    const double turn = 2 * 3.14159265;
+    CHECK(volume("rotate_extrude(file = FILE, layer = \"b\", $fn = 500);") ==
+          Approx(5 * 12.5 * turn).epsilon(0.001));
+    CHECK(volume("rotate_extrude(file = FILE, layer = \"b\", origin = [10, 0], $fn = 500);") ==
+          Approx(5 * 2.5 * turn).epsilon(0.001));
+    // import() has the same arguments, and a scale of its own.
+    CHECK(volume("linear_extrude(3) import(FILE, scale = 2);") == Approx(84));
+    CHECK(volume("rotate_extrude($fn = 500) import(FILE, layer = \"b\", origin = [10, 0]);") ==
+          Approx(5 * 2.5 * turn).epsilon(0.001));
+
+    const auto message = [&](const std::string& source) {
+        const BuildResult result = build(source);
+        REQUIRE(result.diags.size() == 1);
+        return result.diags[0].message;
+    };
+    CHECK(message("linear_extrude(file = FILE, height = 3) square(9);") ==
+          "linear_extrude(): the children are ignored because of the file");
+    CHECK(message("linear_extrude(3) import(FILE, scale = 0);") ==
+          "import(): scale must be a number other than 0; ignoring it");
+    CHECK(message("linear_extrude(3) import(FILE, origin = 1);") ==
+          "import(): origin must be a list of 2 numbers; ignoring it");
+    CHECK(message("linear_extrude(file = FILE, layer = 1);") ==
+          "linear_extrude(): layer must be a string, not number; ignoring it");
+}
+
+TEST_CASE("runBuild: extrusions of a file that can't be used", "[headless][issue225]") {
+    for (const std::string source : {"linear_extrude(file = \"no such.dxf\");",
+                                     "rotate_extrude(file = \"no such.svg\");",
+                                     "linear_extrude(file = \"a.stl\", height = 3);"}) {
+        INFO(source);
+        const TempFile file(source, ".scad");
+        chisel::csg::MeshCache cache;
+        const BuildResult result = runBuild(file.path, {}, {}, cache);
+        REQUIRE(result.diags.size() == 1);
+        CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
+    }
+    // As if they weren't there
+    CHECK(volumeOf("linear_extrude(3, file = undef) square(1);") == Approx(3));
+    CHECK(volumeOf("linear_extrude(3, file = \"\") square(1);") == Approx(3));
+}
+
+TEST_CASE("runBuild: dxf_dim() and dxf_cross()", "[headless][issue227]") {
+    const auto dimension = [](const std::string& name, const std::string& fields) {
+        return " 0 DIMENSION 8 dim 1 " + name + " 70 " + fields;
+    };
+    const auto line = [](const std::string& layer, const std::string& from, const std::string& to) {
+        const auto space = [](const std::string& p) { return p.find(','); };
+        return " 0 LINE 8 " + layer + " 10 " + from.substr(0, space(from)) + " 20 " +
+               from.substr(space(from) + 1) + " 11 " + to.substr(0, space(to)) + " 21 " +
+               to.substr(space(to) + 1);
+    };
+    const TempFile drawing(
+        dxf(dimension("width", "0 50 0 13 10 23 0 14 3 24 4") +
+            dimension("height", "32 50 90 13 10 23 0 14 3 24 4") +
+            dimension("aligned", "1 13 0 23 0 14 3 24 4") +
+            dimension("angle", "2 13 0 23 0 14 10 24 0 15 0 25 0 10 0 20 5") +
+            dimension("diameter", "3 10 0 20 0 15 6 25 8") +
+            dimension("radius", "4 10 0 20 0 15 3 25 4") +
+            dimension("reflex", "5 15 0 25 0 13 5 23 0 14 0 24 5 10 -5 20 -5") +
+            dimension("y", "6 13 7 23 9") + dimension("x", "70 13 7 23 9") +
+            dimension("odd", "9") +
+            // A corner, and then a cross
+            line("cross", "20,0", "30,0") + line("cross", "30,0", "30,10") +
+            line("cross", "0,0", "10,10") + line("cross", "0,10", "10,0") +
+            line("corner", "0,0", "1,0") + line("corner", "0,0", "0,1") +
+            line("short", "0,0", "4,4") + line("short", "0,10", "4,6")),
+        ".dxf");
+    const auto messages = [&](const std::string& call) {
+        std::string source = "echo(" + call + "); cube();";
+        source.replace(source.find("FILE"), 4, "\"" + drawing.path.filename().string() + "\"");
+        const TempFile file(source, ".scad");
+        chisel::csg::MeshCache cache;
+        const BuildResult result = runBuild(file.path, {}, {}, cache);
+        CHECK(result.ok());
+        CHECK(std::count(result.files.begin(), result.files.end(), drawing.path) == 1);
+        std::string out;
+        for (const auto& d : result.diags)
+            out += (out.empty() ? "" : " | ") + d.message;
+        return out;
+    };
+    const std::string inFile = " in '" + drawing.path.filename().string() + "'";
+
+    for (const auto& [name, value] :
+         {std::pair<std::string, std::string>{"width", "7"}, {"height", "4"}, {"aligned", "5"},
+          {"angle", "90"}, {"diameter", "10"}, {"radius", "5"}, {"reflex", "270"}, {"x", "7"},
+          {"y", "9"}}) {
+        INFO(name);
+        CHECK(messages("dxf_dim(file = FILE, name = \"" + name + "\")") == "ECHO: " + value);
+    }
+    CHECK(messages("dxf_dim(FILE, \"dim\", \"height\")") == "ECHO: 4");
+    CHECK(messages("dxf_dim(FILE)") == "ECHO: 7"); // the first one
+    // Lengths are scaled and positions also moved, but angles stay the same.
+    CHECK(messages("dxf_dim(FILE, name = \"width\", origin = [1, 2], scale = -2)") == "ECHO: 14");
+    CHECK(messages("dxf_dim(FILE, name = \"y\", origin = [1, 2], scale = 2)") == "ECHO: 14");
+    CHECK(messages("dxf_dim(FILE, name = \"angle\", scale = 2)") == "ECHO: 90");
+
+    CHECK(messages("dxf_cross(file = FILE, layer = \"cross\")") == "ECHO: [5, 5]");
+    CHECK(messages("dxf_cross(FILE, \"cross\", [1, 2], 2)") == "ECHO: [8, 6]");
+    CHECK(messages("dxf_cross(FILE, \"short\")") == "ECHO: [5, 5]");
+
+    CHECK(messages("dxf_dim(FILE, name = \"depth\", layer = \"dim\")") ==
+          "ECHO: undef | dxf_dim(): there's no dimension 'depth' on layer 'dim'" + inFile);
+    CHECK(messages("dxf_dim(FILE, name = \"odd\")") ==
+          "ECHO: undef | dxf_dim(): dimension 'odd' is of an unknown type" + inFile);
+    CHECK(messages("dxf_cross(FILE, \"corner\")") ==
+          "ECHO: undef | dxf_cross(): there are no lines that cross on layer 'corner'" + inFile);
+    CHECK(messages("dxf_dim(FILE, scale = 0)") ==
+          "ECHO: 7 | dxf_dim(): scale must be a number other than 0; ignoring it");
+}
+
+TEST_CASE("runBuild: dxf_dim() finds its file next to the script that calls it",
+          "[headless][issue227]") {
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() /
+        ("chiselcad_test_" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(folder / "lib");
+    std::ofstream(folder / "lib" / "a.dxf") << dxf("0 DIMENSION 1 w 70 1 13 0 23 0 14 3 24 4");
+    std::ofstream(folder / "lib" / "lib.scad") << "w = dxf_dim(\"a.dxf\"); function size() = w;";
+    std::ofstream(folder / "main.scad") << "use <lib/lib.scad>\ncube(size());";
+    chisel::csg::MeshCache cache;
+    const BuildResult result = runBuild(folder / "main.scad", {}, {}, cache);
+    std::filesystem::remove_all(folder);
+    CHECK(result.diags.empty());
+    CHECK(result.volume == Approx(125));
 }
 
 // ---------------------------------------------------------------------------

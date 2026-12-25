@@ -147,6 +147,8 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     // Full evaluate() overload (rather than the convenience one) so $vpr/
     // $vpt/$vpd/$vpf reflect the caller-supplied viewport.
     lang::Interpreter interp;
+    interp.baseDir = csgEval.baseDir;
+    interp.fileTable = csgEval.fileTable;
     interp.setViewport(viewport.vpr[0], viewport.vpr[1], viewport.vpr[2], viewport.vpt[0],
                         viewport.vpt[1], viewport.vpt[2], viewport.vpd, viewport.vpf);
     interp.loadFunctions(ast);
