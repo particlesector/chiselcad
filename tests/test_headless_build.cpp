@@ -23,6 +23,14 @@
 #include <string>
 #include <string_view>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace chisel::app;
 using Catch::Approx;
 
@@ -1243,6 +1251,29 @@ TEST_CASE("runBuild: dxf_dim() finds its file next to the script that calls it",
     std::filesystem::remove_all(folder);
     CHECK(result.diags.empty());
     CHECK(result.volume == Approx(125));
+}
+
+// On Windows, this needs the manifest and a system setting.
+TEST_CASE("runBuild: paths of more than 260 characters", "[headless][issue229]") {
+#ifdef _WIN32
+    DWORD enabled = 0, size = sizeof(enabled);
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+                 L"LongPathsEnabled", RRF_RT_REG_DWORD, nullptr, &enabled, &size);
+    if (enabled == 0)
+        SKIP("long paths aren't enabled in Windows");
+#endif
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("chiselcad_test_" + std::to_string(std::random_device{}()));
+    const std::filesystem::path folder = root / std::string(150, 'a') / std::string(150, 'b');
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "a.dxf") << dxf(kTwoLayers);
+    std::ofstream(folder / "main.scad") << "linear_extrude(1) import(\"a.dxf\");";
+    chisel::csg::MeshCache cache;
+    const BuildResult result = runBuild(folder / "main.scad", {}, {}, cache);
+    std::filesystem::remove_all(root);
+    CHECK(result.diags.empty());
+    CHECK(result.volume == Approx(7));
 }
 
 // ---------------------------------------------------------------------------

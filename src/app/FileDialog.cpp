@@ -12,6 +12,7 @@
 #include <portable-file-dialogs.h>
 #endif
 
+#include <string>
 #include <utility>
 
 namespace chisel::app {
@@ -26,38 +27,49 @@ struct FileDialog::Impl {
 
 FileDialog::~FileDialog() = default;
 
-std::string FileDialog::open(const std::filesystem::path& folder) {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn{};
+// Shows one of the dialogs. `show` is GetOpenFileNameW or GetSaveFileNameW, and `path`
+// starts with the name that is suggested. Returns an error message.
+static std::string showDialog(decltype(&GetOpenFileNameW) show, OPENFILENAMEW& ofn,
+                              const std::filesystem::path& folder, std::wstring& path) {
+    // The longest path that Windows supports, not MAX_PATH
+    path.resize(32768);
     ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFile = path.data();
+    ofn.nMaxFile = static_cast<DWORD>(path.size());
     ofn.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
+    ofn.nFilterIndex = 1;
+    ofn.Flags |= OFN_NOCHANGEDIR;
+    if (show(&ofn) != FALSE) {
+        path.resize(path.find(L'\0'));
+        return {};
+    }
+    path.clear();
+    const DWORD error = CommDlgExtendedError(); // 0 if it was cancelled
+    if (error == 0)
+        return {};
+    return "The file dialog failed (error " + std::to_string(error) + ")";
+}
+
+std::string FileDialog::open(const std::filesystem::path& folder) {
+    OPENFILENAMEW ofn{};
     ofn.lpstrFilter = L"Supported Files\0*.scad;*.stl\0OpenSCAD Files\0*.scad\0STL "
                       L"Files\0*.stl\0All Files\0*.*\0";
-    ofn.nFilterIndex = 1;
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    const bool chosen = GetOpenFileNameW(&ofn) != FALSE;
-    m_impl->choice = Choice{chosen ? file : L"", false};
-    return {};
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+    std::wstring path;
+    std::string error = showDialog(GetOpenFileNameW, ofn, folder, path);
+    m_impl->choice = Choice{path, false};
+    return error;
 }
 
 std::string FileDialog::save(const std::filesystem::path& suggested) {
-    wchar_t file[MAX_PATH] = {};
-    suggested.filename().native().copy(file, MAX_PATH - 1);
-    const std::filesystem::path folder = suggested.parent_path();
     OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
     ofn.lpstrFilter = L"STL Files\0*.stl\0All Files\0*.*\0";
     ofn.lpstrDefExt = L"stl";
-    ofn.nFilterIndex = 1;
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-    const bool chosen = GetSaveFileNameW(&ofn) != FALSE;
-    m_impl->choice = Choice{chosen ? file : L"", true};
-    return {};
+    ofn.Flags = OFN_OVERWRITEPROMPT;
+    std::wstring path = suggested.filename().native();
+    std::string error = showDialog(GetSaveFileNameW, ofn, suggested.parent_path(), path);
+    m_impl->choice = Choice{path, true};
+    return error;
 }
 
 bool FileDialog::isOpen() const {
