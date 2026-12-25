@@ -46,6 +46,7 @@ option(CHISELCAD_BUILD_TOOLS "Build the tools that compare ChiselCAD with OpenSC
 # ============================================================
 find_package(glm CONFIG REQUIRED)
 find_package(manifold CONFIG REQUIRED)
+find_package(Clipper2 CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(ZLIB REQUIRED) # raw DEFLATE decompression for import()'s .3mf (ZIP) support
@@ -139,6 +140,7 @@ target_include_directories(chiselcad_core PUBLIC
 
 target_link_libraries(chiselcad_core PUBLIC
     manifold::manifold
+    Clipper2::Clipper2
     glm::glm
     spdlog::spdlog
     nlohmann_json::nlohmann_json

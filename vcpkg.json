@@ -5,6 +5,7 @@
   "dependencies": [
     "glm",
     "manifold",
+    "clipper2",
     "spdlog",
     "nlohmann-json",
     "catch2",

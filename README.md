@@ -143,6 +143,7 @@ All resolved via vcpkg:
 | GLFW | Window + input |
 | ImGui (docking) | UI |
 | Manifold | CSG boolean operations |
+| Clipper2 | 2D boolean operations and strokes |
 | GLM | Math |
 | spdlog | Logging |
 | nlohmann-json | Config |
