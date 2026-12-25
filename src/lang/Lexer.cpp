@@ -517,10 +517,10 @@ Token Lexer::scanAngledPath(uint32_t startOffset) {
     if (peek() == '>') {
         advance();
         if (path.empty())
-            addError("empty include/use path — expected a filename between '<' and '>'",
+            addError("empty include/use path, expected a filename between '<' and '>'",
                      {startLine, startCol, startOffset, m_fileId});
     } else {
-        addError("unterminated include/use path — expected '>'",
+        addError("unterminated include/use path, expected '>'",
                  {startLine, startCol, startOffset, m_fileId});
     }
 

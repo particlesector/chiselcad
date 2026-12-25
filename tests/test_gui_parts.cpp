@@ -1,11 +1,13 @@
 // Parts of the GUI application that work without a window.
 #include "app/Config.h"
+#include "editor/ExternalEditor.h"
 #include "editor/FileWatcher.h"
 #include "render/DepthRange.h"
 #include "util/PathUtf8.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -123,3 +125,40 @@ TEST_CASE("DepthRange:models of any size are between the planes", "[camera]") {
     CHECK(close.zNear < 0.1f);
     CHECK(close.zFar > 18000.0f);
 }
+
+#ifndef _WIN32
+// ---------------------------------------------------------------------------
+// openInExternalEditor() (#214)
+// ---------------------------------------------------------------------------
+TEST_CASE("ExternalEditor:the name of a file is never run as a command", "[external-editor]") {
+    const TempDir dir;
+    // Stands in for VS Code: writes its arguments to a file, one per line.
+    const fs::path code = dir.path / "code";
+    std::ofstream(code) << "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" << (dir.path / "args").native()
+                        << "\"\n";
+    fs::permissions(code, fs::perms::owner_all);
+    const char* previous = std::getenv("PATH");
+    const std::string oldPath = previous ? previous : "";
+    setenv("PATH", (dir.path.native() + ":" + oldPath).c_str(), 1);
+
+    const fs::path injected = dir.path / "injected";
+    for (const std::string name :
+         {"a b.scad", "$(touch injected).scad", "`touch injected`.scad",
+          "a\"; touch injected; \".scad", "a'b.scad", "a;touch injected", "-n.scad"}) {
+        INFO(name);
+        const fs::path old = fs::current_path();
+        fs::current_path(dir.path); // where the commands would leave their traces
+        const fs::path file = fs::current_path() / name;
+        chisel::editor::openInExternalEditor(name, 3, 7);
+        fs::current_path(old);
+        CHECK_FALSE(fs::exists(injected));
+        std::ifstream in(dir.path / "args");
+        std::string option, location;
+        std::getline(in, option);
+        std::getline(in, location);
+        CHECK(option == "--goto");
+        CHECK(location == file.native() + ":3:7");
+    }
+    setenv("PATH", oldPath.c_str(), 1);
+}
+#endif

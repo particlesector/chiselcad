@@ -1618,3 +1618,41 @@ TEST_CASE("Parser:values without a variable name", "[parser][issue153]") {
         CHECK(std::count(found.begin(), found.end(), DiagLevel::Error) > 0);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Code nested so deeply that there's no stack for it (#193)
+// ---------------------------------------------------------------------------
+TEST_CASE("Parser:code that is nested too deeply is one error, not a crash", "[parser][issue193]") {
+    auto repeat = [](const std::string& s, int n) {
+        std::string out;
+        for (int i = 0; i < n; ++i)
+            out += s;
+        return out;
+    };
+    constexpr int n = 1'000'000;
+    for (const std::string& src :
+         {"x = " + repeat("[", n) + repeat("]", n) + ";", "x = " + repeat("(", n) + "1;",
+          "x = " + repeat("-", n) + "1;", "x = 1" + repeat(" + 1", n) + ";",
+          "x = [[1]]" + repeat("[0]", n) + ";", "x = [" + repeat("for (i = [0]) ", n) + "1];",
+          "x = [" + repeat("if (1) ", n) + "1];", repeat("{", n) + repeat("}", n),
+          repeat("translate([1, 0, 0]) ", n) + "cube(1);", repeat("union() {", n),
+          repeat("if (true) ", n) + "cube(1);", repeat("if (0) cube(1); else ", n) + "cube(1);"}) {
+        INFO(src.substr(0, 40));
+        Lexer lexer(src);
+        Parser parser(lexer.tokenize());
+        parser.parse();
+        REQUIRE(parser.diagnostics().size() == 1);
+        CHECK(parser.diagnostics()[0].level == DiagLevel::Error);
+        CHECK(parser.diagnostics()[0].message == "code is nested too deeply");
+    }
+}
+
+TEST_CASE("Parser:long but reasonable code isn't nested too deeply", "[parser][issue193]") {
+    std::string src = "x = 1";
+    for (int i = 0; i < 1000; ++i)
+        src += " + 1";
+    src += "; if (x == 0) cube(1);";
+    for (int i = 1; i < 300; ++i)
+        src += " else if (x == " + std::to_string(i) + ") cube(1);";
+    CHECK(parse(src).roots.size() == 1);
+}

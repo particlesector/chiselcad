@@ -188,6 +188,7 @@ jobs:
           cmake -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DCHISELCAD_BUILD_GUI=OFF
+          -DCHISELCAD_BUILD_TOOLS=ON
           -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
       - name: Build
@@ -200,3 +201,44 @@ jobs:
         run: |
           ./build/chiselcad_cli tests/2d_extrude_test.scad --out /tmp/smoke.stl --stats -
           test -s /tmp/smoke.stl
+
+  # ──────────────────────────────────────────────
+  # Linux, headless, with the undefined behaviour sanitizer. It finds e.g.
+  # conversions of numbers that don't fit into an int, which often give the
+  # expected result on x86-64 but not on ARM.
+  # ──────────────────────────────────────────────
+  sanitize-linux:
+    name: Linux / GCC (undefined behaviour sanitizer)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build pkg-config
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: 57987637aac17d62bac535bc839baca3754490e6
+
+      - name: Cache vcpkg installed packages
+        uses: actions/cache@v5
+        with:
+          path: build/vcpkg_installed
+          # The same packages as in build-linux-headless
+          key: vcpkg-linux-x64-headless-${{ hashFiles('vcpkg.json') }}-57987637
+
+      - name: Configure CMake
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCHISELCAD_BUILD_GUI=OFF
+          -DCMAKE_CXX_FLAGS="-fsanitize=undefined,float-cast-overflow -fno-sanitize-recover=all"
+          -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

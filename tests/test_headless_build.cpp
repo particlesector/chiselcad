@@ -715,7 +715,7 @@ TEST_CASE("runBuild: a size of 0 or less gives no geometry", "[headless][issue17
     for (const char* src :
          {"difference() { cube(5); cylinder(r = 0, h = 9); }", "cube(5); cylinder(h = 0, r = 2);",
           "cube(5); translate([9, 0, 0]) cube([1, 1, 0]);", "cube(5); sphere(0);",
-          "cube(5); linear_extrude(0) square(2);", "cube(5); cube(1e-60); cube(1e60);"}) {
+          "cube(5); linear_extrude(0) square(2);", "cube(5); cube(1e-60);"}) {
         INFO(src);
         const BuildResult result = buildSource(src);
         CHECK(result.ok());
@@ -727,7 +727,8 @@ TEST_CASE("runBuild: a size of 0 or less gives no geometry", "[headless][issue17
          {"cube(5); cube(-1);", "cube(5); cylinder(h = -1, r = 2);",
           "cube(5); cylinder(h = 1, r = -2);", "cube(5); sphere(-1);",
           "cube(5); linear_extrude(1) square(-1);", "cube(5); linear_extrude(1) circle(r = -1);",
-          "cube(5); linear_extrude(height = -1) square(1);"}) {
+          "cube(5); linear_extrude(height = -1) square(1);", "cube(5); cube(1e60);",
+          "cube(5); sphere(1/0);", "cube(5); linear_extrude(1) square(0/0);"}) {
         INFO(src);
         const BuildResult result = buildSource(src);
         CHECK(result.ok());
@@ -884,4 +885,132 @@ TEST_CASE("BuildStats:diagnostics are formatted for the command line", "[build-s
     d.loc.line = 4;
     d.loc.col = 2;
     CHECK(formatDiagnostic(d) == "a.scad:5:3: warning: text");
+}
+
+// ---------------------------------------------------------------------------
+// 2D shapes at the top level (#183), and resize() of 2D shapes (#184)
+// ---------------------------------------------------------------------------
+TEST_CASE("runBuild: a 2D shape is shown as a plate that isn't part of the model",
+          "[headless][issue183]") {
+    const auto flat = buildSource("translate([10, 0]) square([20, 5]);");
+    CHECK(flat.ok());
+    CHECK(flat.volume == 0.0);
+    CHECK(flat.realIndexCount == 0);
+    REQUIRE(flat.indices.size() == 36);
+    glm::vec3 lo(1e9f), hi(-1e9f);
+    for (const auto& v : flat.verts) {
+        lo = glm::min(lo, v.pos);
+        hi = glm::max(hi, v.pos);
+    }
+    CHECK(lo.x == Approx(10.0f));
+    CHECK(hi.x == Approx(30.0f));
+    CHECK(hi.y == Approx(5.0f));
+    CHECK(lo.z == Approx(-0.1f));
+    CHECK(hi.z == Approx(0.1f));
+
+    const auto mixed = buildSource("square(20); cube(2); circle(9); %square(3);");
+    CHECK(mixed.volume == Approx(8.0));
+    CHECK(mixed.triCount == 12);
+    CHECK(mixed.realIndexCount == 36);
+    CHECK(mixed.indices.size() > 3 * 36);
+    CHECK(exportedVolume(mixed) == Approx(8.0));
+}
+
+TEST_CASE("Volume: resize() of 2D shapes", "[headless][issue184]") {
+    const std::string circle = " circle(5, $fn = 32);";
+    const double area = 16.0 * 25.0 * std::sin(3.14159265358979 / 16.0);
+    CHECK(volumeOf("linear_extrude(1) resize([20, 10])" + circle) == Approx(2 * area));
+    CHECK(volumeOf("linear_extrude(1) resize([20, 0])" + circle) == Approx(2 * area));
+    CHECK(volumeOf("linear_extrude(1) resize([20, 0], auto = true)" + circle) == Approx(4 * area));
+    CHECK(volumeOf("linear_extrude(1) resize([20, -4], auto = true)" + circle) == Approx(4 * area));
+    CHECK(volumeOf("linear_extrude(1) resize([0, 0, 50], auto = true)" + circle) == Approx(area));
+    CHECK(
+        volumeOf("linear_extrude(1) resize([4, 4]) { square(1); translate([1, 1]) square(1); }") ==
+        Approx(8.0));
+    CHECK(volumeOf("linear_extrude(1) translate([3, 3]) resize([4, 4]) projection() "
+                   "cube([1, 2, 3]);") == Approx(16.0));
+}
+
+// Compared with OpenSCAD 2021.01, which starts a full turn at -X.
+TEST_CASE("runBuild: where rotate_extrude() starts", "[headless][issue204]") {
+    auto rangeX = [](const std::string& source) {
+        const auto result = buildSource(source);
+        double lo = 1e9, hi = -1e9;
+        for (const auto& v : result.verts) {
+            lo = std::min(lo, static_cast<double>(v.pos.x));
+            hi = std::max(hi, static_cast<double>(v.pos.x));
+        }
+        CHECK(result.volume > 0.0);
+        return std::pair(lo, hi);
+    };
+    for (const char* angle : {"", "angle = 360,", "angle = -360,", "angle = 500,"}) {
+        INFO(angle);
+        const auto [lo, hi] =
+            rangeX(std::string("rotate_extrude(") + angle + " $fn = 3) square([5, 8]);");
+        CHECK(lo == Approx(-5.0));
+        CHECK(hi == Approx(2.5));
+    }
+    const auto negative = rangeX("rotate_extrude($fn = 3) translate([-5, 0]) square([5, 8]);");
+    CHECK(negative.first == Approx(-2.5));
+    CHECK(negative.second == Approx(5.0));
+    const auto partial = rangeX("rotate_extrude(angle = 90, $fn = 8) square([5, 8]);");
+    CHECK(partial.first == Approx(0.0).margin(1e-5));
+    CHECK(partial.second == Approx(5.0));
+}
+
+TEST_CASE("runBuild: an object that can't be built doesn't cost the others",
+          "[headless][issue212]") {
+    const auto result = buildSource("linear_extrude(1) square(1e30); cube(1);");
+    CHECK(result.volume == Approx(1.0));
+    REQUIRE(result.diags.size() == 1);
+    CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
+    CHECK(result.diags[0].message.starts_with("An object could not be built and is left out"));
+}
+
+TEST_CASE("runBuild: a huge number of segments or slices", "[headless][issue207][issue210]") {
+    const auto sphere = buildSource("sphere(1, $fn = 1e9);");
+    CHECK(sphere.volume == Approx(4.0 / 3.0 * 3.14159265).epsilon(1e-4));
+    CHECK(sphere.triCount < 1'100'000);
+    CHECK(buildSource("linear_extrude(height = 5, slices = 1e20) square(5);").volume ==
+          Approx(125.0));
+}
+
+static std::vector<std::string> messagesOfSource(const std::string& source) {
+    std::vector<std::string> out;
+    for (const auto& d : buildSource(source).diags)
+        out.push_back(d.message);
+    return out;
+}
+
+TEST_CASE("runBuild: recursion has room for thousands of calls", "[headless][issue192]") {
+    CHECK(messagesOfSource("function f(n) = n == 0 ? 0 : 1 + f(n - 1); echo(f(5000));") ==
+          std::vector<std::string>{"ECHO: 5000"});
+    CHECK(
+        messagesOfSource("module m(n) if (n > 0) translate([1, 0, 0]) m(n - 1); else echo(\"end\");"
+                         " m(2000);") == std::vector<std::string>{"ECHO: \"end\""});
+    const auto endless = messagesOfSource("module m() m(); m();");
+    CHECK(endless == std::vector<std::string>{"module recursion limit exceeded calling 'm'"});
+}
+
+TEST_CASE("runBuild: endless recursion with a growing value is an error, not out of memory",
+          "[headless][issue192]") {
+    for (const char* src :
+         {"function f(v) = 1 + f(concat(v, [1])); echo(f([]));",
+          "function f(s) = 1 + f(str(s, \"0123456789abcdef\")); echo(f(\"\"));"}) {
+        INFO(src);
+        const auto messages = messagesOfSource(src);
+        REQUIRE(messages.size() == 1);
+        CHECK(messages[0] == "Lists and strings take more than 2 GiB of memory; does the "
+                             "recursion of function 'f' end?");
+    }
+}
+
+TEST_CASE("exportStl: a model without 3D objects is an error", "[headless][issue183]") {
+    const auto path = std::filesystem::temp_directory_path() / "chiselcad_no_export_test.stl";
+    std::filesystem::remove(path);
+    for (const char* src : {"square(5);", "%cube(1);", "x = 1;"}) {
+        INFO(src);
+        CHECK(exportStl(buildSource(src), path) == kNothingToExport);
+        CHECK_FALSE(std::filesystem::exists(path));
+    }
 }

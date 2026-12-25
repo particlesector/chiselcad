@@ -42,6 +42,11 @@ inline int resolveSegments(double r, double fn, double fa, double fs) {
     return std::max(5, toResolutionCount(std::ceil(std::min(byAngle, bySize))));
 }
 
+// The most segments around a sphere. It has about n^2 triangles, so toResolutionCount()'s
+// limit would be far too much: with this one it's a million, for which Manifold needs
+// several hundred MiB.
+inline constexpr int kMaxSphereSegments = 1000;
+
 // The number of slices for a linear_extrude() of the given height and twist
 // (degrees) whose farthest point from the axis is r. This is OpenSCAD
 // 2021.01's Calc::get_helix_slices().

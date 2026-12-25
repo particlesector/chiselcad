@@ -243,7 +243,7 @@ ZipExtractResult zipExtractBySuffix(const std::filesystem::path& archivePath,
         }
     } else {
         out.error = "unsupported ZIP compression method (" + std::to_string(method) +
-                    ") — only stored/deflate are supported";
+                    "); only stored/deflate are supported";
     }
     return out;
 }

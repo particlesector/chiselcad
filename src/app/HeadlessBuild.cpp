@@ -7,6 +7,7 @@
 #include "lang/SourceLoader.h"
 #include "util/LibraryDirs.h"
 #include "util/PathUtf8.h"
+#include "util/Stack.h"
 
 #include <algorithm>
 #include <chrono>
@@ -151,6 +152,13 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     interp.loadAssignments(ast);
     auto scene = csgEval.evaluate(ast, interp);
 
+    // 2D shapes aren't part of the model, but should be visible.
+    const auto flat = std::stable_partition(
+        scene.roots.begin(), scene.roots.end(),
+        [](const csg::CsgNodePtr& root) { return !csg::dimensionsOf(*root).only2D(); });
+    scene.backgroundRoots.insert(scene.backgroundRoots.end(), flat, scene.roots.end());
+    scene.roots.erase(flat, scene.roots.end());
+
     // Forward echo() output as Info diagnostics
     for (const auto& msg : scene.echoMessages) {
         lang::Diagnostic d;
@@ -184,7 +192,7 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     std::vector<uint32_t> rootVertStart; // per-root start index into result.verts
     rootVertStart.reserve(rootMeshes.size());
 
-    // Background ('%') roots were appended after the real ones by
+    // Background ('%') roots, and 2D ones, were appended after the real ones by
     // MeshEvaluator::evaluate() — see CsgScene::backgroundRoots. They're
     // meshed and rendered like any other root, but excluded from volume/
     // surface-area/triangle stats and from the STL-exportable index range,
@@ -286,7 +294,7 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
                     warn.level = lang::DiagLevel::Warning;
                     warn.message = "Objects " + std::to_string(i + 1) + " and " +
                                    std::to_string(j + 1) +
-                                   " overlap — wrap in union() or difference() if intentional";
+                                   " overlap; wrap them in union() or difference() if intentional";
                     result.diags.push_back(std::move(warn));
                 }
             }
@@ -324,7 +332,9 @@ BuildResult runBuild(const std::filesystem::path& path, const ViewportState& vie
     // Nothing may escape: in the GUI this runs on a thread of its own, where an
     // exception ends the application.
     try {
-        runBuildSteps(result, path, viewport, options, cache, onProgress, shouldAbort);
+        chisel::util::runWithStack(chisel::util::kScriptStackSize, [&] {
+            runBuildSteps(result, path, viewport, options, cache, onProgress, shouldAbort);
+        });
         return result;
     } catch (const std::bad_alloc&) {
         result.errorMsg = "Not enough memory to build this model";
@@ -353,6 +363,8 @@ std::string exportStl(const std::filesystem::path& outPath,
     if (!mergedIndices.empty())
         return io::exportBinaryStl(outPath, mergedVerts, mergedIndices);
     const auto count = std::min<std::size_t>(realIndexCount, indices.size());
+    if (count == 0)
+        return kNothingToExport;
     const std::vector<uint32_t> realIndices(indices.begin(),
                                             indices.begin() + static_cast<std::ptrdiff_t>(count));
     return io::exportBinaryStl(outPath, verts, realIndices);

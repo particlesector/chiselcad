@@ -110,6 +110,10 @@ BuildResult runBuild(const std::filesystem::path& path,
                       const ProgressFn& onProgress = {},
                       const AbortFn& shouldAbort = {});
 
+// The error of exportStl() for a script without any 3D geometry of its own.
+inline constexpr const char* kNothingToExport =
+    "There is nothing to export: the model has no 3D objects";
+
 // Writes the model of a successful build to a binary STL file: the merged roots, or
 // else the real part of `verts`. Returns an error message, empty if it worked.
 std::string exportStl(const BuildResult& result, const std::filesystem::path& outPath);

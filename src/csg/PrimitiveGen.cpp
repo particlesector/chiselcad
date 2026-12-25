@@ -31,11 +31,10 @@ static manifold::Manifold makeUVSphere(float r, int fn) {
     const int nRings = (fn + 1) / 2;
 
     constexpr double kPi = 3.14159265358979323846;
-    const int nVerts = nRings * nLon;
 
     manifold::MeshGL mesh;
     mesh.numProp = 3;
-    mesh.vertProperties.reserve(static_cast<size_t>(nVerts) * 3);
+    mesh.vertProperties.reserve(static_cast<size_t>(nRings) * static_cast<size_t>(nLon) * 3);
 
     for (int i = 0; i < nRings; ++i) {
         double phi = kPi * (i + 0.5) / nRings;   // radians, 0..π
@@ -49,9 +48,9 @@ static manifold::Manifold makeUVSphere(float r, int fn) {
         }
     }
 
-    // Estimate triangle count:
-    //   2*(nLon-2) cap triangles + (nRings-1)*nLon*2 strip triangles
-    const size_t estTris = static_cast<size_t>(2*(nLon-2) + (nRings-1)*nLon*2);
+    // Slightly more than the 2*(nLon-2) cap triangles and the (nRings-1)*nLon*2
+    // strip triangles
+    const size_t estTris = static_cast<size_t>(nRings) * static_cast<size_t>(nLon) * 2;
     mesh.triVerts.reserve(estTris * 3);
 
     auto vi = [&](int ring, int lon) -> uint32_t {
@@ -156,7 +155,7 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         double fn = getParam(p, "$fn", globalFn);
         double fa = getParam(p, "$fa", globalFa);
         double fs = getParam(p, "$fs", globalFs);
-        int segs = resolveSegments(r, fn, fa, fs);
+        const int segs = std::min(resolveSegments(r, fn, fa, fs), kMaxSphereSegments);
         if (useManifoldSphere)
             return manifold::Manifold::Sphere(static_cast<float>(r), segs);
         return makeUVSphere(static_cast<float>(r), segs);
@@ -298,14 +297,18 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
 
     switch (leaf.kind) {
     case CsgLeaf::Kind::Square2D: {
-        double sx = getParam(p, "sx", 1.0);
-        double sy = getParam(p, "sy", 1.0);
-        return manifold::CrossSection::Square(
-            {static_cast<float>(sx), static_cast<float>(sy)}, leaf.center);
+        const float sx = static_cast<float>(getParam(p, "sx", 1.0));
+        const float sy = static_cast<float>(getParam(p, "sy", 1.0));
+        // As for the 3D shapes above
+        if (!std::isfinite(sx) || !std::isfinite(sy) || sx <= 0.0f || sy <= 0.0f)
+            return {};
+        return manifold::CrossSection::Square({sx, sy}, leaf.center);
     }
 
     case CsgLeaf::Kind::Circle2D: {
         double r    = getParam(p, "r", 1.0);
+        if (!std::isfinite(static_cast<float>(r)) || r <= 0.0)
+            return {};
         double fn = getParam(p, "$fn", globalFn);
         double fa = getParam(p, "$fa", globalFa);
         double fs = getParam(p, "$fs", globalFs);

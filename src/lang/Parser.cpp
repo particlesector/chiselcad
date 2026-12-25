@@ -1,6 +1,7 @@
 #include "Parser.h"
 
 #include "Builtins.h"
+#include "util/Stack.h"
 
 #include <algorithm>
 #include <cmath>
@@ -117,6 +118,9 @@ const Token& Parser::expect(TokenKind k, const char* msg) {
 // Top-level statement dispatch
 // ---------------------------------------------------------------------------
 void Parser::parseStatement(ParseResult& result) {
+    if (nestedTooDeeply())
+        return;
+
     // A bare block: { ... }. It isn't a scope of its own, so its statements
     // are simply file-scope ones.
     if (match(TokenKind::LBrace)) {
@@ -285,6 +289,8 @@ void Parser::parseInclude(ParseResult& result) {
 // way, so this is unambiguous with their operator meanings inside
 // expressions (parseExpr() never calls parseNode()).
 AstNodePtr Parser::parseNode() {
+    if (nestedTooDeeply())
+        return nullptr;
     uint8_t mods = ModNone;
     SourceLoc modLoc;
     while (isModifierToken(peek().kind)) {
@@ -474,11 +480,14 @@ static BinaryExpr::Op tokenToBinaryOp(TokenKind k) {
 }
 
 ExprPtr Parser::parseExpr(int minPrec) {
+    if (nestedTooDeeply())
+        return makeExpr(UndefLit{peek().loc});
     auto lhs = parseUnary();
 
-    while (true) {
+    for (std::size_t links = 1;; ++links) {
         int prec = infixPrec(peek().kind);
-        if (prec < minPrec) break;
+        if (prec < minPrec || nestedTooDeeply(links))
+            break;
 
         const Token& op_tok = advance();
         SourceLoc    loc     = op_tok.loc;
@@ -510,6 +519,8 @@ ExprPtr Parser::parseExpr(int minPrec) {
 }
 
 ExprPtr Parser::parseUnary() {
+    if (nestedTooDeeply())
+        return makeExpr(UndefLit{peek().loc});
     // Unary plus gives back its operand, even if that isn't a number.
     if (match(TokenKind::Plus))
         return parseUnary();
@@ -543,7 +554,7 @@ ExprPtr Parser::parsePower() {
 // Postfix operators applied to any primary: expr[index], expr.member, expr(args)
 ExprPtr Parser::parsePostfix() {
     auto expr = parsePrimary();
-    for (;;) {
+    for (std::size_t links = 1; !nestedTooDeeply(links); ++links) {
         if (check(TokenKind::LBracket)) {
             SourceLoc loc = advance().loc; // consume '['
             auto idx = parseExpr();
@@ -950,6 +961,10 @@ ListCompBodyPtr Parser::parseListCompBody(bool allowParens) {
     using Kind = ListCompBody::Kind;
     auto body = std::make_unique<ListCompBody>();
     body->loc = peek().loc;
+    if (nestedTooDeeply()) {
+        body->expr = makeExpr(UndefLit{body->loc});
+        return body;
+    }
 
     if (match(TokenKind::If)) {
         body->kind = Kind::If;
@@ -1092,7 +1107,7 @@ AstNodePtr Parser::parseModuleCall() {
 // ---------------------------------------------------------------------------
 std::vector<AstNodePtr> Parser::parseBraceBlock() {
     std::vector<AstNodePtr> children;
-    while (!check(TokenKind::RBrace) && !atEnd()) {
+    while (!check(TokenKind::RBrace) && !atEnd() && !nestedTooDeeply()) {
         if (match(TokenKind::LBrace)) {
             auto inner = parseBraceBlock();
             std::move(inner.begin(), inner.end(), std::back_inserter(children));
@@ -1143,7 +1158,20 @@ void Parser::synchronize() {
     }
 }
 
+bool Parser::nestedTooDeeply(std::size_t links) {
+    constexpr std::size_t kStackReserve = 64 * 1024;
+    constexpr std::size_t kStackPerLink = 1024;
+    if (chisel::util::stackLeft() >= kStackReserve + links * kStackPerLink)
+        return false;
+    addError("code is nested too deeply", peek().loc);
+    m_gaveUp = true;
+    m_pos = m_tokens.size() - 1;
+    return true;
+}
+
 void Parser::addError(const std::string& msg, SourceLoc loc) {
+    if (m_gaveUp) // what's missing now isn't the script's fault
+        return;
     m_diags.push_back({DiagLevel::Error, msg, loc, m_filePath});
 }
 
