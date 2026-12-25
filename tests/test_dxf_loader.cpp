@@ -1,12 +1,15 @@
 #include "import/DxfLoader.h"
 #include "OutlineSize.h"
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
+#include <random>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace chisel::io;
 using Catch::Approx;
@@ -185,4 +188,35 @@ TEST_CASE("DxfLoader:what isn't supported is reported", "[dxf-loader][issue181]"
     REQUIRE(poly.warnings.size() == 1);
     CHECK(poly.warnings[0].find("SPLINE") != std::string::npos);
     CHECK(poly.warnings[0].find("TEXT") == std::string::npos); // no outline in OpenSCAD either
+}
+
+TEST_CASE("DxfLoader:the order of the entities doesn't matter", "[dxf-loader][pr224]") {
+    // A grid of 2 x 2 cells: the lines inside don't enclose anything of their own.
+    std::vector<std::string> lines;
+    for (int i = 0; i <= 2; ++i)
+        for (int j = 0; j < 2; ++j) {
+            lines.push_back(line(10 * j, 10 * i, 10 * (j + 1), 10 * i));
+            lines.push_back(line(10 * i, 10 * j, 10 * i, 10 * (j + 1)));
+        }
+    std::mt19937 random(1);
+    for (int n = 0; n < 60; ++n) {
+        std::shuffle(lines.begin(), lines.end(), random);
+        std::string entities;
+        for (const auto& text : lines)
+            entities += text;
+        const auto poly = loadEntities(entities);
+        REQUIRE(poly.error.empty());
+        CHECK(OutlineSize(poly).area == Approx(400));
+    }
+
+    // A point where many lines meet
+    std::string star;
+    for (int i = 0; i < 100; ++i)
+        star += line(0, 0, std::cos(i * 0.0628), std::sin(i * 0.0628));
+    CHECK_FALSE(loadEntities(star + kBox).paths.empty());
+}
+
+TEST_CASE("DxfLoader:arcs with absurd angles", "[dxf-loader][pr224]") {
+    // This used to convert a NaN to an int.
+    CHECK_FALSE(loadEntities(" 0 ARC 8 0 10 0 20 0 40 1e300 50 1e308 51 -1e308").error.empty());
 }

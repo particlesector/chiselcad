@@ -65,10 +65,15 @@ class FileWatcher {
     };
     static Version versionOf(const std::filesystem::path& file);
 
+    // Watches the folders of m_files, in place of the previous ones.
+    void watchFolders();
+
     std::filesystem::path m_script;
     Callback m_onChange;
     std::map<std::filesystem::path, Version> m_files;
     std::unique_ptr<FolderWatcher> m_folders;
+    // Folders of files that don't exist, and the folder above that is watched instead.
+    std::map<std::filesystem::path, std::filesystem::path> m_missingFolders;
     bool m_watching = false;
     bool m_check = false; // compare the files at the next poll(), even without an event
 };

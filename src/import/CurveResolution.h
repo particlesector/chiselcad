@@ -28,7 +28,10 @@ struct CurveResolution {
     int perArc(double r, double sweep) const {
         const double turns = std::fabs(sweep) / (2.0 * std::numbers::pi);
         // Minus a little, so that rounding errors don't add a segment to e.g. half a turn.
-        return std::max(1, static_cast<int>(std::ceil(perTurn(r) * turns - 1e-6)));
+        const double segments = std::ceil(perTurn(r) * turns - 1e-6);
+        // The first comparison is also false if the file's numbers were so large that this
+        // isn't a number.
+        return segments >= 1.0 ? static_cast<int>(std::min<double>(segments, kMaxSegments)) : 1;
     }
 
     // The segments of one Bezier curve.

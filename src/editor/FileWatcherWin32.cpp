@@ -16,7 +16,8 @@ FolderWatcher::~FolderWatcher() {
 
 bool FolderWatcher::add(const std::filesystem::path& folder) {
     const HANDLE handle = FindFirstChangeNotificationW(
-        folder.c_str(), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+        folder.c_str(), FALSE,
+        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
     if (handle == INVALID_HANDLE_VALUE)
         return false;
     m_handles.push_back(handle);

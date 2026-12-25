@@ -1,5 +1,6 @@
 #include "FileWatcher.h"
 
+#include <algorithm>
 #include <set>
 #include <system_error>
 #include <utility>
@@ -32,13 +33,35 @@ FileWatcher::Version FileWatcher::versionOf(const fs::path& file) {
     return version;
 }
 
+// The folder itself, or if there's none, the nearest one above it that exists.
+static fs::path existingFolder(fs::path folder) {
+    std::error_code ec;
+    while (!fs::is_directory(folder, ec) && folder != folder.parent_path())
+        folder = folder.parent_path();
+    return folder;
+}
+
 void FileWatcher::setFiles(const std::vector<fs::path>& files, Time readAt) {
     std::set<fs::path> paths{m_script};
     for (const auto& file : files)
         paths.insert(absolutePath(file));
 
-    // The new folders are watched before looking at the files, and the old ones for as
-    // long, so that no change is missed.
+    // The files that are new here are only looked at once their folders are watched, so
+    // that no change is missed.
+    auto known = std::exchange(m_files, {});
+    for (const auto& path : paths)
+        m_files.emplace(path, Version{});
+    watchFolders();
+    for (auto& [path, version] : m_files) {
+        if (const auto old = known.find(path); old != known.end())
+            version = old->second;
+        else if (const Version now = versionOf(path); now.time <= readAt)
+            version = now;
+    }
+}
+
+void FileWatcher::watchFolders() {
+    // The old ones are watched for as long as this takes.
     auto folders = std::make_unique<FolderWatcher>();
     std::map<fs::path, bool> added;
     const auto add = [&](const fs::path& folder) {
@@ -48,24 +71,23 @@ void FileWatcher::setFiles(const std::vector<fs::path>& files, Time readAt) {
         return it->second;
     };
     m_watching = true;
-    std::map<fs::path, Version> versions;
-    for (const auto& path : paths) {
+    m_missingFolders.clear();
+    for (const auto& [path, version] : m_files) {
+        const fs::path folder = path.parent_path();
+        const fs::path existing = existingFolder(folder);
+        bool watched = add(existing);
+        if (existing != folder) { // it could be created there
+            m_missingFolders.emplace(folder, existing);
+            watched = false;
+        }
         std::error_code ec;
-        bool watched = add(path.parent_path());
         if (const fs::path target = fs::canonical(path, ec); !ec) // behind a symbolic link
             watched = add(target.parent_path()) && watched;
-        if (const auto old = m_files.find(path); old != m_files.end()) {
-            versions.insert(*old);
-        } else {
-            const Version version = versionOf(path);
-            versions.emplace(path, version.time > readAt ? Version{} : version);
-        }
-        // A folder that isn't there can't be watched, which is no reason for a warning:
-        // libraries are looked for in several.
+        // No reason for a warning if there's no file: libraries are looked for in several
+        // folders.
         if (!watched && (path == m_script || versionOf(path) != Version{}))
             m_watching = false;
     }
-    m_files = std::move(versions);
     m_folders = std::move(folders);
     m_check = true;
 }
@@ -74,6 +96,11 @@ void FileWatcher::poll() {
     if (!m_folders->hasEvents() && !m_check)
         return;
     m_check = false;
+    // If a missing folder was created, or one of those above it, that has to be watched.
+    if (std::any_of(m_missingFolders.begin(), m_missingFolders.end(), [](const auto& missing) {
+            return existingFolder(missing.first) != missing.second;
+        }))
+        watchFolders();
     bool changed = false;
     for (auto& [path, known] : m_files) {
         // A deleted file is ignored: many programs save by replacing the old one.

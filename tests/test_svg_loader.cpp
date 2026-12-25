@@ -232,3 +232,44 @@ TEST_CASE("SvgLoader:unusual but valid XML", "[svg-loader][issue179]") {
     CHECK(poly.error.empty());
     CHECK(OutlineSize(poly).isBox(0, -2, 4, 0));
 }
+
+TEST_CASE("SvgLoader:classes, and radii in percent", "[svg-loader][pr224]") {
+    const std::string style = "<style>.a{stroke-width:4;fill:none} .a,.b{stroke-width:6}</style>";
+    for (const std::string classes : {"x&#9;a", "x\ta", "x\na\n", " a x"}) {
+        INFO(classes);
+        const auto poly = loadShapes(style + "<path class=\"" + classes + "\" d=\"M0 5H10\"/>");
+        CHECK(OutlineSize(poly).isBox(0, -8, 10, -2)); // the later rule wins
+    }
+    const auto circle = loadShapes(R"(<circle cx="100" cy="50" r="10%"/>)",
+                                   R"(width="200mm" height="100mm" viewBox="0 0 200 100")");
+    CHECK(OutlineSize(circle).maxX == Approx(100 + 15.8114));
+}
+
+TEST_CASE("SvgLoader:large files don't need much more memory", "[svg-loader][pr224]") {
+    // Many selectors that share many declarations: a copy for each would be 1.6 GB.
+    std::string selectors, declarations, curves = "M0 0";
+    for (int i = 0; i < 10'000; ++i) {
+        selectors += (i ? ",.c" : ".c") + std::to_string(i);
+        declarations += "color:#123456;x:y;";
+    }
+    const auto poly = loadShapes("<style>" + selectors + "{" + declarations +
+                                 "fill:none;stroke-width:2}</style>"
+                                 "<path class=\"c9999\" d=\"M0 5H10\"/>");
+    CHECK(OutlineSize(poly).isBox(0, -6, 10, -4));
+
+    // Stops at the limit, not after the whole path
+    for (int i = 0; i < 40'000; ++i)
+        curves += "c1 1 2 2 3 3";
+    SvgOptions options;
+    options.resolution.fn = 1000;
+    CHECK(loadShapes("<path d=\"" + curves + "\"/>", "", options).error ==
+          "SVG file has too many points");
+}
+
+TEST_CASE("SvgLoader:arcs with absurd angles", "[svg-loader][pr224]") {
+    // This used to convert a NaN to an int.
+    const auto poly = loadShapes(R"(<path d="M0 0A5 5 1e308 0 1 10 10L0 10Z"/>)");
+    REQUIRE(poly.error.empty());
+    // A triangle and half a circle: turning a circle doesn't change it.
+    CHECK(OutlineSize(poly).area == Approx(50 + 25 * 3.14159).epsilon(0.005));
+}

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <glm/glm.hpp>
 #include <iterator>
+#include <list>
 #include <numbers>
 #include <optional>
 #include <set>
@@ -257,8 +258,11 @@ struct SubPath {
 class PathBuilder {
   public:
     // `scale`: the size of a unit in millimetres
-    PathBuilder(const CurveResolution& resolution, double scale)
-        : m_resolution(resolution), m_scale(scale) {}
+    PathBuilder(const CurveResolution& resolution, double scale, std::size_t maxPoints)
+        : m_resolution(resolution), m_scale(scale), m_maxPoints(maxPoints) {}
+
+    // Whether it has more points than allowed. No more are added then.
+    bool isFull() const { return m_numPoints > m_maxPoints; }
 
     std::vector<SubPath> take() {
         finish(false);
@@ -273,8 +277,11 @@ class PathBuilder {
         // After a "Z", the next part starts where the last one did.
         if (m_points.empty())
             m_points.push_back(m_current);
-        m_points.push_back(p);
         m_current = p;
+        if (isFull())
+            return;
+        ++m_numPoints;
+        m_points.push_back(p);
     }
     void cubicTo(glm::dvec2 b, glm::dvec2 c, glm::dvec2 d) {
         const glm::dvec2 a = m_current;
@@ -346,6 +353,8 @@ class PathBuilder {
 
     CurveResolution m_resolution;
     double m_scale;
+    std::size_t m_maxPoints;
+    std::size_t m_numPoints = 0;
     std::vector<SubPath> m_subPaths;
     std::vector<glm::dvec2> m_points; // of the part that isn't finished
     glm::dvec2 m_current{0.0}, m_start{0.0};
@@ -369,7 +378,7 @@ void parsePath(std::string_view d, PathBuilder& path) {
         return true;
     };
 
-    while (!scanner.atEnd()) {
+    while (!scanner.atEnd() && !path.isFull()) {
         if (scanner.atLetter())
             command = scanner.next();
         const bool relative = std::islower(static_cast<unsigned char>(command)) != 0;
@@ -438,7 +447,8 @@ void parsePath(std::string_view d, PathBuilder& path) {
             const auto sweep = scanner.flag();
             if (!large || !sweep || !read(5, 7))
                 return;
-            path.arcTo({v[0], v[1]}, v[2] * kPi / 180.0, *large, *sweep, point(5));
+            path.arcTo({v[0], v[1]}, std::fmod(v[2], 360.0) * kPi / 180.0, *large, *sweep,
+                       point(5));
             break;
         }
         case 'Z':
@@ -545,7 +555,21 @@ class Drawing {
     SvgOptions m_options;
     std::vector<Element> m_elements; // in the order of the file
     std::unordered_map<std::string, std::size_t> m_byId;
-    std::unordered_map<std::string, std::string> m_rules; // declarations by selector
+    // What the style sheets say about each selector. The texts are in m_styleSheets.
+    static constexpr std::array<std::string_view, 11> kProperties{"display",
+                                                                  "visibility",
+                                                                  "fill",
+                                                                  "fill-rule",
+                                                                  "stroke-width",
+                                                                  "stroke-linecap",
+                                                                  "stroke-linejoin",
+                                                                  "stroke-miterlimit",
+                                                                  "clip-path",
+                                                                  "mask",
+                                                                  "transform"};
+    using Rule = std::array<std::string_view, kProperties.size()>;
+    std::unordered_map<std::string, Rule> m_rules;
+    std::list<std::string> m_styleSheets;
     c2::PathsD m_shapes; // clean: outlines are counterclockwise, and holes clockwise
     std::size_t m_numDrawn = 0;
     std::size_t m_numPoints = 0;
@@ -553,7 +577,8 @@ class Drawing {
 
     // The rules of a style sheet that apply to one class, id or type of elements. These
     // are the ones that drawing programs write.
-    void addRules(std::string css) {
+    void addRules(const std::string& text) {
+        std::string& css = m_styleSheets.emplace_back(text);
         for (std::size_t begin; (begin = css.find("/*")) != std::string::npos;) {
             const std::size_t end = css.find("*/", begin + 2);
             css.erase(begin, end == std::string::npos ? end : end + 2 - begin);
@@ -561,30 +586,39 @@ class Drawing {
         Scanner scanner(css);
         while (!scanner.atEnd()) {
             Scanner selectors(scanner.until('{'));
-            const std::string declarations(scanner.until('}'));
+            const std::string_view declarations = scanner.until('}');
+            Rule rule;
+            for (std::size_t i = 0; i < kProperties.size(); ++i)
+                rule[i] = findDeclaration(declarations, kProperties[i]);
             while (!selectors.atEnd()) {
                 const auto selector = trim(selectors.until(','));
-                if (!selector.empty())
-                    m_rules[std::string(selector)] += declarations + ";";
+                if (selector.empty())
+                    continue;
+                Rule& all = m_rules[std::string(selector)];
+                for (std::size_t i = 0; i < kProperties.size(); ++i)
+                    if (!rule[i].empty())
+                        all[i] = rule[i];
             }
         }
     }
 
-    // Empty if it isn't set for the element itself
+    // One of kProperties. Empty if it isn't set for the element itself
     std::string_view property(const Element& e, const std::string& name) const {
         if (const auto own = findDeclaration(e["style"], name); !own.empty())
             return own;
         if (!m_rules.empty()) {
+            const auto index = static_cast<std::size_t>(
+                std::find(kProperties.begin(), kProperties.end(), name) - kProperties.begin());
             const auto inRule = [&](const std::string& selector) {
                 const auto rule = m_rules.find(selector);
-                return rule == m_rules.end() ? std::string_view{}
-                                             : findDeclaration(rule->second, name);
+                return rule == m_rules.end() ? std::string_view{} : rule->second.at(index);
             };
             if (const auto value = inRule("#" + std::string(e["id"])); !value.empty())
                 return value;
             std::string_view classes = trim(e["class"]);
             while (!classes.empty()) {
-                const std::size_t end = std::min(classes.find(' '), classes.size());
+                const std::size_t end =
+                    std::min(classes.find_first_of(" \t\r\n\f"), classes.size());
                 const auto value = inRule("." + std::string(classes.substr(0, end)));
                 if (!value.empty())
                     return value;
@@ -754,11 +788,14 @@ class Drawing {
                 drawElement(used, m, *style, viewport, depth + 1);
             }
         } else if (style->visible) {
-            PathBuilder path(m_options.resolution, scaleOf(m));
+            PathBuilder path(m_options.resolution, scaleOf(m), kMaxPoints - m_numPoints);
+            // 100% of a length that is neither horizontal nor vertical
+            const double diagonal = glm::length(viewport) / std::numbers::sqrt2;
+            const double radius = length(e["r"], diagonal).value_or(0.0);
             if (e.tag == "rect")
                 addRect(e, path, {x("x"), y("y")}, {x("width"), y("height")}, viewport);
             else if (e.tag == "circle")
-                addEllipse(path, {x("cx"), y("cy")}, glm::dvec2(x("r")));
+                addEllipse(path, {x("cx"), y("cy")}, glm::dvec2(radius));
             else if (e.tag == "ellipse")
                 addEllipse(path, {x("cx"), y("cy")}, {x("rx"), y("ry")});
             else if (e.tag == "line")
@@ -767,6 +804,10 @@ class Drawing {
                 parsePath(e["d"], path);
             else
                 addPoints(path, numbersIn(e["points"]), e.tag == "polygon");
+            if (path.isFull()) {
+                error = "SVG file has too many points";
+                return;
+            }
             addShape(path.take(), m, *style, e.tag == "line");
         }
     }

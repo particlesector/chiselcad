@@ -370,68 +370,98 @@ void removeDuplicates(std::vector<Points>& all, double tolerance) {
     });
 }
 
-// Follows the pieces from end to end until there's no way on, starting where a chain
-// has to start: at an end that no other piece continues, or else at one where an odd
-// number of them meet. What is left after that are closed loops. Where several ways are
-// possible, all of them give the same area with the even-odd rule.
+// One of the two ends of a piece: 2 * i is the start of piece i, 2 * i + 1 its end.
+struct PieceEnd {
+    std::size_t id;
+    glm::dvec2 direction; // from there into the piece
+    glm::dvec2 other;     // the piece's other end
+};
+
+// Chooses which pieces continue each other at a point where several meet: those that go
+// on in the straightest line. If their number is odd, one of them ends there.
+void pairEnds(std::vector<PieceEnd> ends, std::vector<std::size_t>& partner) {
+    // The result mustn't depend on the order of the pieces in the file.
+    std::sort(ends.begin(), ends.end(), [](const PieceEnd& a, const PieceEnd& b) {
+        const auto key = [](const PieceEnd& e) {
+            return std::array{std::atan2(e.direction.y, e.direction.x), e.other.x, e.other.y};
+        };
+        return key(a) < key(b);
+    });
+    const auto pair = [&](const PieceEnd& a, const PieceEnd& b) {
+        partner[a.id] = b.id;
+        partner[b.id] = a.id;
+    };
+    // Where very many meet, each just goes with the one half way round.
+    if (ends.size() > 32) {
+        const std::size_t half = ends.size() / 2;
+        for (std::size_t i = 0; i < half; ++i)
+            pair(ends[i], ends[i + half]);
+        return;
+    }
+    struct Candidate {
+        double bend; // -1 is straight on, 1 is back
+        std::size_t a, b;
+    };
+    std::vector<Candidate> candidates;
+    for (std::size_t a = 0; a < ends.size(); ++a)
+        for (std::size_t b = a + 1; b < ends.size(); ++b)
+            candidates.push_back({glm::dot(ends[a].direction, ends[b].direction), a, b});
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const Candidate& a, const Candidate& b) { return a.bend < b.bend; });
+    std::vector<bool> taken(ends.size(), false);
+    for (const auto& c : candidates)
+        if (!taken[c.a] && !taken[c.b]) {
+            taken[c.a] = taken[c.b] = true;
+            pair(ends[c.a], ends[c.b]);
+        }
+}
+
+// Follows the pieces from end to end until there's no way on: first the chains, which
+// have two ends, and then what is left, which are closed loops.
 std::vector<Points> joinPieces(const std::vector<Points>& pieces, double tolerance) {
     PointIndex indexOf(tolerance);
-    std::vector<std::array<std::size_t, 2>> ends;
-    ends.reserve(pieces.size());
-    for (const auto& piece : pieces) {
-        const std::size_t first = indexOf(piece.front());
-        ends.push_back({first, indexOf(piece.back())});
+    std::vector<std::vector<PieceEnd>> at; // the ends at each point
+    const auto addEnd = [&](std::size_t id, glm::dvec2 end, glm::dvec2 next, glm::dvec2 other) {
+        const std::size_t point = indexOf(end);
+        at.resize(std::max(at.size(), point + 1));
+        const double length = glm::length(next - end);
+        at[point].push_back({id, length > 0.0 ? (next - end) / length : glm::dvec2(0.0), other});
+    };
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        const auto& piece = pieces[i];
+        addEnd(2 * i, piece.front(), piece[1], piece.back());
+        addEnd(2 * i + 1, piece.back(), piece[piece.size() - 2], piece.front());
     }
-    std::vector<std::vector<std::size_t>> at(indexOf.size()); // the pieces at each point
-    for (std::size_t i = 0; i < pieces.size(); ++i)
-        for (const std::size_t end : ends[i])
-            at[end].push_back(i);
 
-    std::vector<std::size_t> remaining; // how many of them aren't used yet
-    for (const auto& here : at)
-        remaining.push_back(here.size());
+    constexpr auto kNone = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> partner(2 * pieces.size(), kNone);
+    for (auto& ends : at)
+        pairEnds(std::move(ends), partner);
 
     std::vector<bool> used(pieces.size(), false);
     std::vector<Points> outlines;
-    const auto follow = [&](std::size_t point) {
+    const auto follow = [&](std::size_t end) {
         Points outline;
-        while (remaining[point] > 0) {
-            auto& candidates = at[point];
-            while (used[candidates.back()])
-                candidates.pop_back();
-            const std::size_t i = candidates.back();
-            used[i] = true;
-            --remaining[ends[i][0]];
-            --remaining[ends[i][1]];
-            const auto& piece = pieces[i];
+        while (end != kNone && !used[end / 2]) {
+            const auto& piece = pieces[end / 2];
+            used[end / 2] = true;
             // The next piece starts with the last point of this one.
             if (!outline.empty())
                 outline.pop_back();
-            if (ends[i][0] == point) {
+            if (end % 2 == 0)
                 outline.insert(outline.end(), piece.begin(), piece.end());
-                point = ends[i][1];
-            } else {
+            else
                 outline.insert(outline.end(), piece.rbegin(), piece.rend());
-                point = ends[i][0];
-            }
+            end = partner[end ^ 1];
         }
         if (outline.size() >= 3)
             outlines.push_back(std::move(outline));
     };
-
-    std::vector<std::size_t> starts;
-    for (std::size_t point = 0; point < at.size(); ++point)
-        if (at[point].size() == 1)
-            starts.push_back(point);
-    for (std::size_t point = 0; point < at.size(); ++point)
-        if (at[point].size() > 1 && at[point].size() % 2 == 1)
-            starts.push_back(point);
-    for (const std::size_t point : starts)
-        if (remaining[point] % 2 == 1) // else another chain has ended here
-            follow(point);
-    for (std::size_t point = 0; point < at.size(); ++point)
-        while (remaining[point] > 0)
-            follow(point);
+    for (std::size_t end = 0; end < partner.size(); ++end)
+        if (partner[end] == kNone)
+            follow(end);
+    for (std::size_t i = 0; i < pieces.size(); ++i)
+        follow(2 * i);
     return outlines;
 }
 

@@ -159,6 +159,31 @@ TEST_CASE("FileWatcher:watches the other files of a model", "[file-watcher][issu
     CHECK(changesSoon() == 1);
 }
 
+TEST_CASE("FileWatcher:notices a file in a folder that is created later", "[file-watcher][pr224]") {
+    const TempDir dir;
+    std::ofstream(dir.path / "model.scad") << "a";
+    const fs::path part = dir.path / "sub" / "deep" / "part.scad";
+    int changes = 0;
+    chisel::editor::FileWatcher watcher(dir.path / "model.scad", [&] { ++changes; });
+    watcher.setFiles({part}, fs::file_time_type::clock::now());
+    CHECK(watcher.isWatching());
+    const auto pollForAWhile = [&](int times) {
+        for (int i = 0; i < times && changes == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            watcher.poll();
+        }
+    };
+    pollForAWhile(5);
+    fs::create_directory(dir.path / "sub");
+    pollForAWhile(20);
+    fs::create_directory(dir.path / "sub" / "deep");
+    pollForAWhile(20);
+    CHECK(changes == 0);
+    std::ofstream(part) << "a";
+    pollForAWhile(200);
+    CHECK(changes == 1);
+}
+
 #ifndef _WIN32
 TEST_CASE("FileWatcher:notices a change behind a symbolic link", "[file-watcher][issue196]") {
     const TempDir dir;
