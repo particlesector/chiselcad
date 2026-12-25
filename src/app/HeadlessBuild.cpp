@@ -328,14 +328,11 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
 BuildResult runBuild(const std::filesystem::path& path, const ViewportState& viewport,
                      const BuildOptions& options, csg::MeshCache& cache,
                      const ProgressFn& onProgress, const AbortFn& shouldAbort) {
-    // How deep a script can recurse only depends on the stack, and the usual one of
-    // 8 MiB, or 1 MiB on Windows, isn't enough for e.g. a list of a few thousand elements.
-    constexpr std::size_t kStackSize = 256 * std::size_t{1024} * 1024;
     BuildResult result;
     // Nothing may escape: in the GUI this runs on a thread of its own, where an
     // exception ends the application.
     try {
-        chisel::util::runWithStack(kStackSize, [&] {
+        chisel::util::runWithStack(chisel::util::kScriptStackSize, [&] {
             runBuildSteps(result, path, viewport, options, cache, onProgress, shouldAbort);
         });
         return result;
@@ -366,6 +363,8 @@ std::string exportStl(const std::filesystem::path& outPath,
     if (!mergedIndices.empty())
         return io::exportBinaryStl(outPath, mergedVerts, mergedIndices);
     const auto count = std::min<std::size_t>(realIndexCount, indices.size());
+    if (count == 0)
+        return kNothingToExport;
     const std::vector<uint32_t> realIndices(indices.begin(),
                                             indices.begin() + static_cast<std::ptrdiff_t>(count));
     return io::exportBinaryStl(outPath, verts, realIndices);

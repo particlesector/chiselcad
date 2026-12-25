@@ -456,7 +456,9 @@ ends, and any others when the `Interpreter` is destroyed.
 `CsgEvaluator` ask `util::stackLeft()` at every level and stop with an error
 when little is left, because the stack that a level takes depends on the code
 around the call. `runBuild()` runs on a thread with a stack of 256 MiB, enough
-for tens of thousands of calls.
+for tens of thousands of calls. The lists and strings of a script may take 2 GiB
+in total (`Value::bytesInUse()`), which stops a recursion that never ends and
+appends to a list.
 
 **Arguments that can't be used**, like the text in `translate([1, "a", 2])`,
 are ignored as a whole, with a warning. `undef` counts as not given and is

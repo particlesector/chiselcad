@@ -839,6 +839,13 @@ void Interpreter::abortListTooLong(const SourceLoc& loc) {
     abortLimit(loc, "List has more than " + std::to_string(kMaxListElements) + " elements");
 }
 
+void Interpreter::abortOutOfMemory(const SourceLoc& loc) {
+    std::string message = "Lists and strings take more than 2 GiB of memory";
+    if (!m_callStack.empty())
+        message += "; does the recursion of function '" + m_callStack.back().name + "' end?";
+    abortLimit(loc, std::move(message));
+}
+
 // ---------------------------------------------------------------------------
 // echo() / assert() — shared by the statement and expression forms
 // ---------------------------------------------------------------------------
@@ -984,6 +991,10 @@ Value Interpreter::evaluate(const ExprNode& expr) {
     if (m_abort) return Value::undef();
     if (chisel::util::stackLeft() < kStackReserve) {
         abortStackFull(expr);
+        return Value::undef();
+    }
+    if (Value::bytesInUse() > kMaxValueBytes) {
+        abortOutOfMemory(locationOf(expr));
         return Value::undef();
     }
     try {

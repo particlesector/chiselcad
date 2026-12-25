@@ -433,7 +433,7 @@ void Application::loadStlFile(const std::filesystem::path& path) {
 void Application::exportStl() {
     if (m_meshVerts.empty()) return;
     if (m_realIndexCount == 0) {
-        m_exportError = "There is nothing to export: the model has no 3D objects";
+        m_exportError = app::kNothingToExport;
         return;
     }
     std::filesystem::path defaultName = m_state.scadPath.stem();

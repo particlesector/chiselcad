@@ -14,6 +14,7 @@
 #include "csg/CsgEvaluator.h"
 #include "lang/SourceLoader.h"
 #include "util/LibraryDirs.h"
+#include "util/Stack.h"
 
 #include <cstdio>
 #include <string>
@@ -28,7 +29,7 @@ static const char* levelWord(lang::DiagLevel lvl) {
     }
 }
 
-int main(int argc, char** argv) {
+static int run(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <file.scad>\n", argv[0]);
         return 2;
@@ -61,4 +62,11 @@ int main(int argc, char** argv) {
         std::printf("%s\n", msg.c_str());
 
     return 0;
+}
+
+int main(int argc, char** argv) {
+    // With the same stack as runBuild(), so that recursion can go equally deep
+    int status = 1;
+    util::runWithStack(util::kScriptStackSize, [&] { status = run(argc, argv); });
+    return status;
 }

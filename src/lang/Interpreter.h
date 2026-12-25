@@ -337,6 +337,7 @@ private:
     // Records an abort of kind Limit.
     void abortLimit(const SourceLoc& loc, std::string message);
     void abortListTooLong(const SourceLoc& loc);
+    void abortOutOfMemory(const SourceLoc& loc);
 
     std::vector<std::string> m_echoMessages; // see takeEchoMessages()
 
@@ -360,6 +361,11 @@ private:
     // comprehension: it's reset when the outermost one starts (m_listCompDepth ==
     // 0), and decremented for each element that collectListCompBody makes.
     static constexpr long long kMaxListElements = 10'000'000;
+
+    // The most memory that a script's lists and strings may take in total. Without
+    // this, a recursion that appends to a list and never ends would use up all of the
+    // memory before the stack is full, because every call holds a list of its own.
+    static constexpr std::int64_t kMaxValueBytes = std::int64_t{2} * 1024 * 1024 * 1024;
     long long m_listCompBudget = 0;
     int m_listCompDepth = 0;
 

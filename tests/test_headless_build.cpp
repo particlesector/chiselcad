@@ -991,3 +991,26 @@ TEST_CASE("runBuild: recursion has room for thousands of calls", "[headless][iss
     const auto endless = messagesOfSource("module m() m(); m();");
     CHECK(endless == std::vector<std::string>{"module recursion limit exceeded calling 'm'"});
 }
+
+TEST_CASE("runBuild: endless recursion with a growing value is an error, not out of memory",
+          "[headless][issue192]") {
+    for (const char* src :
+         {"function f(v) = 1 + f(concat(v, [1])); echo(f([]));",
+          "function f(s) = 1 + f(str(s, \"0123456789abcdef\")); echo(f(\"\"));"}) {
+        INFO(src);
+        const auto messages = messagesOfSource(src);
+        REQUIRE(messages.size() == 1);
+        CHECK(messages[0] == "Lists and strings take more than 2 GiB of memory; does the "
+                             "recursion of function 'f' end?");
+    }
+}
+
+TEST_CASE("exportStl: a model without 3D objects is an error", "[headless][issue183]") {
+    const auto path = std::filesystem::temp_directory_path() / "chiselcad_no_export_test.stl";
+    std::filesystem::remove(path);
+    for (const char* src : {"square(5);", "%cube(1);", "x = 1;"}) {
+        INFO(src);
+        CHECK(exportStl(buildSource(src), path) == kNothingToExport);
+        CHECK_FALSE(std::filesystem::exists(path));
+    }
+}

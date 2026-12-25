@@ -2241,3 +2241,19 @@ TEST_CASE("Interp:a function is printed with its body", "[interp][issue190]") {
         CHECK(evalVal("str(" + std::string(src) + ")").asString() == expected);
     }
 }
+
+TEST_CASE("Interp:the memory of lists and strings is counted while they exist", "[interp]") {
+    const auto before = Value::bytesInUse();
+    {
+        const Value text = Value::fromString(std::string(100'000, 'x'));
+        CHECK(Value::bytesInUse() - before >= 100'000);
+        const auto one = Value::bytesInUse();
+        const Value copy = text; // shared
+        CHECK(Value::bytesInUse() == one);
+        Value nested;
+        for (int i = 0; i < 1000; ++i) // deeper than a list frees recursively
+            nested = Value::fromVec({nested, Value::fromNumber(i)});
+        CHECK(Value::bytesInUse() - one >= 1000 * 2 * static_cast<int>(sizeof(Value)));
+    }
+    CHECK(Value::bytesInUse() == before);
+}

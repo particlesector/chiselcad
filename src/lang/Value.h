@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -38,9 +39,7 @@ struct Value {
     static Value fromNumber(double v) { return Value(Data(v)); }
     static Value fromBool(bool v) { return Value(Data(v)); }
     static Value fromVec(std::vector<Value> v);
-    static Value fromString(std::string s) {
-        return Value(Data(std::make_shared<const std::string>(std::move(s))));
-    }
+    static Value fromString(std::string s);
     static Value fromRange(double start, double step, double end) {
         return Value(Data(std::make_shared<const Range>(Range{start, step, end})));
     }
@@ -50,6 +49,10 @@ struct Value {
     static Value undef() { return {}; }
 
     Value() = default;
+
+    // About how many bytes the lists and strings made by the calling thread take at the
+    // moment. What several values share counts once.
+    static std::int64_t bytesInUse() { return s_bytesInUse; }
 
     // ---- Type queries -----------------------------------------------------
     Tag tag() const { return static_cast<Tag>(m_data.index()); }
@@ -72,7 +75,7 @@ struct Value {
         return v && *v;
     }
     const std::vector<Value>& asVec() const;
-    const std::string& asString() const { return shared<std::string>(); }
+    const std::string& asString() const;
     const Range& asRange() const { return shared<Range>(); }
     // Which FunctionLit to invoke, and the scope it was written in.
     const std::shared_ptr<ClosureEnv>& asClosure() const {
@@ -107,9 +110,25 @@ struct Value {
     }
 
   private:
+    // Adds to bytesInUse() while it exists.
+    class Counted {
+      public:
+        explicit Counted(std::size_t bytes) : m_bytes(static_cast<std::int64_t>(bytes)) {
+            s_bytesInUse += m_bytes;
+        }
+        ~Counted() { s_bytesInUse -= m_bytes; }
+        Counted(const Counted&) = delete;
+        Counted& operator=(const Counted&) = delete;
+
+      private:
+        std::int64_t m_bytes;
+    };
+    static inline thread_local std::int64_t s_bytesInUse = 0;
+
     struct List;
+    struct Text;
     using Data = std::variant<std::monostate, double, bool, std::shared_ptr<const List>,
-                              std::shared_ptr<const std::string>, std::shared_ptr<const Range>,
+                              std::shared_ptr<const Text>, std::shared_ptr<const Range>,
                               std::shared_ptr<ClosureEnv>>;
 
     explicit Value(Data data) : m_data(std::move(data)) {}
@@ -130,11 +149,31 @@ struct Value {
 struct Value::List {
     std::vector<Value> items;
 
-    explicit List(std::vector<Value> v) : items(std::move(v)) {}
+    Counted counted;
+
+    explicit List(std::vector<Value> v)
+        : items(std::move(v)), counted(sizeof(List) + items.capacity() * sizeof(Value)) {}
     ~List();
     List(const List&) = delete;
     List& operator=(const List&) = delete;
 };
+
+struct Value::Text {
+    std::string chars;
+    Counted counted;
+
+    explicit Text(std::string s) : chars(std::move(s)), counted(sizeof(Text) + chars.capacity()) {}
+};
+
+inline Value Value::fromString(std::string s) {
+    return Value(Data(std::make_shared<const Text>(std::move(s))));
+}
+
+inline const std::string& Value::asString() const {
+    static const std::string none;
+    const auto* v = std::get_if<std::shared_ptr<const Text>>(&m_data);
+    return v && *v ? (*v)->chars : none;
+}
 
 inline Value Value::fromVec(std::vector<Value> v) {
     return Value(Data(std::make_shared<const List>(std::move(v))));
