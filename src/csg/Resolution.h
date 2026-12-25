@@ -55,7 +55,8 @@ inline constexpr std::size_t kMaxExtrusionTriangles = 2'000'000;
 // How often a profile with this many points can be repeated along an extrusion: each time,
 // there are two triangles for each point.
 inline int maxExtrusionSteps(std::size_t profilePoints) {
-    const std::size_t steps = kMaxExtrusionTriangles / (2 * std::max<std::size_t>(profilePoints, 1));
+    const std::size_t steps =
+        kMaxExtrusionTriangles / (2 * std::max<std::size_t>(profilePoints, 1));
     return static_cast<int>(std::max<std::size_t>(steps, 1));
 }
 
@@ -76,6 +77,14 @@ inline int resolveTwistSlices(double r, double height, double twist, double fn, 
     const double byAngle = std::ceil(twist / std::max(fa, kMinResolution));
     const double bySize = std::ceil(arc / std::max(fs, kMinResolution));
     return std::max(minSlices, toResolutionCount(std::min(byAngle, bySize)));
+}
+
+// The number of slices for a linear_extrude() that scales x and y differently, so that its
+// sides are curved. `length` is the longest way of any point from the bottom to the top.
+// The same as in OpenSCAD 2021.01.
+inline int resolveScaleSlices(double length, double fn, double fs) {
+    const double slices = fn > 0.0 ? fn : std::ceil(length / std::max(fs, kMinResolution));
+    return std::max(1, toResolutionCount(slices));
 }
 
 } // namespace chisel::csg

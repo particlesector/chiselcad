@@ -493,6 +493,8 @@ Known differences from OpenSCAD 2021.01:
 - `import()` of a DXF file reads the arcs of polylines (bulges), the base point of a
   block and arrays of blocks, and it ignores an outline that is there twice. What it can't
   read, e.g. a `SPLINE`, is listed in a warning.
+- `linear_extrude()` with both a twist and different scales for x and y has enough slices
+  for both. In OpenSCAD only the twist counts.
 - Extrusions have at most two million triangles or so. Beyond that, the number of slices
   or segments is reduced, with a warning.
 

@@ -1055,6 +1055,23 @@ TEST_CASE("runBuild: extrusions have a limited number of triangles", "[headless]
     }
 }
 
+TEST_CASE("runBuild: different scales for x and y need several slices", "[headless][issue226]") {
+    const auto extrude = [](const std::string& args) {
+        return volumeOf("linear_extrude(10, " + args + ") polygon([[0,0], [10,0], [10,10]]);");
+    };
+    // The volumes of OpenSCAD 2021.01, which all depend on the number of slices
+    CHECK(extrude("scale = [2, 0.5]") == Approx(557.2917));
+    CHECK(extrude("scale = [1, 1.1]") == Approx(523.6111));
+    CHECK(extrude("scale = [5, 0.1]") == Approx(693.5605));
+    CHECK(extrude("scale = [2, 0.5], $fn = 50") == Approx(544.1667));
+    CHECK(extrude("scale = [2, 0.5], $fs = 0.5") == Approx(545.8333));
+    CHECK(extrude("scale = [2, 0.5], slices = 1") == Approx(666.6667));
+    CHECK(extrude("scale = [2, 0.5], twist = 90") == Approx(588.7481));
+    CHECK(extrude("scale = 2") == Approx(1166.6667));
+    // With a small twist, OpenSCAD has a single slice, and a volume of 672.
+    CHECK(extrude("scale = [2, 0.5], twist = 1") == Approx(557.3).epsilon(0.01));
+}
+
 // ---------------------------------------------------------------------------
 // BuildResult::files
 // ---------------------------------------------------------------------------
