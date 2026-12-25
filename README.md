@@ -89,6 +89,17 @@ live OpenSCAD binary on its own test corpus. What's left —
 non-STL export, and a few other known gaps — is tracked as
 [GitHub issues](https://github.com/particlesector/chiselcad/issues).
 
+### Libraries
+
+`include <>` and `use <>` look for a file next to the script first, and then in these
+folders, so that scripts using MCAD and other OpenSCAD libraries find them:
+
+1. the folders in the `OPENSCADPATH` environment variable
+2. OpenSCAD's folder for your libraries: `Documents\OpenSCAD\libraries` on Windows,
+   `~/.local/share/OpenSCAD/libraries` on Linux
+3. ChiselCAD's own: `%APPDATA%\.chiselcad\libraries` or `~/.chiselcad/libraries`
+4. the `libraries` folder of OpenSCAD, if it's installed in its usual place
+
 ---
 
 ## Download

@@ -1,5 +1,7 @@
 #include "DxfLoader.h"
 
+#include "util/PathUtf8.h"
+
 #include <cmath>
 #include <fstream>
 #include <optional>
@@ -62,7 +64,7 @@ RawPolygon2D loadDxfPaths(const std::filesystem::path& path, const std::string& 
 
     std::ifstream f(path);
     if (!f) {
-        out.error = "Cannot open file: " + path.string();
+        out.error = "Cannot open file: " + chisel::util::pathToUtf8(path);
         return out;
     }
 

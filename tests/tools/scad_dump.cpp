@@ -11,8 +11,10 @@
 //   WARNING: <message>
 //   ERROR: <message>
 //   ECHO: <message>
-#include "lang/SourceLoader.h"
 #include "csg/CsgEvaluator.h"
+#include "lang/SourceLoader.h"
+#include "util/LibraryDirs.h"
+
 #include <cstdio>
 #include <string>
 
@@ -33,7 +35,7 @@ int main(int argc, char** argv) {
     }
 
     std::filesystem::path path = argv[1];
-    lang::LoadedSource loaded = lang::loadSource(path);
+    lang::LoadedSource loaded = lang::loadSource(path, util::libraryDirs());
     auto& ast = loaded.result;
 
     for (const auto& d : loaded.diagnostics)

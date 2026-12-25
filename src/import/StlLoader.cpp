@@ -1,4 +1,7 @@
 #include "StlLoader.h"
+
+#include "util/PathUtf8.h"
+
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -98,7 +101,7 @@ static RawStlMesh loadAscii(std::ifstream& f) {
 RawStlMesh loadStlRaw(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f)
-        return {{}, {}, {}, "Cannot open file: " + path.string()};
+        return {{}, {}, {}, "Cannot open file: " + chisel::util::pathToUtf8(path)};
 
     // Read the 80-byte header and 4-byte triangle count
     char header[80] = {};
@@ -107,7 +110,7 @@ RawStlMesh loadStlRaw(const std::filesystem::path& path) {
     f.read(reinterpret_cast<char*>(&triCount), 4);
 
     if (!f)
-        return {{}, {}, {}, "File too small to be a valid STL: " + path.string()};
+        return {{}, {}, {}, "File too small to be a valid STL: " + chisel::util::pathToUtf8(path)};
 
     // Each binary triangle record is 12 (normal) + 3*12 (vertices) + 2 (attr)
     // bytes. Compute in a 64-bit type throughout — triCount is attacker/
@@ -138,7 +141,10 @@ RawStlMesh loadStlRaw(const std::filesystem::path& path) {
         f.close();
         std::ifstream tf(path);
         if (!tf)
-            return {{}, {}, {}, "Cannot re-open file for ASCII parsing: " + path.string()};
+            return {{},
+                    {},
+                    {},
+                    "Cannot re-open file for ASCII parsing: " + chisel::util::pathToUtf8(path)};
         return loadAscii(tf);
     }
 
@@ -148,7 +154,10 @@ RawStlMesh loadStlRaw(const std::filesystem::path& path) {
     // UINT32_MAX drives ~4 billion loop iterations and tens of GB of vector
     // growth before the stream's fail state is ever observed.
     if (expectedBinary > fileSize)
-        return {{}, {}, {}, "Binary STL triangle count exceeds file size: " + path.string()};
+        return {{},
+                {},
+                {},
+                "Binary STL triangle count exceeds file size: " + chisel::util::pathToUtf8(path)};
 
     return loadBinary(f, triCount);
 }

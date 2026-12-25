@@ -1,8 +1,11 @@
 #include "Camera.h"
-#include <GLFW/glfw3.h>
-#include <glm/gtc/matrix_transform.hpp>
+
+#include "DepthRange.h"
+
 #include <algorithm>
 #include <cmath>
+#include <GLFW/glfw3.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <limits>
 
 namespace chisel::render {
@@ -98,6 +101,11 @@ void Camera::fitToBounds(glm::vec3 minB, glm::vec3 maxB) {
     m_distance     = std::max(0.5f, m_distance);
 }
 
+void Camera::setSceneBounds(glm::vec3 minB, glm::vec3 maxB) {
+    m_sceneCentre = (minB + maxB) * 0.5f;
+    m_sceneRadius = glm::length(maxB - minB) * 0.5f;
+}
+
 glm::vec3 Camera::eye() const {
     // Z-up spherical coordinates: yaw = azimuth in XY plane, pitch = elevation
     float cx = std::cos(m_pitch) * std::cos(m_yaw);
@@ -117,7 +125,9 @@ glm::mat4 Camera::view() const {
 }
 
 glm::mat4 Camera::projection(float aspect) const {
-    glm::mat4 proj = glm::perspective(glm::radians(fovDeg), aspect, 0.1f, 10000.0f);
+    const DepthRange range =
+        depthRange(m_distance, glm::length(m_sceneCentre - eye()), m_sceneRadius);
+    glm::mat4 proj = glm::perspective(glm::radians(fovDeg), aspect, range.zNear, range.zFar);
     proj[1][1] *= -1.0f;  // Vulkan NDC has Y pointing down; GLM uses OpenGL convention
     return proj;
 }

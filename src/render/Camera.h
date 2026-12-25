@@ -27,6 +27,9 @@ public:
     // Fit camera to a world-space bounding box with padding
     void fitToBounds(glm::vec3 minB, glm::vec3 maxB);
 
+    // The box around everything shown. Nothing in it is clipped, however large it is.
+    void setSceneBounds(glm::vec3 minB, glm::vec3 maxB);
+
     // Shift the orbit target in the camera's right direction by worldAmount units.
     // Negative value shifts left (use to compensate for a left-side panel so the
     // mesh appears centered in the visible area rather than the full framebuffer).
@@ -51,6 +54,9 @@ private:
     float     m_yaw        = 0.0f;     // radians — azimuth, 0 = +X direction
     float     m_pitch      = 0.4f;     // radians — elevation
     glm::vec3 m_target     = {0, 0, 0};
+
+    glm::vec3 m_sceneCentre = {0, 0, 0};
+    float m_sceneRadius = 0.0f;
 
     bool      m_leftDown   = false;
     bool      m_rightDown  = false;

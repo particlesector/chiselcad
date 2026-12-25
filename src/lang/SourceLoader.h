@@ -26,12 +26,14 @@ struct LoadedSource {
     // which can't run until parsing succeeds) use this to resolve
     // SourceLoc::fileId back to a path, the same way lex/parse diagnostics
     // already carry filePath directly.
+    // The paths are UTF-8, like Diagnostic::filePath.
     std::vector<std::string> files;
 };
 
 // Reads, lexes, and parses `rootPath`, then recursively resolves every
 // include<>/use<> directive it (transitively) contains — each target path is
-// resolved relative to the directory of the file that references it.
+// resolved relative to the directory of the file that references it, or else to
+// the first of `libraryDirs` that has such a file.
 //
 // `use` loads the target as a library of its own, once however often it's used:
 // see ParseResult::uses. Two files may use each other.
@@ -48,6 +50,7 @@ struct LoadedSource {
 // a circular include, not infinite-looped; the same file included twice via
 // different, non-overlapping branches (a "diamond") is simply loaded twice,
 // matching OpenSCAD (there is no include-guard/dedup behavior).
-LoadedSource loadSource(const std::filesystem::path& rootPath);
+LoadedSource loadSource(const std::filesystem::path& rootPath,
+                        std::vector<std::filesystem::path> libraryDirs = {});
 
 } // namespace chisel::lang

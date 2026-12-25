@@ -8,8 +8,8 @@
 namespace chisel::editor {
 
 FileWatcher::FileWatcher(std::filesystem::path path, Callback onChange)
-    : m_path(std::move(path)), m_onChange(std::move(onChange))
-{
+    : m_path(std::filesystem::absolute(path)), // so that it has a parent_path()
+      m_onChange(std::move(onChange)) {
     std::error_code ec;
     m_lastWrite = std::filesystem::last_write_time(m_path, ec);
 
@@ -23,6 +23,10 @@ FileWatcher::FileWatcher(std::filesystem::path path, Callback onChange)
 FileWatcher::~FileWatcher() {
     if (m_watchFd >= 0)   { inotify_rm_watch(m_inotifyFd, m_watchFd); m_watchFd   = -1; }
     if (m_inotifyFd >= 0) { close(m_inotifyFd);                        m_inotifyFd = -1; }
+}
+
+bool FileWatcher::isWatching() const {
+    return m_watchFd >= 0;
 }
 
 void FileWatcher::poll() {

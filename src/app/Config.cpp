@@ -2,9 +2,13 @@
 #  define _CRT_SECURE_NO_WARNINGS
 #endif
 #include "Config.h"
-#include <nlohmann/json.hpp>
+
+#include "util/PathUtf8.h"
+
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 
 namespace chisel::app {
 
@@ -68,8 +72,23 @@ void Config::save(const std::filesystem::path& path) const {
         j["globalFa"]       = globalFa;
         j["fontSize"]            = fontSize;
         j["warnOverlappingRoots"] = warnOverlappingRoots;
-        std::ofstream f(path);
-        f << j.dump(2);
+        // A file name on Linux need not be valid UTF-8. That one is then not found at the
+        // next start, but the other settings are kept.
+        const std::string text = j.dump(2, ' ', false, json::error_handler_t::replace);
+
+        // If it's a symbolic link, the file that it points to is replaced.
+        const auto resolved = std::filesystem::canonical(path, ec);
+        const std::filesystem::path target = ec ? path : resolved;
+        std::filesystem::path temp = target;
+        temp += ".tmp";
+        std::ofstream f(temp);
+        f << text;
+        f.close();
+        if (!f) {
+            std::filesystem::remove(temp, ec);
+            throw std::runtime_error("can't write " + util::pathToUtf8(temp));
+        }
+        std::filesystem::rename(temp, target);
     } catch (const std::exception& e) {
         spdlog::warn("Config save failed: {}", e.what());
     }

@@ -40,6 +40,11 @@ private:
 
     void onFileChanged(const std::filesystem::path& path);
 
+    // Makes a script the current one: builds it, now and whenever it changes.
+    void openScript(const std::filesystem::path& path);
+    void setMeshBounds(const std::vector<render::Vertex>& verts);
+    void clearMesh();
+
     // ImGui drawing
     void drawMenuBar();
     void drawImGui();

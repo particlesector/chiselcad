@@ -1,5 +1,7 @@
 #include "ZipReader.h"
 
+#include "util/PathUtf8.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -143,7 +145,7 @@ ZipExtractResult zipExtractBySuffix(const std::filesystem::path& archivePath,
 
     std::ifstream f(archivePath, std::ios::binary);
     if (!f) {
-        out.error = "Cannot open file: " + archivePath.string();
+        out.error = "Cannot open file: " + chisel::util::pathToUtf8(archivePath);
         return out;
     }
     std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());

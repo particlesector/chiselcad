@@ -9,10 +9,12 @@
 // docs/roadmap.md v3.8/v3.9).
 //
 // Usage: scad_to_stl <file.scad> <out.stl>
-#include "lang/SourceLoader.h"
 #include "csg/CsgEvaluator.h"
-#include "csg/MeshEvaluator.h"
 #include "csg/MeshCache.h"
+#include "csg/MeshEvaluator.h"
+#include "lang/SourceLoader.h"
+#include "util/LibraryDirs.h"
+
 #include <cstdio>
 #include <fstream>
 #include <glm/glm.hpp>
@@ -49,7 +51,7 @@ int main(int argc, char** argv) {
     }
     std::filesystem::path path = argv[1];
 
-    lang::LoadedSource loaded = lang::loadSource(path);
+    lang::LoadedSource loaded = lang::loadSource(path, util::libraryDirs());
     auto& ast = loaded.result;
     for (const auto& d : loaded.diagnostics)
         if (d.level == lang::DiagLevel::Error) {

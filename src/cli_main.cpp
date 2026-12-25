@@ -9,7 +9,8 @@
 //   chiselcad_cli <file.scad> [--out mesh.stl] [--stats out.json|-]
 //
 // With neither --out nor --stats given, stats are printed to stdout (a
-// quick "does this file build" check). Exit code is 0 iff the build
+// quick "does this file build" check). With --out, the diagnostics are
+// printed to stderr. Exit code is 0 iff the build
 // succeeded with no Error-level diagnostics (BuildResult::ok()), 1
 // otherwise — so this composes directly into shell/CI conditionals.
 #include "app/BuildStats.h"
@@ -72,9 +73,12 @@ int main(int argc, char** argv) {
     bool outputFailed = false;
 
     if (!outStlPath.empty()) {
+        for (const auto& d : result.diags)
+            std::cerr << chisel::app::formatDiagnostic(d) << "\n";
         if (!result.ok()) {
             std::cerr << "Not exporting STL: build did not succeed ("
-                      << (result.errorMsg.empty() ? "see diagnostics" : result.errorMsg) << ")\n";
+                      << (result.errorMsg.empty() ? "see the errors above" : result.errorMsg)
+                      << ")\n";
         } else {
             auto err = chisel::app::exportStl(result, outStlPath);
             if (!err.empty()) {

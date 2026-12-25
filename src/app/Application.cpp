@@ -21,6 +21,7 @@
 #endif
 
 #include "editor/ExternalEditor.h"
+#include "util/PathUtf8.h"
 #include "util/ResourcePaths.h"
 
 namespace chisel::app {
@@ -42,33 +43,34 @@ static std::string formatCount(uint32_t n) {
 // ---------------------------------------------------------------------------
 static std::filesystem::path openFileDialog() {
 #ifdef _WIN32
-    char szFile[MAX_PATH] = {};
-    OPENFILENAMEA ofn{};
+    wchar_t szFile[MAX_PATH] = {};
+    OPENFILENAMEW ofn{};
     ofn.lStructSize  = sizeof(ofn);
     ofn.lpstrFile    = szFile;
-    ofn.nMaxFile     = sizeof(szFile);
-    ofn.lpstrFilter  = "Supported Files\0*.scad;*.stl\0OpenSCAD Files\0*.scad\0STL Files\0*.stl\0All Files\0*.*\0";
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFilter = L"Supported Files\0*.scad;*.stl\0OpenSCAD Files\0*.scad\0STL "
+                      L"Files\0*.stl\0All Files\0*.*\0";
     ofn.nFilterIndex = 1;
     ofn.Flags        = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameA(&ofn))
+    if (GetOpenFileNameW(&ofn))
         return std::filesystem::path(szFile);
 #endif
     return {};
 }
 
-static std::filesystem::path saveFileDialog(const std::string& defaultName) {
+static std::filesystem::path saveFileDialog(const std::filesystem::path& defaultName) {
 #ifdef _WIN32
-    char szFile[MAX_PATH] = {};
-    defaultName.copy(szFile, MAX_PATH - 1);
-    OPENFILENAMEA ofn{};
+    wchar_t szFile[MAX_PATH] = {};
+    defaultName.wstring().copy(szFile, MAX_PATH - 1);
+    OPENFILENAMEW ofn{};
     ofn.lStructSize  = sizeof(ofn);
     ofn.lpstrFile    = szFile;
-    ofn.nMaxFile     = sizeof(szFile);
-    ofn.lpstrFilter  = "STL Files\0*.stl\0All Files\0*.*\0";
-    ofn.lpstrDefExt  = "stl";
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFilter = L"STL Files\0*.stl\0All Files\0*.*\0";
+    ofn.lpstrDefExt = L"stl";
     ofn.nFilterIndex = 1;
     ofn.Flags        = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-    if (GetSaveFileNameA(&ofn))
+    if (GetSaveFileNameW(&ofn))
         return std::filesystem::path(szFile);
 #else
     (void)defaultName;
@@ -80,23 +82,29 @@ static std::filesystem::path saveFileDialog(const std::string& defaultName) {
 // ctor / dtor
 // ---------------------------------------------------------------------------
 Application::Application(std::filesystem::path scadPath) {
-    m_state.scadPath = std::move(scadPath);
+    // Absolute, because it's also saved for the next start, which may be in another
+    // folder.
+    if (!scadPath.empty())
+        m_state.scadPath = std::filesystem::absolute(scadPath);
     m_config = Config::load(Config::defaultPath());
     m_fontScale = kFontScales[std::clamp(m_config.fontSize, 0, 2)];
 }
 
 Application::~Application() {
-    if (m_window) {
+    // This also runs if the initialisation failed halfway. Each destroy() skips what
+    // isn't there, but all except the last one need a device.
+    if (m_ctx.device()) {
         vkDeviceWaitIdle(m_ctx.device());
         shutdownImGui();
         m_renderer.destroy(m_ctx.device());
         m_pipeline.destroy(m_ctx.device());
         m_swapchain.destroy(m_ctx.device());
         m_vma.destroy();
-        m_ctx.destroy();
-        glfwDestroyWindow(m_window);
-        glfwTerminate();
     }
+    m_ctx.destroy();
+    if (m_window)
+        glfwDestroyWindow(m_window);
+    glfwTerminate();
 }
 
 // ---------------------------------------------------------------------------
@@ -115,7 +123,7 @@ void Application::run() {
 
     // Restore last-opened file when none was provided on the command line
     if (m_state.scadPath.empty() && !m_config.lastFilePath.empty()) {
-        std::filesystem::path lastPath(m_config.lastFilePath);
+        std::filesystem::path lastPath = util::utf8ToPath(m_config.lastFilePath);
         std::error_code ec;
         if (std::filesystem::exists(lastPath, ec)) {
             m_state.scadPath = lastPath;
@@ -124,17 +132,13 @@ void Application::run() {
     }
 
     if (!m_state.scadPath.empty()) {
-        auto ext = m_state.scadPath.extension().string();
+        auto ext = util::pathToUtf8(m_state.scadPath.extension());
         for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
         if (ext == ".stl") {
             loadStlFile(m_state.scadPath);
         } else {
-            m_diagPanel.setScadPath(m_state.scadPath);
-            m_watcher = std::make_unique<editor::FileWatcher>(
-                m_state.scadPath,
-                [this](const auto& p) { onFileChanged(p); });
-            m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
+            openScript(m_state.scadPath);
         }
     }
 
@@ -154,21 +158,19 @@ void Application::run() {
         if (m_state.meshDirty.exchange(false) && !m_state.scadPath.empty())
             m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
 
-        if (auto result = m_meshBuilder.poll()) {
+        // The build of a script can end after an STL file was opened instead.
+        if (auto result = m_meshBuilder.poll(); result && !m_isStlFile) {
+            if (m_watcher && !m_watcher->isWatching()) {
+                lang::Diagnostic d;
+                d.level = lang::DiagLevel::Warning;
+                d.message = "Can't detect changes to this file; use File > Reload";
+                result->diags.push_back(std::move(d));
+            }
             m_diagPanel.setDiagnostics(result->diags);
             if (!result->verts.empty()) {
-                // Compute AABB for fit-to-view
-                glm::vec3 bmin{ 1e30f,  1e30f,  1e30f};
-                glm::vec3 bmax{-1e30f, -1e30f, -1e30f};
-                for (const auto& v : result->verts) {
-                    bmin = glm::min(bmin, v.pos);
-                    bmax = glm::max(bmax, v.pos);
-                }
-                m_meshBoundsMin  = bmin;
-                m_meshBoundsMax  = bmax;
-                m_hasMeshBounds  = true;
+                setMeshBounds(result->verts);
                 if (m_firstMesh) {
-                    m_camera.fitToBounds(bmin, bmax);
+                    fitToView();
                     m_firstMesh = false;
                 }
                 m_meshVerts      = result->verts;
@@ -177,6 +179,9 @@ void Application::run() {
                 m_mergedVerts = std::move(result->mergedVerts);
                 m_mergedIndices = std::move(result->mergedIndices);
                 m_renderer.uploadMesh(m_ctx, m_vma, result->verts, result->indices);
+            } else if (result->ok()) {
+                // After an error, the last good model stays. This one is just empty.
+                clearMesh();
             }
         }
 
@@ -224,7 +229,7 @@ void Application::run() {
     m_config.cameraTargetZ  = m_camera.target().z;
 
     // Persist last opened file
-    m_config.lastFilePath = m_state.scadPath.string();
+    m_config.lastFilePath = util::pathToUtf8(m_state.scadPath);
 
     m_config.save(Config::defaultPath());
 }
@@ -233,10 +238,18 @@ void Application::run() {
 // Init helpers
 // ---------------------------------------------------------------------------
 void Application::initWindow() {
-    glfwInit();
+    const auto check = [](bool ok, const char* what) {
+        if (ok)
+            return;
+        const char* reason = nullptr;
+        glfwGetError(&reason);
+        throw std::runtime_error(std::string(what) + ": " + (reason ? reason : "unknown error"));
+    };
+    check(glfwInit() == GLFW_TRUE, "Can't open a window");
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     m_window = glfwCreateWindow(m_config.windowWidth, m_config.windowHeight,
                                 "ChiselCAD", nullptr, nullptr);
+    check(m_window != nullptr, "Can't open a window");
     glfwSetWindowUserPointer(m_window, this);
     glfwSetScrollCallback(m_window, onScroll);
     glfwSetMouseButtonCallback(m_window, onMouseButton);
@@ -294,9 +307,13 @@ void Application::initImGui() {
 }
 
 void Application::shutdownImGui() {
-    ImGui_ImplVulkan_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
+    if (ImGui::GetCurrentContext()) {
+        if (ImGui::GetIO().BackendRendererUserData)
+            ImGui_ImplVulkan_Shutdown();
+        if (ImGui::GetIO().BackendPlatformUserData)
+            ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+    }
     if (m_imguiPool) {
         vkDestroyDescriptorPool(m_ctx.device(), m_imguiPool, nullptr);
         m_imguiPool = VK_NULL_HANDLE;
@@ -308,6 +325,38 @@ void Application::shutdownImGui() {
 // ---------------------------------------------------------------------------
 void Application::onFileChanged(const std::filesystem::path&) {
     m_state.meshDirty = true;
+}
+
+void Application::openScript(const std::filesystem::path& path) {
+    m_diagPanel.setScadPath(path);
+    m_watcher =
+        std::make_unique<editor::FileWatcher>(path, [this](const auto& p) { onFileChanged(p); });
+    if (!m_watcher->isWatching())
+        spdlog::warn("Can't detect changes to {}", util::pathToUtf8(path));
+    m_meshBuilder.requestBuild(path, currentViewport());
+}
+
+void Application::setMeshBounds(const std::vector<render::Vertex>& verts) {
+    glm::vec3 bmin{1e30f, 1e30f, 1e30f};
+    glm::vec3 bmax{-1e30f, -1e30f, -1e30f};
+    for (const auto& v : verts) {
+        bmin = glm::min(bmin, v.pos);
+        bmax = glm::max(bmax, v.pos);
+    }
+    m_meshBoundsMin = bmin;
+    m_meshBoundsMax = bmax;
+    m_hasMeshBounds = true;
+    m_camera.setSceneBounds(bmin, bmax);
+}
+
+void Application::clearMesh() {
+    m_meshVerts.clear();
+    m_meshIndices.clear();
+    m_realIndexCount = 0;
+    m_mergedVerts.clear();
+    m_mergedIndices.clear();
+    m_hasMeshBounds = false;
+    m_renderer.uploadMesh(m_ctx, m_vma, m_meshVerts, m_meshIndices);
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +385,7 @@ void Application::openFile() {
     auto path = openFileDialog();
     if (path.empty()) return;
 
-    auto ext = path.extension().string();
+    auto ext = util::pathToUtf8(path.extension());
     // lowercase the extension for comparison
     for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
@@ -349,10 +398,7 @@ void Application::openFile() {
     m_isStlFile      = false;
     m_state.scadPath = path;
     m_firstMesh      = true;
-    m_diagPanel.setScadPath(path);
-    m_watcher = std::make_unique<editor::FileWatcher>(
-        path, [this](const auto& p) { onFileChanged(p); });
-    m_meshBuilder.requestBuild(path, currentViewport());
+    openScript(path);
 }
 
 void Application::loadStlFile(const std::filesystem::path& path) {
@@ -376,26 +422,17 @@ void Application::loadStlFile(const std::filesystem::path& path) {
     m_mergedVerts.clear();
     m_mergedIndices.clear();
 
-    // Compute AABB and fit camera
-    glm::vec3 bmin{ 1e30f,  1e30f,  1e30f};
-    glm::vec3 bmax{-1e30f, -1e30f, -1e30f};
-    for (const auto& v : mesh.verts) {
-        bmin = glm::min(bmin, v.pos);
-        bmax = glm::max(bmax, v.pos);
-    }
-    m_meshBoundsMin = bmin;
-    m_meshBoundsMax = bmax;
-    m_hasMeshBounds = true;
-    m_camera.fitToBounds(bmin, bmax);
+    setMeshBounds(mesh.verts);
+    fitToView();
     m_firstMesh = false;
 
     m_renderer.uploadMesh(m_ctx, m_vma, mesh.verts, mesh.indices);
-    spdlog::info("Loaded STL: {} ({} triangles)", path.string(), m_stlTriCount);
+    spdlog::info("Loaded STL: {} ({} triangles)", util::pathToUtf8(path), m_stlTriCount);
 }
 
 void Application::exportStl() {
     if (m_meshVerts.empty()) return;
-    std::string defaultName = m_state.scadPath.stem().string();
+    std::filesystem::path defaultName = m_state.scadPath.stem();
     if (defaultName.empty()) defaultName = "export";
     defaultName += ".stl";
 
@@ -408,7 +445,7 @@ void Application::exportStl() {
         m_exportError = err;
         spdlog::error("STL export failed: {}", err);
     } else {
-        spdlog::info("Exported STL: {}", outPath.string());
+        spdlog::info("Exported STL: {}", util::pathToUtf8(outPath));
     }
 }
 
@@ -580,7 +617,7 @@ void Application::drawImGui() {
 
         ImGui::Begin("ChiselCAD");
 
-        ImGui::Text("File: %s", m_state.scadPath.filename().string().c_str());
+        ImGui::Text("File: %s", util::pathToUtf8(m_state.scadPath.filename()).c_str());
 
         if (m_isStlFile) {
             ImGui::TextDisabled("STL — view only");

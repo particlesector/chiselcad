@@ -1,6 +1,7 @@
 #include "SurfaceLoader.h"
 
 #include "util/PathSuffix.h"
+#include "util/PathUtf8.h"
 
 #include <algorithm>
 #include <fstream>
@@ -104,7 +105,7 @@ HeightGrid pngToGrid(const std::filesystem::path& path) {
     // above which already opens the same `path` correctly through ifstream.
     std::ifstream f(path, std::ios::binary);
     if (!f) {
-        grid.error = "Cannot open file: " + path.string();
+        grid.error = "Cannot open file: " + chisel::util::pathToUtf8(path);
         return grid;
     }
     std::vector<unsigned char> fileBytes((std::istreambuf_iterator<char>(f)),
@@ -116,7 +117,7 @@ HeightGrid pngToGrid(const std::filesystem::path& path) {
         stbi_load_from_memory(fileBytes.data(), static_cast<int>(fileBytes.size()), &width, &height,
                               &sourceChannels, STBI_rgb);
     if (!pixels) {
-        grid.error = "cannot decode PNG: " + path.string();
+        grid.error = "cannot decode PNG: " + chisel::util::pathToUtf8(path);
         return grid;
     }
 
@@ -151,7 +152,7 @@ RawSurfaceMesh loadSurfaceMesh(const std::filesystem::path& path, bool center, b
     } else {
         std::ifstream f(path);
         if (!f) {
-            out.error = "Cannot open file: " + path.string();
+            out.error = "Cannot open file: " + chisel::util::pathToUtf8(path);
             return out;
         }
         grid = parseGrid(f);

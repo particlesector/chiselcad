@@ -1,6 +1,7 @@
 #include "AmfLoader.h"
 
 #include "MiniXml.h"
+#include "util/PathUtf8.h"
 
 #include <fstream>
 
@@ -11,7 +12,7 @@ RawAmfMesh loadAmfMesh(const std::filesystem::path& path) {
 
     std::ifstream f(path, std::ios::binary);
     if (!f) {
-        out.error = "Cannot open file: " + path.string();
+        out.error = "Cannot open file: " + chisel::util::pathToUtf8(path);
         return out;
     }
     std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());

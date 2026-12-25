@@ -11,6 +11,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <system_error>
 #include <utility>
 
@@ -23,6 +24,9 @@ namespace {
 // ---------------------------------------------------------------------------
 class Loader {
   public:
+    explicit Loader(std::vector<std::filesystem::path> libraryDirs)
+        : m_libraryDirs(std::move(libraryDirs)) {}
+
     DiagList diagnostics;
     std::vector<std::string> fileTable; // SourceLoc::fileId -> path, in open order
     std::vector<FontFile> fontFiles;
@@ -41,7 +45,7 @@ class Loader {
 
         for (const auto& active : m_activeStack) {
             if (active == key) {
-                addError("circular include: " + path.string(), refLoc, refFile);
+                addError("circular include: " + chisel::util::pathToUtf8(path), refLoc, refFile);
                 return {};
             }
         }
@@ -50,14 +54,14 @@ class Loader {
         // Linux opens a directory like a file, and only fails to read it.
         if (!f.is_open() || std::filesystem::is_directory(path, ec)) {
             addError((isRoot ? "cannot open file: " : "cannot open included file: ") +
-                         path.string(),
+                         chisel::util::pathToUtf8(path) + searchedDirs(path),
                      refLoc, refFile);
             return {};
         }
         std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         f.close();
 
-        const std::string pathStr = path.string();
+        const std::string pathStr = chisel::util::pathToUtf8(path);
         const uint32_t fileId = static_cast<uint32_t>(fileTable.size());
         fileTable.push_back(pathStr);
 
@@ -88,8 +92,40 @@ class Loader {
     }
 
   private:
+    std::vector<std::filesystem::path> m_libraryDirs;
+    std::set<std::filesystem::path> m_notFound;       // what findFile() returned for lack of a file
     std::vector<std::filesystem::path> m_activeStack; // cycle detection
     std::map<std::filesystem::path, const ParseResult*> m_libraryAt;
+
+    // The file that include<name> or use<name> in a file in `baseDir` refers to. If
+    // there's none, the path in `baseDir`, for the error message.
+    std::filesystem::path findFile(const std::filesystem::path& baseDir,
+                                   const std::filesystem::path& name) {
+        const auto isFile = [](const std::filesystem::path& path) {
+            std::error_code ec;
+            return std::filesystem::exists(path, ec) && !std::filesystem::is_directory(path, ec);
+        };
+        const std::filesystem::path local = baseDir / name;
+        if (name.has_root_path() || isFile(local))
+            return local;
+        for (const auto& dir : m_libraryDirs)
+            if (isFile(dir / name))
+                return dir / name;
+        m_notFound.insert(local);
+        return local;
+    }
+
+    // For the error message about a file that couldn't be opened: where else it was
+    // looked for, if anywhere.
+    std::string searchedDirs(const std::filesystem::path& path) const {
+        std::string text;
+        if (!m_notFound.contains(path))
+            return text;
+        for (const auto& dir : m_libraryDirs)
+            text += (text.empty() ? " (library folders searched: " : ", ") +
+                    chisel::util::pathToUtf8(dir);
+        return text.empty() ? text : text + ")";
+    }
 
     // The file at `path`, loaded as a library. Two files can use each other, so
     // it's registered before anything it uses is loaded.
@@ -123,7 +159,9 @@ class Loader {
         if (stmt.kind == IncludeStmt::Kind::Include)
             addError("a font can't be included; write use <" + stmt.path + ">", stmt.loc, filePath);
         else if (std::error_code ec; !std::filesystem::is_regular_file(path, ec))
-            addDiag(DiagLevel::Warning, "cannot open font: " + path.string(), stmt.loc, filePath);
+            addDiag(DiagLevel::Warning,
+                    "cannot open font: " + chisel::util::pathToUtf8(path) + searchedDirs(path),
+                    stmt.loc, filePath);
         else
             fontFiles.push_back({path, stmt.loc});
     }
@@ -182,7 +220,7 @@ class Loader {
         std::vector<IncludeStmt> includes = std::move(result.includes);
         result.includes.clear();
 
-        const std::string selfPathStr = selfPath.string();
+        const std::string selfPathStr = chisel::util::pathToUtf8(selfPath);
         const std::filesystem::path baseDir = selfPath.parent_path();
 
         // How many items earlier includes in this same file have already
@@ -192,7 +230,8 @@ class Loader {
         size_t rootsOffset = 0, assignOffset = 0, moduleOffset = 0, functionOffset = 0;
 
         for (const auto& inc : includes) {
-            std::filesystem::path childPath = baseDir / chisel::util::utf8ToPath(inc.path);
+            const std::filesystem::path childPath =
+                findFile(baseDir, chisel::util::utf8ToPath(inc.path));
             if (chisel::util::isFontFile(childPath)) {
                 addFont(childPath, inc, selfPathStr);
                 continue;
@@ -231,10 +270,11 @@ class Loader {
 
 } // namespace
 
-LoadedSource loadSource(const std::filesystem::path& rootPath) {
-    Loader loader;
+LoadedSource loadSource(const std::filesystem::path& rootPath,
+                        std::vector<std::filesystem::path> libraryDirs) {
+    Loader loader(std::move(libraryDirs));
     LoadedSource out;
-    out.result = loader.loadFile(rootPath, /*isRoot=*/true, {}, rootPath.string());
+    out.result = loader.loadFile(rootPath, /*isRoot=*/true, {}, chisel::util::pathToUtf8(rootPath));
     for (const auto& library : loader.libraries)
         loader.resolve(*library);
     loader.resolve(out.result);
