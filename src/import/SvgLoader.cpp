@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <clipper2/clipper.h>
 #include <cmath>
 #include <fstream>
 #include <glm/glm.hpp>
@@ -18,6 +17,15 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4702) // unreachable code, in Clipper's own functions
+#endif
+#include <clipper2/clipper.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 namespace chisel::io {
 
