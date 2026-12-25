@@ -93,11 +93,15 @@ void FileWatcher::watchFolders() {
 }
 
 void FileWatcher::poll() {
-    if (!m_folders->hasEvents() && !m_check)
+    const bool hasEvents = m_folders->hasEvents();
+    if (!hasEvents && !m_check)
         return;
     m_check = false;
-    // If a missing folder was created, or one of those above it, that has to be watched.
-    if (std::any_of(m_missingFolders.begin(), m_missingFolders.end(), [](const auto& missing) {
+    // A folder that is deleted isn't watched any more, even if it's created again, so any
+    // event is a reason to start anew. So is a missing folder that was created just before
+    // the one above it was watched.
+    if (hasEvents ||
+        std::any_of(m_missingFolders.begin(), m_missingFolders.end(), [](const auto& missing) {
             return existingFolder(missing.first) != missing.second;
         }))
         watchFolders();

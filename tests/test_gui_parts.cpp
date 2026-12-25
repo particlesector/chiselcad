@@ -184,6 +184,33 @@ TEST_CASE("FileWatcher:notices a file in a folder that is created later", "[file
     CHECK(changes == 1);
 }
 
+TEST_CASE("FileWatcher:watches a folder that is deleted and created again",
+          "[file-watcher][pr224]") {
+    const TempDir dir;
+    const fs::path part = dir.path / "sub" / "part.scad";
+    std::ofstream(dir.path / "model.scad") << "a";
+    fs::create_directory(dir.path / "sub");
+    std::ofstream(part) << "a";
+    int changes = 0;
+    chisel::editor::FileWatcher watcher(dir.path / "model.scad", [&] { ++changes; });
+    watcher.setFiles({part}, fs::file_time_type::clock::now() + std::chrono::hours(1));
+    const auto pollForAWhile = [&](int times) {
+        for (int i = 0; i < times && changes == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            watcher.poll();
+        }
+    };
+    pollForAWhile(5);
+    fs::remove_all(dir.path / "sub");
+    pollForAWhile(20);
+    fs::create_directory(dir.path / "sub");
+    pollForAWhile(20);
+    CHECK(changes == 0);
+    std::ofstream(part) << "bb";
+    pollForAWhile(200);
+    CHECK(changes == 1);
+}
+
 #ifndef _WIN32
 TEST_CASE("FileWatcher:notices a change behind a symbolic link", "[file-watcher][issue196]") {
     const TempDir dir;
