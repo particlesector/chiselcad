@@ -7,6 +7,9 @@
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
 
+#include "OutlineSize.h"
+
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
@@ -1012,5 +1015,42 @@ TEST_CASE("exportStl: a model without 3D objects is an error", "[headless][issue
         INFO(src);
         CHECK(exportStl(buildSource(src), path) == kNothingToExport);
         CHECK_FALSE(std::filesystem::exists(path));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extrusions
+// ---------------------------------------------------------------------------
+TEST_CASE("runBuild: the walls of a twisted extrusion don't fold outwards", "[headless][issue205]") {
+    // Within 1% of OpenSCAD 2021.01's volumes, measured there
+    CHECK(volumeOf("linear_extrude(10, twist = 30, slices = 2)"
+                   " difference() { translate([-1, -1]) square(10); square(8); }") ==
+          Approx(387).epsilon(0.01));
+    CHECK(volumeOf("linear_extrude(20, twist = 360, slices = 10)"
+                   " difference() { circle(10, $fn = 20); circle(8, $fn = 20); }") ==
+          Approx(2152).epsilon(0.01));
+    // Both ways round alike
+    CHECK(volumeOf("linear_extrude(10, twist = 50, slices = 3) translate([2, 0]) square(5);") ==
+          Approx(volumeOf("linear_extrude(10, twist = -50, slices = 3)"
+                          " mirror([1, 0]) translate([2, 0]) square(5);")));
+    // Down to a point: a third of the prism
+    CHECK(volumeOf("linear_extrude(9, twist = 90, scale = 0, slices = 200)"
+                   " square(4, center = true);") == Approx(48).epsilon(0.01));
+}
+
+TEST_CASE("runBuild: extrusions have a limited number of triangles", "[headless][issue221]") {
+    for (const std::string source :
+         {"rotate_extrude($fn = 3000) translate([2, 0]) circle(1, $fn = 3000);",
+          "linear_extrude(1, twist = 10, slices = 100000) circle(1, $fn = 100);"}) {
+        INFO(source);
+        const TempFile file(source, ".scad");
+        chisel::csg::MeshCache cache;
+        const BuildResult result = runBuild(file.path, {}, {}, cache);
+        CHECK(result.ok());
+        CHECK(result.triCount > 100'000);
+        CHECK(result.triCount <= 2'100'000);
+        REQUIRE(result.diags.size() == 1);
+        CHECK(result.diags[0].level == chisel::lang::DiagLevel::Warning);
+        CHECK(result.diags[0].message.find("limited to") != std::string::npos);
     }
 }

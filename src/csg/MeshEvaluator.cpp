@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <functional>
 #include <glm/glm.hpp>
+#include <manifold/polygon.h>
 #include <new>
 #include <string>
 #include <utility>
@@ -493,6 +494,116 @@ static void mirrorX(manifold::Polygons& polys) {
     }
 }
 
+// Extrudes a profile that is turned by `twist` degrees and scaled by `scaleTop` on the way
+// up. The sides then consist of quads that aren't flat, and it matters which diagonal
+// divides them into triangles. This is the shorter one, as in OpenSCAD. If both have the
+// same length, because the edge points at the axis, it's the one that makes the polygon
+// (or hole) larger. Manifold's Extrude() always takes the same one, with which long walls
+// bulge out if there are few slices.
+static manifold::Manifold extrudeTwisted(const manifold::Polygons& polys, double height,
+                                         int numSlices, double twist, manifold::vec2 scaleTop) {
+    scaleTop = {std::max(scaleTop.x, 0.0), std::max(scaleTop.y, 0.0)};
+    // Then the last layer is one point for each polygon.
+    const bool isCone = scaleTop.x == 0.0 && scaleTop.y == 0.0;
+
+    manifold::MeshGL64 mesh;
+    mesh.numProp = 3;
+    std::size_t layerSize = 0;
+    for (const auto& poly : polys)
+        layerSize += poly.size();
+    const auto slices = static_cast<std::size_t>(numSlices);
+    mesh.vertProperties.reserve((slices + 1) * layerSize * 3);
+    mesh.triVerts.reserve((2 * slices + 2) * layerSize * 3);
+
+    const auto vertex = [&](std::size_t i) {
+        const double* v = &mesh.vertProperties[i * 3];
+        return manifold::vec3(v[0], v[1], v[2]);
+    };
+    const auto addTriangle = [&](std::size_t a, std::size_t b, std::size_t c) {
+        mesh.triVerts.insert(mesh.triVerts.end(), {a, b, c});
+    };
+
+    for (std::size_t layer = 0; layer <= slices; ++layer) {
+        const double t = static_cast<double>(layer) / numSlices;
+        const double angle = twist * t;
+        const double c = manifold::cosd(angle);
+        const double s = manifold::sind(angle);
+        const double sx = 1.0 + (scaleTop.x - 1.0) * t, sy = 1.0 + (scaleTop.y - 1.0) * t;
+        if (layer == slices && isCone)
+            break;
+        for (const auto& poly : polys)
+            for (const auto& pt : poly) {
+                // Turned first, then scaled, as in OpenSCAD
+                mesh.vertProperties.insert(
+                    mesh.vertProperties.end(),
+                    {sx * (c * pt.x - s * pt.y), sy * (s * pt.x + c * pt.y), height * t});
+            }
+    }
+
+    std::size_t first = 0; // the polygon's first point in its layer
+    for (std::size_t p = 0; p < polys.size(); ++p) {
+        const std::size_t n = polys[p].size();
+        double area = 0.0; // twice that, and negative for a hole
+        for (std::size_t i = 0; i < n; ++i)
+            area += manifold::la::cross(polys[p][i], polys[p][(i + 1) % n]);
+        for (std::size_t layer = 0; layer < slices; ++layer) {
+            const std::size_t below = layer * layerSize + first, above = below + layerSize;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::size_t j = (i + 1) % n;
+                if (isCone && layer + 1 == slices) {
+                    addTriangle(below + i, below + j, slices * layerSize + p);
+                    continue;
+                }
+                const auto a = vertex(below + i), b = vertex(below + j);
+                const auto c = vertex(above + j), d = vertex(above + i);
+                const double ac = manifold::la::length2(c - a);
+                const double bd = manifold::la::length2(d - b);
+                bool useAC = ac < bd;
+                if (std::fabs(ac - bd) <= 1e-6 * (ac + bd)) {
+                    // Whether the ridge between a and c is above the plane through the others
+                    const bool bulgesOut =
+                        manifold::la::dot(manifold::la::cross(b - a, c - a), d - a) < 0.0;
+                    useAC = bulgesOut == (area > 0.0);
+                }
+                if (useAC) {
+                    addTriangle(below + i, below + j, above + j);
+                    addTriangle(below + i, above + j, above + i);
+                } else {
+                    addTriangle(below + i, below + j, above + i);
+                    addTriangle(below + j, above + j, above + i);
+                }
+            }
+        }
+        first += n;
+    }
+    if (isCone)
+        for (std::size_t p = 0; p < polys.size(); ++p)
+            mesh.vertProperties.insert(mesh.vertProperties.end(), {0.0, 0.0, height});
+
+    // The profile has the same triangles at both ends.
+    for (const auto& triangle : manifold::Triangulate(polys)) {
+        const auto a = static_cast<std::size_t>(triangle[0]);
+        const auto b = static_cast<std::size_t>(triangle[1]);
+        const auto c = static_cast<std::size_t>(triangle[2]);
+        addTriangle(a, c, b);
+        if (!isCone)
+            addTriangle(slices * layerSize + a, slices * layerSize + b, slices * layerSize + c);
+    }
+    return manifold::Manifold(mesh);
+}
+
+int MeshEvaluator::limitSteps(int count, std::size_t profilePoints, const char* what) {
+    const int limit = maxExtrusionSteps(profilePoints);
+    if (count <= limit)
+        return count;
+    chisel::lang::Diagnostic d;
+    d.level = chisel::lang::DiagLevel::Warning;
+    d.message = std::string(what) + " is limited to " + std::to_string(limit) +
+                ", because the profile has " + std::to_string(profilePoints) + " points";
+    m_diags.push_back(std::move(d));
+    return limit;
+}
+
 // ---------------------------------------------------------------------------
 // evalExtrusion — convert a CsgExtrusion node to a 3-D Manifold
 // ---------------------------------------------------------------------------
@@ -536,37 +647,26 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // it's OpenSCAD's dedicated knob for this and should be honored even
         // when the caller also set $fn for an unrelated reason (e.g. a
         // sibling circle() in the same file).
-        // nDivs is Manifold's count: the cross-sections between the two ends,
-        // so one less than the number of slices.
-        int nDivs = 0;
+        const manifold::Polygons polys = cs.ToPolygons();
+        int numSlices = 1;
         if (slices > 0.0)
-            nDivs = std::max(1, toResolutionCount(slices)) - 1;
+            numSlices = std::max(1, toResolutionCount(slices));
         else if (twist != 0.0) {
             double r = 0.0;
-            for (const auto& poly : cs.ToPolygons())
+            for (const auto& poly : polys)
                 for (const auto& pt : poly)
-                    r = std::max(r,
-                                 std::hypot(static_cast<double>(pt.x), static_cast<double>(pt.y)));
-            nDivs = resolveTwistSlices(r, height, twist, fn, fa, fs) - 1;
+                    r = std::max(r, std::hypot(pt.x, pt.y));
+            numSlices = resolveTwistSlices(r, height, twist, fn, fa, fs);
         }
+        numSlices = limitSteps(numSlices, cs.NumVert(), "linear_extrude(): the number of slices");
         bool   center = (getP("center", 0.0) != 0.0);
 
-        // Each side face of a twisted slice is a non-planar quad, so its
-        // volume depends on which diagonal splits it. OpenSCAD chooses one
-        // per quad: for a simple profile around the axis, the one bulging
-        // outwards. Manifold always uses the same one, which bulges outwards
-        // only for a positive twist, so for a negative twist extrude the
-        // mirror image instead. (Off-axis or scaled profiles still differ
-        // slightly from OpenSCAD.)
-        manifold::Polygons polys = cs.ToPolygons();
-        const bool mirror = twist < 0.0;
-        if (mirror)
-            mirrorX(polys);
-        result =
-            manifold::Manifold::Extrude(polys, static_cast<float>(height), nDivs,
-                                        static_cast<float>(std::fabs(twist)), {scaleX, scaleY});
-        if (mirror)
-            result = result.Mirror({1.0, 0.0, 0.0});
+        // A straight side consists of flat quads, for which Manifold's own function will do.
+        if (twist == 0.0 && scaleX == scaleY)
+            result = manifold::Manifold::Extrude(polys, static_cast<float>(height), numSlices - 1,
+                                                 0.0, {scaleX, scaleY});
+        else
+            result = extrudeTwisted(polys, height, numSlices, twist, {scaleX, scaleY});
 
         if (center)
             result = result.Translate({0.0f, 0.0f,
@@ -660,6 +760,8 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // produced degenerate/empty geometry here for a small-enough angle,
         // not just an imprecise tessellation.
         segs = std::max(3, static_cast<int>(segs * std::fabs(angle) / 360.0));
+        segs = std::max(3, limitSteps(segs, cs.NumVert(),
+                                      "rotate_extrude(): the number of segments"));
 
         // Manifold::Revolve() winds its side faces correctly for a
         // positive sweep but comes out inside-out (negative volume) for a
