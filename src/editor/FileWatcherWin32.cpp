@@ -1,50 +1,37 @@
 #if defined(_WIN32)
 #include "FileWatcher.h"
-#include <system_error>
 
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 
 namespace chisel::editor {
 
-FileWatcher::FileWatcher(std::filesystem::path path, Callback onChange)
-    : m_path(std::filesystem::absolute(path)), // so that it has a parent_path()
-      m_onChange(std::move(onChange)) {
-    std::error_code ec;
-    m_lastWrite = std::filesystem::last_write_time(m_path, ec);
+FolderWatcher::FolderWatcher() = default;
 
-    // Open a handle to the directory containing the file for change notification
-    std::filesystem::path dir = m_path.parent_path();
-    m_handle = FindFirstChangeNotificationW(
-        dir.wstring().c_str(),
-        FALSE,
-        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+FolderWatcher::~FolderWatcher() {
+    for (HANDLE handle : m_handles)
+        FindCloseChangeNotification(handle);
 }
 
-FileWatcher::~FileWatcher() {
-    if (m_handle && m_handle != INVALID_HANDLE_VALUE) {
-        FindCloseChangeNotification(static_cast<HANDLE>(m_handle));
-        m_handle = nullptr;
-    }
+bool FolderWatcher::add(const std::filesystem::path& folder) {
+    const HANDLE handle = FindFirstChangeNotificationW(
+        folder.c_str(), FALSE,
+        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    m_handles.push_back(handle);
+    return true;
 }
 
-bool FileWatcher::isWatching() const {
-    return m_handle && m_handle != INVALID_HANDLE_VALUE;
-}
-
-void FileWatcher::poll() {
-    if (!m_handle || m_handle == INVALID_HANDLE_VALUE) return;
-
-    DWORD result = WaitForSingleObject(static_cast<HANDLE>(m_handle), 0);
-    if (result == WAIT_OBJECT_0) {
-        std::error_code ec;
-        auto t = std::filesystem::last_write_time(m_path, ec);
-        if (!ec && t != m_lastWrite) {
-            m_lastWrite = t;
-            m_onChange(m_path);
+bool FolderWatcher::hasEvents() {
+    bool any = false;
+    for (HANDLE handle : m_handles)
+        if (WaitForSingleObject(handle, 0) == WAIT_OBJECT_0) {
+            any = true;
+            FindNextChangeNotification(handle);
         }
-        FindNextChangeNotification(static_cast<HANDLE>(m_handle));
-    }
+    return any;
 }
 
 } // namespace chisel::editor

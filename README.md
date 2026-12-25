@@ -111,6 +111,9 @@ run `chiselcad` (or `chiselcad_cli` for headless `.scad` → STL conversion).
 ChiselCAD is still early/prerelease software — see [Project Status](#project-status)
 below.
 
+On Linux, **File → Open** and **File → Export STL** need `zenity` or `kdialog`. Most
+desktops come with one of them.
+
 ## Building
 
 ### Prerequisites
@@ -142,7 +145,9 @@ All resolved via vcpkg:
 | Vulkan + VMA | GPU rendering |
 | GLFW | Window + input |
 | ImGui (docking) | UI |
+| portable-file-dialogs | File dialogs (not on Windows) |
 | Manifold | CSG boolean operations |
+| Clipper2 | 2D boolean operations and strokes |
 | GLM | Math |
 | spdlog | Logging |
 | nlohmann-json | Config |
@@ -153,8 +158,8 @@ All resolved via vcpkg:
 ## VS Code Workflow
 
 1. Open a `.scad` file in VS Code
-2. Launch ChiselCAD and click **File → Watch File** (or pass the path as an argument)
-3. ChiselCAD monitors the file — every save triggers an instant re-evaluation
+2. Launch ChiselCAD and open it with **File → Open** (or pass the path as an argument)
+3. ChiselCAD monitors the file, and those it includes, uses or imports — every save triggers an instant re-evaluation
 4. Errors appear in ChiselCAD's diagnostics panel with file/line/column — click to jump
 
 A full LSP extension for VS Code is planned (see [docs/roadmap.md](docs/roadmap.md)).

@@ -28,6 +28,10 @@ struct LoadedSource {
     // already carry filePath directly.
     // The paths are UTF-8, like Diagnostic::filePath.
     std::vector<std::string> files;
+
+    // Every file that the result depends on: those above, the fonts, and also the places
+    // where a file was looked for in vain, as it would be used if it appeared there.
+    std::vector<std::filesystem::path> dependencies;
 };
 
 // Reads, lexes, and parses `rootPath`, then recursively resolves every

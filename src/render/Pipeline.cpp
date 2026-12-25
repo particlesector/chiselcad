@@ -1,5 +1,6 @@
 #include "Pipeline.h"
 #include "GpuMesh.h"
+#include "util/PathUtf8.h"
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -17,10 +18,10 @@ namespace chisel::render {
 // ---------------------------------------------------------------------------
 // Shader loading
 // ---------------------------------------------------------------------------
-VkShaderModule Pipeline::loadShader(VkDevice device, const std::string& path) {
+VkShaderModule Pipeline::loadShader(VkDevice device, const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file.is_open())
-        throw std::runtime_error("Cannot open shader: " + path);
+        throw std::runtime_error("Cannot open shader: " + util::pathToUtf8(path));
     size_t size = static_cast<size_t>(file.tellg());
     file.seekg(0);
     std::vector<char> code(size);
@@ -230,14 +231,8 @@ VkPipeline Pipeline::buildBackgroundPipeline(VkDevice device, VkRenderPass rende
 // ---------------------------------------------------------------------------
 // init
 // ---------------------------------------------------------------------------
-namespace {
-std::string shaderPath(const std::string& shaderDir, const char* name) {
-    return (std::filesystem::path(shaderDir) / name).string();
-}
-} // namespace
-
 void Pipeline::init(VkDevice device, VkRenderPass renderPass,
-                    const std::string& shaderDir, bool wireSupported)
+                    const std::filesystem::path& shaderDir, bool wireSupported)
 {
     // Push constants: vert=[mvp(64)+model(64)], frag=[eyePos vec4(16)] => 144 bytes
     std::array<VkPushConstantRange, 2> pcRanges{};
@@ -254,8 +249,8 @@ void Pipeline::init(VkDevice device, VkRenderPass renderPass,
     layoutCI.pPushConstantRanges    = pcRanges.data();
     VK_CHECK(vkCreatePipelineLayout(device, &layoutCI, nullptr, &m_layout));
 
-    auto vertMod = loadShader(device, shaderPath(shaderDir, "mesh.vert.spv"));
-    auto fragMod = loadShader(device, shaderPath(shaderDir, "mesh.frag.spv"));
+    auto vertMod = loadShader(device, shaderDir / "mesh.vert.spv");
+    auto fragMod = loadShader(device, shaderDir / "mesh.frag.spv");
 
     // Solid pipeline: filled triangles, back-face culling, no depth bias
     m_solidPipeline = buildPipeline(device, renderPass, vertMod, fragMod,
@@ -277,8 +272,8 @@ void Pipeline::init(VkDevice device, VkRenderPass renderPass,
     bgLayoutCI.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     VK_CHECK(vkCreatePipelineLayout(device, &bgLayoutCI, nullptr, &m_bgLayout));
 
-    auto bgVert = loadShader(device, shaderPath(shaderDir, "background.vert.spv"));
-    auto bgFrag = loadShader(device, shaderPath(shaderDir, "background.frag.spv"));
+    auto bgVert = loadShader(device, shaderDir / "background.vert.spv");
+    auto bgFrag = loadShader(device, shaderDir / "background.frag.spv");
     m_bgPipeline = buildBackgroundPipeline(device, renderPass, bgVert, bgFrag);
     vkDestroyShaderModule(device, bgVert, nullptr);
     vkDestroyShaderModule(device, bgFrag, nullptr);

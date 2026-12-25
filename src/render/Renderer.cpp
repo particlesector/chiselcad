@@ -42,7 +42,8 @@ void Renderer::init(const VulkanContext& ctx, const Swapchain& swapchain) {
     (void)swapchain;
 }
 
-void Renderer::destroy(VkDevice device) {
+void Renderer::destroy(VkDevice device, VmaAllocator allocator) {
+    m_mesh.destroy(allocator);
     for (auto& f : m_frames) {
         if (f.inFlight)       vkDestroyFence(device, f.inFlight, nullptr);
         if (f.renderFinished) vkDestroySemaphore(device, f.renderFinished, nullptr);

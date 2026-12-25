@@ -61,6 +61,11 @@ struct BuildResult {
     // indices.size() when the scene has no background roots.
     uint32_t                     realIndexCount = 0;
 
+    // Every file that the build read or looked for (see LoadedSource::dependencies), as far
+    // as it got, and when it started to read them.
+    std::vector<std::filesystem::path> files;
+    std::filesystem::file_time_type startTime = std::filesystem::file_time_type::clock::now();
+
     // The union of the real roots, if any of them overlap or touch; empty if not.
     // `verts` keeps the roots apart, so that a part inside another one stays
     // visible, but an exported model has to be one solid. The statistics above

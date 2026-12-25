@@ -28,7 +28,8 @@ class Loader {
         : m_libraryDirs(std::move(libraryDirs)) {}
 
     DiagList diagnostics;
-    std::vector<std::string> fileTable; // SourceLoc::fileId -> path, in open order
+    std::vector<std::string> fileTable;           // SourceLoc::fileId -> path, in open order
+    std::set<std::filesystem::path> dependencies; // see LoadedSource
     std::vector<FontFile> fontFiles;
     std::vector<std::unique_ptr<ParseResult>> libraries; // every used file, once
 
@@ -39,6 +40,7 @@ class Loader {
     // warning, not a clickable error, which is wrong for "file not found").
     ParseResult loadFile(const std::filesystem::path& path, bool isRoot, SourceLoc refLoc = {},
                          const std::string& refFile = "") {
+        dependencies.insert(path);
         std::error_code ec;
         std::filesystem::path canonical = std::filesystem::weakly_canonical(path, ec);
         std::filesystem::path key = ec ? path : canonical;
@@ -101,7 +103,8 @@ class Loader {
     // there's none, the path in `baseDir`, for the error message.
     std::filesystem::path findFile(const std::filesystem::path& baseDir,
                                    const std::filesystem::path& name) {
-        const auto isFile = [](const std::filesystem::path& path) {
+        const auto isFile = [this](const std::filesystem::path& path) {
+            dependencies.insert(path);
             std::error_code ec;
             return std::filesystem::exists(path, ec) && !std::filesystem::is_directory(path, ec);
         };
@@ -282,6 +285,7 @@ LoadedSource loadSource(const std::filesystem::path& rootPath,
     out.result.fontFiles = std::move(loader.fontFiles);
     out.diagnostics = std::move(loader.diagnostics);
     out.files = std::move(loader.fileTable);
+    out.dependencies.assign(loader.dependencies.begin(), loader.dependencies.end());
     return out;
 }
 

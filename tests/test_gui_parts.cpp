@@ -13,6 +13,8 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 using chisel::app::Config;
 namespace fs = std::filesystem;
@@ -88,7 +90,7 @@ TEST_CASE("FileWatcher:a file given by its name alone is watched", "[file-watche
     fs::current_path(dir.path);
     {
         int changes = 0;
-        chisel::editor::FileWatcher watcher("model.scad", [&](const fs::path&) { ++changes; });
+        chisel::editor::FileWatcher watcher("model.scad", [&] { ++changes; });
         CHECK(watcher.isWatching());
         // Still the same file if the program changes its folder
         fs::current_path(oldDir);
@@ -104,10 +106,127 @@ TEST_CASE("FileWatcher:a file given by its name alone is watched", "[file-watche
 
 TEST_CASE("FileWatcher:tells when it can't watch", "[file-watcher]") {
     const TempDir dir;
-    const chisel::editor::FileWatcher watcher(dir.path / "missing" / "model.scad",
-                                              [](const fs::path&) {});
+    const chisel::editor::FileWatcher watcher(dir.path / "missing" / "model.scad", [] {});
     CHECK_FALSE(watcher.isWatching());
 }
+
+TEST_CASE("FileWatcher:watches the other files of a model", "[file-watcher][issue196]") {
+    const TempDir dir;
+    const auto write = [](const fs::path& file, const std::string& text) {
+        std::ofstream(file) << text;
+    };
+    const fs::path script = dir.path / "model.scad";
+    const fs::path part = dir.path / "lib" / "part.scad";
+    const fs::path later = dir.path / "later.scad";
+    fs::create_directory(dir.path / "lib");
+    write(script, "a");
+    write(part, "a");
+    const auto hourAgo = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    fs::last_write_time(script, hourAgo);
+    fs::last_write_time(part, hourAgo);
+
+    int changes = 0;
+    chisel::editor::FileWatcher watcher(script, [&] { ++changes; });
+    const auto changesSoon = [&] {
+        for (int i = 0; i < 200 && changes == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            watcher.poll();
+        }
+        return std::exchange(changes, 0);
+    };
+    const std::vector<fs::path> files{script, part, later, dir.path / "none" / "other.scad"};
+    watcher.setFiles(files, hourAgo);
+    CHECK(watcher.isWatching()); // a missing folder is no reason for a warning
+    watcher.poll();
+    CHECK(changes == 0);
+
+    write(part, "bb");
+    CHECK(changesSoon() == 1);
+    write(later, "a"); // it was looked for in vain before
+    CHECK(changesSoon() == 1);
+    write(dir.path / "unrelated.txt", "a");
+    watcher.poll();
+    CHECK(changes == 0);
+
+    // Saved while the build was still running, before anything watched it
+    write(dir.path / "new.scad", "a");
+    watcher.setFiles({script, dir.path / "new.scad"}, hourAgo);
+    CHECK(changesSoon() == 1);
+
+    // Changed between the last poll() and setFiles()
+    write(script, "ccc");
+    watcher.setFiles({script}, fs::file_time_type::clock::now());
+    CHECK(changesSoon() == 1);
+}
+
+TEST_CASE("FileWatcher:notices a file in a folder that is created later", "[file-watcher][pr224]") {
+    const TempDir dir;
+    std::ofstream(dir.path / "model.scad") << "a";
+    const fs::path part = dir.path / "sub" / "deep" / "part.scad";
+    int changes = 0;
+    chisel::editor::FileWatcher watcher(dir.path / "model.scad", [&] { ++changes; });
+    watcher.setFiles({part}, fs::file_time_type::clock::now());
+    CHECK(watcher.isWatching());
+    const auto pollForAWhile = [&](int times) {
+        for (int i = 0; i < times && changes == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            watcher.poll();
+        }
+    };
+    pollForAWhile(5);
+    fs::create_directory(dir.path / "sub");
+    pollForAWhile(20);
+    fs::create_directory(dir.path / "sub" / "deep");
+    pollForAWhile(20);
+    CHECK(changes == 0);
+    std::ofstream(part) << "a";
+    pollForAWhile(200);
+    CHECK(changes == 1);
+}
+
+TEST_CASE("FileWatcher:watches a folder that is deleted and created again",
+          "[file-watcher][pr224]") {
+    const TempDir dir;
+    const fs::path part = dir.path / "sub" / "part.scad";
+    std::ofstream(dir.path / "model.scad") << "a";
+    fs::create_directory(dir.path / "sub");
+    std::ofstream(part) << "a";
+    int changes = 0;
+    chisel::editor::FileWatcher watcher(dir.path / "model.scad", [&] { ++changes; });
+    watcher.setFiles({part}, fs::file_time_type::clock::now() + std::chrono::hours(1));
+    const auto pollForAWhile = [&](int times) {
+        for (int i = 0; i < times && changes == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            watcher.poll();
+        }
+    };
+    pollForAWhile(5);
+    fs::remove_all(dir.path / "sub");
+    pollForAWhile(20);
+    fs::create_directory(dir.path / "sub");
+    pollForAWhile(20);
+    CHECK(changes == 0);
+    std::ofstream(part) << "bb";
+    pollForAWhile(200);
+    CHECK(changes == 1);
+}
+
+#ifndef _WIN32
+TEST_CASE("FileWatcher:notices a change behind a symbolic link", "[file-watcher][issue196]") {
+    const TempDir dir;
+    fs::create_directory(dir.path / "real");
+    std::ofstream(dir.path / "real" / "model.scad") << "a";
+    fs::create_symlink(dir.path / "real" / "model.scad", dir.path / "model.scad");
+    int changes = 0;
+    chisel::editor::FileWatcher watcher(dir.path / "model.scad", [&] { ++changes; });
+    std::ofstream(dir.path / "real" / "model.scad") << "bb";
+    for (int i = 0; i < 200 && changes == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        watcher.poll();
+    }
+    CHECK(changes == 1);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Clipping planes
@@ -161,4 +280,35 @@ TEST_CASE("ExternalEditor:the name of a file is never run as a command", "[exter
     }
     setenv("PATH", oldPath.c_str(), 1);
 }
+
+#ifndef __APPLE__
+TEST_CASE("ExternalEditor:without VS Code, only scripts are opened",
+          "[external-editor][issue220]") {
+    const TempDir dir;
+    // Stands in for the desktop's program that opens a file
+    std::ofstream(dir.path / "xdg-open")
+        << "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"" << (dir.path / "opened").native() << "\"\n";
+    fs::permissions(dir.path / "xdg-open", fs::perms::owner_all);
+    const char* previous = std::getenv("PATH");
+    const std::string oldPath = previous ? previous : "";
+    setenv("PATH", dir.path.c_str(), 1); // nothing else
+    const auto opened = [&](const fs::path& file) {
+        fs::remove(dir.path / "opened");
+        chisel::editor::openInExternalEditor(file, 1, 1);
+        std::string path;
+        for (int i = 0; i < 200 && path.empty(); ++i) { // it isn't waited for
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::ifstream in(dir.path / "opened");
+            std::getline(in, path);
+        }
+        return fs::path(path);
+    };
+    const fs::path script = opened(dir.path / "a.scad");
+    // It could be started, so it's only shown in its folder.
+    const fs::path other = opened(dir.path / "evil.desktop");
+    setenv("PATH", oldPath.c_str(), 1);
+    CHECK(script == dir.path / "a.scad");
+    CHECK(other == dir.path);
+}
+#endif
 #endif

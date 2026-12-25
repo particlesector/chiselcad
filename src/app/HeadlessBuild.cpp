@@ -115,6 +115,7 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     // DiagnosticsPanel's jump-to-file works across files for both.
     lang::LoadedSource loaded = lang::loadSource(path, util::libraryDirs());
     auto& ast = loaded.result;
+    result.files = std::move(loaded.dependencies);
 
     bool hasError = false;
     for (const auto& d : loaded.diagnostics)
@@ -151,6 +152,8 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     interp.loadFunctions(ast);
     interp.loadAssignments(ast);
     auto scene = csgEval.evaluate(ast, interp);
+
+    result.files.insert(result.files.end(), scene.files.begin(), scene.files.end());
 
     // 2D shapes aren't part of the model, but should be visible.
     const auto flat = std::stable_partition(
@@ -346,6 +349,8 @@ BuildResult runBuild(const std::filesystem::path& path, const ViewportState& vie
     BuildResult failed; // without any half-finished geometry
     failed.errorMsg = std::move(result.errorMsg);
     failed.diags = std::move(result.diags);
+    failed.files = std::move(result.files);
+    failed.startTime = result.startTime;
     lang::Diagnostic d;
     d.level = lang::DiagLevel::Error;
     d.message = failed.errorMsg;

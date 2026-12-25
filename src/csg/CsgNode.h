@@ -1,7 +1,9 @@
 #pragma once
 #include "lang/Diagnostic.h"
 #include <glm/glm.hpp>
+#include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -229,6 +231,8 @@ struct CsgScene {
     double globalFa = 12.0;
     std::vector<std::string>    echoMessages; // echo() output (one entry per call)
     std::vector<lang::Diagnostic> evalDiags; // assert() failures, other runtime errors and warnings
+    // The files that import(), surface() and text() read or tried to read
+    std::set<std::filesystem::path> files;
 };
 
 } // namespace chisel::csg

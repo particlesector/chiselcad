@@ -12,13 +12,8 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-
-#ifdef _WIN32
-#  define WIN32_LEAN_AND_MEAN
-#  define NOMINMAX
-#  include <windows.h>
-#  include <commdlg.h>
-#endif
+#include <system_error>
+#include <utility>
 
 #include "editor/ExternalEditor.h"
 #include "util/PathUtf8.h"
@@ -39,46 +34,6 @@ static std::string formatCount(uint32_t n) {
 }
 
 // ---------------------------------------------------------------------------
-// Platform file-open dialog
-// ---------------------------------------------------------------------------
-static std::filesystem::path openFileDialog() {
-#ifdef _WIN32
-    wchar_t szFile[MAX_PATH] = {};
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize  = sizeof(ofn);
-    ofn.lpstrFile    = szFile;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"Supported Files\0*.scad;*.stl\0OpenSCAD Files\0*.scad\0STL "
-                      L"Files\0*.stl\0All Files\0*.*\0";
-    ofn.nFilterIndex = 1;
-    ofn.Flags        = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn))
-        return std::filesystem::path(szFile);
-#endif
-    return {};
-}
-
-static std::filesystem::path saveFileDialog(const std::filesystem::path& defaultName) {
-#ifdef _WIN32
-    wchar_t szFile[MAX_PATH] = {};
-    defaultName.wstring().copy(szFile, MAX_PATH - 1);
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize  = sizeof(ofn);
-    ofn.lpstrFile    = szFile;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"STL Files\0*.stl\0All Files\0*.*\0";
-    ofn.lpstrDefExt = L"stl";
-    ofn.nFilterIndex = 1;
-    ofn.Flags        = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-    if (GetSaveFileNameW(&ofn))
-        return std::filesystem::path(szFile);
-#else
-    (void)defaultName;
-#endif
-    return {};
-}
-
-// ---------------------------------------------------------------------------
 // ctor / dtor
 // ---------------------------------------------------------------------------
 Application::Application(std::filesystem::path scadPath) {
@@ -96,7 +51,7 @@ Application::~Application() {
     if (m_ctx.device()) {
         vkDeviceWaitIdle(m_ctx.device());
         shutdownImGui();
-        m_renderer.destroy(m_ctx.device());
+        m_renderer.destroy(m_ctx.device(), m_vma.handle());
         m_pipeline.destroy(m_ctx.device());
         m_swapchain.destroy(m_ctx.device());
         m_vma.destroy();
@@ -122,48 +77,59 @@ void Application::run() {
     m_meshBuilder.setWarnOverlappingRoots(m_config.warnOverlappingRoots);
 
     // Restore last-opened file when none was provided on the command line
-    if (m_state.scadPath.empty() && !m_config.lastFilePath.empty()) {
-        std::filesystem::path lastPath = util::utf8ToPath(m_config.lastFilePath);
-        std::error_code ec;
-        if (std::filesystem::exists(lastPath, ec)) {
-            m_state.scadPath = lastPath;
-            m_firstMesh = false; // use restored camera, don't auto-fit
-        }
-    }
-
     if (!m_state.scadPath.empty()) {
-        auto ext = util::pathToUtf8(m_state.scadPath.extension());
-        for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-        if (ext == ".stl") {
-            loadStlFile(m_state.scadPath);
-        } else {
-            openScript(m_state.scadPath);
-        }
+        openPath(std::exchange(m_state.scadPath, {}));
+    } else if (!m_config.lastFilePath.empty()) {
+        const std::filesystem::path lastPath = util::utf8ToPath(m_config.lastFilePath);
+        std::error_code ec;
+        if (std::filesystem::exists(lastPath, ec))
+            openPath(lastPath, /*keepView=*/true); // the restored one
     }
 
     m_lastFrameTime = glfwGetTime();
 
     while (!glfwWindowShouldClose(m_window) && m_state.running) {
-        glfwPollEvents();
+        // Drawing is limited by the refresh rate. While there's nothing to draw, this sleeps
+        // until there's input, or it's time to look at the files and the dialogs again.
+        const bool isBuilding = m_meshBuilder.isBusy(); // before poll() below
+        if (m_minimised || !needsFrame())
+            glfwWaitEventsTimeout(isBuilding && !m_minimised ? 1.0 / 30.0 : 0.1);
+        else
+            glfwPollEvents();
         if (m_watcher) m_watcher->poll();
 
+        if (std::exchange(m_openRequested, false))
+            openFile();
+        if (std::exchange(m_reloadRequested, false))
+            reload();
+        if (const auto choice = m_fileDialog.poll(); choice && !choice->path.empty()) {
+            if (choice->isSave)
+                writeStl(choice->path);
+            else
+                openPath(choice->path);
+            redraw();
+        }
+
         double now = glfwGetTime();
-        float dt = static_cast<float>(now - m_lastFrameTime);
+        // Not more than this after a pause
+        const float dt = std::min(static_cast<float>(now - m_lastFrameTime), 0.1f);
         m_lastFrameTime = now;
 
         if (m_presentationMode)
             m_camera.orbitYaw(dt * 0.5f); // ~28.6 deg/s
 
-        if (m_state.meshDirty.exchange(false) && !m_state.scadPath.empty())
-            m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
+        if (m_state.meshDirty.exchange(false) && !m_isStlFile)
+            reload();
 
         // The build of a script can end after an STL file was opened instead.
         if (auto result = m_meshBuilder.poll(); result && !m_isStlFile) {
+            redraw();
+            if (m_watcher)
+                m_watcher->setFiles(result->files, result->startTime);
             if (m_watcher && !m_watcher->isWatching()) {
                 lang::Diagnostic d;
                 d.level = lang::DiagLevel::Warning;
-                d.message = "Can't detect changes to this file; use File > Reload";
+                d.message = "Can't detect changes to all files of this model; use File > Reload";
                 result->diags.push_back(std::move(d));
             }
             m_diagPanel.setDiagnostics(result->diags);
@@ -187,7 +153,9 @@ void Application::run() {
 
         int w = 0, h = 0;
         glfwGetFramebufferSize(m_window, &w, &h);
-        if (w == 0 || h == 0) continue;
+        m_minimised = w == 0 || h == 0;
+        if (m_minimised || !(needsFrame() || isBuilding))
+            continue;
 
         if (m_resized) {
             m_swapchain.recreate(m_ctx, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
@@ -256,6 +224,12 @@ void Application::initWindow() {
     glfwSetCursorPosCallback(m_window, onMouseMove);
     glfwSetKeyCallback(m_window, onKey);
     glfwSetFramebufferSizeCallback(m_window, onFramebufferResize);
+    // The other events that change the picture, or that ImGui wants to know of. It calls
+    // the callbacks that are set before its own.
+    glfwSetWindowRefreshCallback(m_window, [](GLFWwindow* w) { onOther(w); });
+    glfwSetWindowFocusCallback(m_window, [](GLFWwindow* w, int) { onOther(w); });
+    glfwSetCursorEnterCallback(m_window, [](GLFWwindow* w, int) { onOther(w); });
+    glfwSetCharCallback(m_window, [](GLFWwindow* w, unsigned int) { onOther(w); });
 }
 
 void Application::initVulkan() {
@@ -266,7 +240,7 @@ void Application::initVulkan() {
     m_vma.init(m_ctx.instance(), m_ctx.physDevice(), m_ctx.device());
     m_swapchain.init(m_ctx, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
     m_pipeline.init(m_ctx.device(), m_swapchain.renderPass(),
-                    chisel::util::resolveShaderDir().string(),
+                    chisel::util::resolveShaderDir(),
                     m_ctx.fillModeNonSolidSupported());
     m_renderer.init(m_ctx, m_swapchain);
 }
@@ -323,14 +297,10 @@ void Application::shutdownImGui() {
 // ---------------------------------------------------------------------------
 // File change
 // ---------------------------------------------------------------------------
-void Application::onFileChanged(const std::filesystem::path&) {
-    m_state.meshDirty = true;
-}
-
 void Application::openScript(const std::filesystem::path& path) {
     m_diagPanel.setScadPath(path);
     m_watcher =
-        std::make_unique<editor::FileWatcher>(path, [this](const auto& p) { onFileChanged(p); });
+        std::make_unique<editor::FileWatcher>(path, [this] { m_state.meshDirty = true; });
     if (!m_watcher->isWatching())
         spdlog::warn("Can't detect changes to {}", util::pathToUtf8(path));
     m_meshBuilder.requestBuild(path, currentViewport());
@@ -381,30 +351,52 @@ ViewportState Application::currentViewport() const {
     return vp;
 }
 
-void Application::openFile() {
-    auto path = openFileDialog();
-    if (path.empty()) return;
+bool Application::needsFrame() const {
+    // ImGui scrolls while a mouse button is held down, even if the mouse doesn't move.
+    return m_presentationMode || m_resized || glfwGetTime() < m_drawUntil ||
+           ImGui::IsAnyMouseDown();
+}
 
+void Application::redraw() {
+    // Longer than for one frame, because ImGui needs a few to react to some events.
+    m_drawUntil = glfwGetTime() + 0.3;
+}
+
+void Application::openFile() {
+    if (m_fileDialog.isOpen()) return;
+    m_error = m_fileDialog.open(m_state.scadPath.parent_path());
+    redraw();
+}
+
+void Application::reload() {
+    if (m_state.scadPath.empty()) return;
+    if (m_isStlFile)
+        loadStlFile(m_state.scadPath, /*keepView=*/true);
+    else
+        m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
+}
+
+void Application::openPath(const std::filesystem::path& path, bool keepView) {
     auto ext = util::pathToUtf8(path.extension());
     // lowercase the extension for comparison
     for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
     if (ext == ".stl") {
-        loadStlFile(path);
+        loadStlFile(path, keepView);
         return;
     }
 
     // .scad path
     m_isStlFile      = false;
     m_state.scadPath = path;
-    m_firstMesh      = true;
+    m_firstMesh      = !keepView;
     openScript(path);
 }
 
-void Application::loadStlFile(const std::filesystem::path& path) {
+void Application::loadStlFile(const std::filesystem::path& path, bool keepView) {
     auto mesh = io::loadStl(path);
     if (!mesh.error.empty()) {
-        m_exportError = "STL load failed: " + mesh.error; // reuse error modal
+        m_error = "STL load failed: " + mesh.error;
         spdlog::error("STL load failed: {}", mesh.error);
         return;
     }
@@ -423,7 +415,8 @@ void Application::loadStlFile(const std::filesystem::path& path) {
     m_mergedIndices.clear();
 
     setMeshBounds(mesh.verts);
-    fitToView();
+    if (!keepView)
+        fitToView();
     m_firstMesh = false;
 
     m_renderer.uploadMesh(m_ctx, m_vma, mesh.verts, mesh.indices);
@@ -431,22 +424,36 @@ void Application::loadStlFile(const std::filesystem::path& path) {
 }
 
 void Application::exportStl() {
-    if (m_meshVerts.empty()) return;
+    if (m_meshVerts.empty() || m_fileDialog.isOpen()) return;
     if (m_realIndexCount == 0) {
-        m_exportError = app::kNothingToExport;
+        m_error = app::kNothingToExport;
         return;
     }
     std::filesystem::path defaultName = m_state.scadPath.stem();
     if (defaultName.empty()) defaultName = "export";
     defaultName += ".stl";
 
-    auto outPath = saveFileDialog(defaultName);
-    if (outPath.empty()) return;
+    m_error = m_fileDialog.save(m_state.scadPath.parent_path() / defaultName);
+    redraw();
+}
 
+void Application::writeStl(std::filesystem::path outPath) {
+    if (!outPath.has_extension()) {
+        // The dialog asked whether to replace a file, but it didn't know of this one.
+        outPath += ".stl";
+        std::error_code ec;
+        if (std::filesystem::exists(outPath, ec)) {
+            m_error = util::pathToUtf8(outPath) +
+                      " already exists. To replace it, enter its name with the extension.";
+            return;
+        }
+    }
+
+    // What's on the screen now: the model may have changed while the dialog was open.
     auto err = app::exportStl(outPath, m_meshVerts, m_meshIndices, m_realIndexCount, m_mergedVerts,
                               m_mergedIndices);
     if (!err.empty()) {
-        m_exportError = err;
+        m_error = err;
         spdlog::error("STL export failed: {}", err);
     } else {
         spdlog::info("Exported STL: {}", util::pathToUtf8(outPath));
@@ -464,8 +471,8 @@ void Application::drawMenuBar() {
         if (ImGui::MenuItem("Open...", "Ctrl+O"))
             openFile();
         ImGui::Separator();
-        if (ImGui::MenuItem("Reload", "R"))
-            m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
+        if (ImGui::MenuItem("Reload", "R", false, !m_state.scadPath.empty()))
+            reload();
         ImGui::Separator();
         bool hasMesh = !m_meshVerts.empty();
         if (!hasMesh) ImGui::BeginDisabled();
@@ -557,8 +564,8 @@ void Application::drawPrefsPopup() {
                 "disable for large scenes with many root objects.");
         if (m_config.warnOverlappingRoots != prev) {
             m_meshBuilder.setWarnOverlappingRoots(m_config.warnOverlappingRoots);
-            if (!m_state.scadPath.empty())
-                m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
+            if (!m_isStlFile)
+                reload();
         }
 
         ImGui::Spacing();
@@ -631,7 +638,7 @@ void Application::drawImGui() {
                 formatCount(m_stlVertCount).c_str());
         } else {
             if (ImGui::Button("Reload"))
-                m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
+                reload();
 
             ImGui::Separator();
 
@@ -639,7 +646,7 @@ void Application::drawImGui() {
             ImGui::Checkbox("Manifold sphere", &m_useManifoldSphere);
             if (m_useManifoldSphere != prev) {
                 m_meshBuilder.setUseManifoldSphere(m_useManifoldSphere);
-                m_meshBuilder.requestBuild(m_state.scadPath, currentViewport());
+                reload();
             }
 
             ImGui::Separator();
@@ -690,15 +697,17 @@ void Application::drawImGui() {
     // ------------------------------------------------------------------
     // About modal
     // ------------------------------------------------------------------
-    // Export error modal
-    if (!m_exportError.empty())
-        ImGui::OpenPopup("Export Error");
-    if (ImGui::BeginPopupModal("Export Error", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(m_exportError.c_str());
+    // Error modal
+    if (!m_error.empty())
+        ImGui::OpenPopup("Error");
+    if (ImGui::BeginPopupModal("Error", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
+        ImGui::TextUnformatted(m_error.c_str());
+        ImGui::PopTextWrapPos();
         ImGui::Separator();
         if (ImGui::Button("OK", {80, 0})) {
             ImGui::CloseCurrentPopup();
-            m_exportError.clear();
+            m_error.clear();
         }
         ImGui::EndPopup();
     }
@@ -732,26 +741,38 @@ void Application::drawImGui() {
 // ---------------------------------------------------------------------------
 void Application::onScroll(GLFWwindow* w, double, double y) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(w));
+    app->redraw();
     if (!ImGui::GetIO().WantCaptureMouse) app->m_camera.onScroll(y);
 }
 
 void Application::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(w));
+    app->redraw();
     if (!ImGui::GetIO().WantCaptureMouse) app->m_camera.onMouseButton(button, action);
 }
 
 void Application::onMouseMove(GLFWwindow* w, double x, double y) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(w));
+    app->redraw();
     if (!ImGui::GetIO().WantCaptureMouse) app->m_camera.onMouseMove(x, y);
 }
 
-void Application::onKey(GLFWwindow* w, int key, int /*scancode*/, int action, int /*mods*/) {
-    if (action != GLFW_PRESS) return;
+void Application::onKey(GLFWwindow* w, int key, int /*scancode*/, int action, int mods) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(w));
+    app->redraw();
+    if (action != GLFW_PRESS) return;
     if (ImGui::GetIO().WantCaptureKeyboard) return;
+
+    if (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) {
+        // Handled in the main loop, because a dialog can call these functions again.
+        if (key == GLFW_KEY_O && mods == GLFW_MOD_CONTROL)
+            app->m_openRequested = true;
+        return;
+    }
 
     using NV = render::Camera::NamedView;
     switch (key) {
+        case GLFW_KEY_R: app->m_reloadRequested = true; break;
         case GLFW_KEY_F: app->fitToView(); break;
         case GLFW_KEY_1: app->m_camera.setNamedView(NV::Front);     break;
         case GLFW_KEY_2: app->m_camera.setNamedView(NV::Back);      break;
@@ -763,6 +784,10 @@ void Application::onKey(GLFWwindow* w, int key, int /*scancode*/, int action, in
         case GLFW_KEY_P: app->m_presentationMode = !app->m_presentationMode; break;
         default: break;
     }
+}
+
+void Application::onOther(GLFWwindow* w) {
+    static_cast<Application*>(glfwGetWindowUserPointer(w))->redraw();
 }
 
 void Application::onFramebufferResize(GLFWwindow* w, int, int) {

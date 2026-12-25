@@ -46,6 +46,7 @@ option(CHISELCAD_BUILD_TOOLS "Build the tools that compare ChiselCAD with OpenSC
 # ============================================================
 find_package(glm CONFIG REQUIRED)
 find_package(manifold CONFIG REQUIRED)
+find_package(Clipper2 CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(ZLIB REQUIRED) # raw DEFLATE decompression for import()'s .3mf (ZIP) support
@@ -119,6 +120,7 @@ set(CHISELCAD_CORE_SOURCES
     # Util
     src/util/LibraryDirs.cpp
     src/util/PolygonMesh.cpp
+    src/util/ProgramArgs.cpp
     src/util/ResourcePaths.cpp
     ${PLATFORM_UTIL_SOURCES}
 )
@@ -139,6 +141,7 @@ target_include_directories(chiselcad_core PUBLIC
 
 target_link_libraries(chiselcad_core PUBLIC
     manifold::manifold
+    Clipper2::Clipper2
     glm::glm
     spdlog::spdlog
     nlohmann_json::nlohmann_json
@@ -234,11 +237,13 @@ if(CHISELCAD_BUILD_GUI)
         # App
         src/app/Application.cpp
         src/app/Config.cpp
+        src/app/FileDialog.cpp
         src/app/MeshBuilder.cpp
 
         # Editor (external editor + file watcher only; no embedded editor in v1)
         src/editor/ExternalEditor.cpp
         src/editor/DiagnosticsPanel.cpp
+        src/editor/FileWatcher.cpp
         ${PLATFORM_SOURCES}
 
         # Render
@@ -273,6 +278,10 @@ if(CHISELCAD_BUILD_GUI)
         glfw
         imgui::imgui
     )
+    if(NOT WIN32) # which has file dialogs of its own
+        find_path(PORTABLE_FILE_DIALOGS_INCLUDE_DIRS "portable-file-dialogs.h" REQUIRED)
+        target_include_directories(chiselcad SYSTEM PRIVATE ${PORTABLE_FILE_DIALOGS_INCLUDE_DIRS})
+    endif()
 
     if(MSVC)
         target_compile_options(chiselcad PRIVATE /W4 /WX /permissive-)
@@ -322,6 +331,7 @@ set(CHISELCAD_TEST_SOURCES
     src/app/Config.cpp
     src/app/MeshBuilder.cpp
     src/editor/ExternalEditor.cpp
+    src/editor/FileWatcher.cpp
     ${PLATFORM_SOURCES}
 )
 

@@ -1,5 +1,7 @@
 #include "ExternalEditor.h"
 
+#include "util/PathSuffix.h"
+
 #include <string>
 #include <system_error>
 #include <vector>
@@ -8,12 +10,11 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-// after windows.h
-#include <shellapi.h>
 #else
 #include <cerrno>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <thread>
 extern char** environ;
 #endif
 
@@ -42,8 +43,8 @@ static std::filesystem::path findCode() {
 }
 
 // `options` must end with a space, unless it's empty.
-static bool openInCode(const std::wstring& options, const std::filesystem::path& location) {
-    const std::filesystem::path program = findCode();
+static bool start(const std::filesystem::path& program, const std::wstring& options,
+                  const std::filesystem::path& location) {
     if (program.empty())
         return false;
     // The name of a file can't have quotes.
@@ -61,12 +62,17 @@ static bool openInCode(const std::wstring& options, const std::filesystem::path&
 }
 
 static void openFile(const std::filesystem::path& path) {
-    if (!openInCode(L"", path))
-        ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (start(findCode(), L"", path))
+        return;
+    // Not whatever Windows would "open" the file with: a script can include any file, and
+    // e.g. a batch file would be run.
+    std::wstring system(MAX_PATH, L'\0');
+    system.resize(GetSystemDirectoryW(system.data(), MAX_PATH));
+    start(std::filesystem::path(system) / L"notepad.exe", L"", path);
 }
 
 static bool goTo(const std::filesystem::path& location) {
-    return openInCode(L"--goto ", location);
+    return start(findCode(), L"--goto ", location);
 }
 
 #else
@@ -89,13 +95,21 @@ static bool run(std::vector<std::string> args) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+// Never opens the file itself in a way that could run it: a script can include any file.
 static void openFile(const std::filesystem::path& path) {
 #if defined(__APPLE__)
     if (!run({"open", "-a", "Visual Studio Code", path.native()}))
-        run({"open", path.native()});
+        run({"open", "-t", path.native()}); // in the default text editor
 #else
-    if (!run({"code", path.native()}))
-        run({"xdg-open", path.native()});
+    if (run({"code", path.native()}))
+        return;
+    // There's no command for the default text editor. The program for .scad files is
+    // fine, but e.g. a .desktop file could be started, so for others it's their folder.
+    const bool isScript = util::hasSuffixCI(path, ".scad");
+    // On some desktops it only returns once that program is closed.
+    std::thread(run, std::vector<std::string>{"xdg-open", isScript ? path.native()
+                                                                   : path.parent_path().native()})
+        .detach();
 #endif
 }
 

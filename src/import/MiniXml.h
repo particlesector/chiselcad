@@ -6,13 +6,13 @@
 namespace chisel::io {
 
 // ---------------------------------------------------------------------------
-// MiniXml — a minimal flat SAX-like XML tokenizer shared by ThreeMfLoader
-// and AmfLoader (3MF's geometry lives in element attributes, AMF's lives in
-// element text content — this handles both). NOT a validating parser: no
-// DTD, no namespace resolution beyond keeping "prefix:local" as one literal
-// tag name, no distinction between CDATA and ordinary text. Comments and
-// `<?...?>`/`<!...>` declarations are skipped. Good enough for AMF/3MF's
-// simple, shallow geometry XML — not a general-purpose XML library.
+// MiniXml — a minimal flat SAX-like XML tokenizer shared by ThreeMfLoader,
+// AmfLoader and SvgLoader (3MF's and SVG's geometry lives in element
+// attributes, AMF's lives in element text content — this handles both). NOT a
+// validating parser: no DTD, no namespace resolution beyond keeping
+// "prefix:local" as one literal tag name, no distinction between CDATA and
+// ordinary text. Comments and `<?...?>`/`<!...>` declarations are skipped.
+// Good enough for reading geometry — not a general-purpose XML library.
 // ---------------------------------------------------------------------------
 struct XmlEvent {
     enum class Kind { Start, End, Text } kind;

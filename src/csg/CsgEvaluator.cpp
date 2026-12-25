@@ -1619,6 +1619,8 @@ CsgEvaluator::resolveFilePathArg(const ModuleCallNode& call, std::string_view bu
             callerFile.empty() ? baseDir : util::utf8ToPath(callerFile).parent_path();
         filePath = dir / filePath;
     }
+    if (m_scene)
+        m_scene->files.insert(filePath);
     // Some streams throw when a folder is read, others just seem to be empty.
     if (std::error_code ec; std::filesystem::is_directory(filePath, ec)) {
         reportEvalError(call.loc, std::string(builtinName) + "(): this is a folder, not a file: " +
@@ -1628,16 +1630,15 @@ CsgEvaluator::resolveFilePathArg(const ModuleCallNode& call, std::string_view bu
     return filePath;
 }
 
-// import(file) / import(file="...") [, layer="..."] — loads external
+// import(file) / import(file="...") [, layer=, center=, dpi=] — loads external
 // geometry into a Mesh or Polygon2D leaf. Dispatched by filename suffix
 // (case-insensitive, via chisel::util::hasSuffixCI — not
 // std::filesystem::path::extension(), which treats a file literally named
 // e.g. ".stl" as having *no* extension per the standard's "dotfile" rule).
 // .stl/.off/.3mf/.amf are 3-D triangle-soup formats -> Mesh; .dxf/.svg are
 // 2-D outline formats -> Polygon2D, matching OpenSCAD's own format-determines-dimension
-// behavior for import(). `layer=` is DXF-specific (see DxfLoader.h) and
-// ignored for every other format, matching OpenSCAD (SVG import() has no
-// layer concept).
+// behavior for import(). `layer=` is for DXF only, and `center=` and `dpi=` for
+// SVG; every other format ignores them, matching OpenSCAD 2021.01.
 CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4& xform,
                                     const ColorAttr& color) {
     auto filePath = resolveFilePathArg(call, "import");
@@ -1647,17 +1648,34 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
     if (chisel::util::hasSuffixCI(*filePath, ".dxf") ||
         chisel::util::hasSuffixCI(*filePath, ".svg")) {
         std::string layer;
+        chisel::io::SvgOptions svg;
         for (const auto& arg : call.args) {
             if (arg.name == "layer") {
                 Value v = m_interp->evaluate(*arg.value);
                 if (v.isString())
                     layer = v.asString();
+            } else if (arg.name == "center") {
+                svg.center = m_interp->evaluate(*arg.value).isTrue();
+            } else if (arg.name == "dpi") {
+                const double dpi =
+                    numberArg(m_interp->evaluate(*arg.value), call.loc, "import(): dpi")
+                        .value_or(svg.dpi);
+                if (std::isfinite(dpi) && dpi >= 0.001)
+                    svg.dpi = dpi;
+                else
+                    m_interp->warn(call.loc, "import(): dpi must be positive; using 72");
             }
         }
+        std::unordered_map<std::string, double> resolution;
+        storeResolution(resolution, evalSpecials(call.args));
+        svg.resolution = {resolution["$fn"], resolution["$fa"], resolution["$fs"]};
 
-        chisel::io::RawPolygon2D poly = chisel::util::hasSuffixCI(*filePath, ".dxf")
-                                            ? chisel::io::loadDxfPaths(*filePath, layer)
-                                            : chisel::io::loadSvgPaths(*filePath);
+        chisel::io::RawPolygon2D poly =
+            chisel::util::hasSuffixCI(*filePath, ".dxf")
+                ? chisel::io::loadDxfPaths(*filePath, layer, svg.resolution)
+                : chisel::io::loadSvgPaths(*filePath, svg);
+        for (const auto& warning : poly.warnings)
+            m_interp->warn(call.loc, "import(): " + warning);
         if (!poly.error.empty()) {
             reportEvalError(call.loc, "import(): " + poly.error);
             return nullptr;
@@ -1875,6 +1893,8 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
     }
 
     const std::filesystem::path fontPath = findFont(call, font);
+    if (m_scene)
+        m_scene->files.insert(fontPath);
 
     // OpenSCAD's rule: a glyph's curves are short, so each gets a fraction of
     // the segments of a full circle whose radius is `size`.

@@ -1,4 +1,6 @@
 #include "app/Application.h"
+#include "util/PathUtf8.h"
+#include "util/ProgramArgs.h"
 
 #include <exception>
 #include <filesystem>
@@ -32,10 +34,10 @@ int main(int argc, char** argv) {
     spdlog::set_level(spdlog::level::info);
 
     std::filesystem::path scadPath;
-    if (argc >= 2)
-        scadPath = argv[1];
 
     try {
+        if (const auto args = chisel::util::programArgs(argc, argv); !args.empty())
+            scadPath = chisel::util::utf8ToPath(args[0]);
         chisel::app::Application app(scadPath);
         app.run();
     } catch (const std::exception& e) {

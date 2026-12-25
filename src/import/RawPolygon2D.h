@@ -15,6 +15,7 @@ struct RawPolygon2D {
     std::vector<glm::vec2> points;
     std::vector<std::vector<int>> paths; // one closed contour per entry, indices into `points`
     std::string error;                   // empty = success
+    std::vector<std::string> warnings;   // about parts of the file that were left out
 };
 
 } // namespace chisel::io

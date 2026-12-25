@@ -86,11 +86,12 @@ chiselcad/
     │   ├── Application.h/cpp  # Main loop, init/shutdown, ImGui layout
     │   ├── AppState.h         # Global atomic state flags
     │   ├── Config.h/cpp       # User settings (JSON-backed)
+    │   ├── FileDialog.h/cpp   # The system's Open and Save dialogs
     │   └── MeshBuilder.h/cpp  # Background parse→CSG→mesh pipeline (§7)
     ├── editor/
     │   ├── EditorPanel.h      # Reserved placeholder — embedded editor not
     │   │                      # yet implemented; see §11
-    │   ├── FileWatcher.h + FileWatcherWin32.cpp/FileWatcherInotify.cpp
+    │   ├── FileWatcher.h/cpp + FileWatcherWin32.cpp/FileWatcherInotify.cpp
     │   ├── ExternalEditor.h/cpp # "Open in VS Code" + file sync
     │   └── DiagnosticsPanel.h/cpp
     ├── lang/
@@ -116,9 +117,9 @@ chiselcad/
     │   ├── StlLoader.h/cpp    # Render-independent binary/ASCII STL parsing
     │   ├── StlImporter.h/cpp  # render::Vertex wrapper around StlLoader
     │   ├── OffLoader.h/cpp    # import() OFF mesh parsing
-    │   ├── DxfLoader.h/cpp    # import() DXF closed-entity 2-D outline parsing
-    │   ├── SvgLoader.h/cpp    # import() SVG closed-shape 2-D outline parsing
-    │   ├── MiniXml.h/cpp      # Minimal flat XML tokenizer shared by 3MF/AMF
+    │   ├── DxfLoader.h/cpp    # import() DXF 2-D outlines: joins lines and arcs, inserts blocks
+    │   ├── SvgLoader.h/cpp    # import() SVG shapes with transforms, units, styles and strokes
+    │   ├── MiniXml.h/cpp      # Minimal flat XML tokenizer shared by 3MF/AMF/SVG
     │   ├── ZipReader.h/cpp    # Minimal ZIP (stored/deflate) entry extraction, for 3MF
     │   ├── ThreeMfLoader.h/cpp # import() 3MF mesh parsing (ZipReader + MiniXml)
     │   ├── AmfLoader.h/cpp    # import() AMF mesh parsing (MiniXml)
@@ -211,7 +212,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Functions & modules: user-defined `function`/`module`, `children()`/`$children` (and the deprecated `child()`), named + default args, recursion
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`
-- File I/O: `include <>`, `use <>` (via `SourceLoader`, which also searches the library folders given by `util::libraryDirs()`; see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
+- File I/O: `include <>`, `use <>` (via `SourceLoader`, which also searches the library folders given by `util::libraryDirs()`; see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF, `center=` and `dpi=` for SVG, `$fn`/`$fa`/`$fs` for the curves of both), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
 - Diagnostics: `echo()`, `assert()` — as statements and as chained expressions (`assert(cond, msg) expr`)
 - Quality: `$fn`, `$fs`, `$fa` — both global (file-scope) and per-node overrides
 - Literals: numbers, strings, vectors `[x,y,z]`, `true`/`false`, `undef`
@@ -484,6 +485,16 @@ Known differences from OpenSCAD 2021.01:
   `translate()`, but `rotate()`, `scale()` and `mirror()` still use some of the others.
 - 2D shapes are left out where they are combined with 3D ones. In OpenSCAD the
   first one decides which kind is left out.
+- Curves in SVG and DXF files have at least 64 segments per turn unless `$fn` is set.
+- `import()` of an SVG file reads `<use>`, nested `<svg>`s and the rules of a `<style>`
+  element, leaves out hidden elements and clipping paths, and gives a line the ends that
+  its style asks for. Shapes that overlap are added together. An open path with a fill
+  is closed and filled.
+- `import()` of a DXF file reads the arcs of polylines (bulges), the base point of a
+  block and arrays of blocks, and it ignores an outline that is there twice. What it can't
+  read, e.g. a `SPLINE`, is listed in a warning.
+- Extrusions have at most two million triangles or so. Beyond that, the number of slices
+  or segments is reduced, with a warning.
 
 ---
 
@@ -651,16 +662,27 @@ calls `vkDeviceWaitIdle()` before destroying and recreating the buffers on
 each upload — safe, but not lock-free; there is currently no
 render-thread-never-stalls guarantee during a mesh swap.
 
+### When a Frame Is Drawn
+
+The present mode is FIFO, so nothing is drawn more often than the screen shows it. The
+main loop draws for a moment after any input, during a build, and in presentation mode.
+Otherwise it sleeps in `glfwWaitEventsTimeout()` and only wakes up ten times per second to
+look at the watched files and an open file dialog. Whatever else changes the picture has to
+call `Application::redraw()`.
+
 ---
 
 ## 11. Editor System
 
 ChiselCAD currently has one editing mode: **external**. A `FileWatcher`
 (`src/editor/FileWatcher.h`, with `FileWatcherWin32.cpp`/`FileWatcherInotify.cpp`
-backends) monitors a `.scad` file on disk; on modification, the file is
-re-read and fed into `MeshBuilder`'s pipeline. Diagnostics appear in
+backends) monitors a `.scad` file on disk and every other file its last build read or
+looked for (`BuildResult::files`: included and used scripts, imported files, fonts); on
+modification, the file is re-read and fed into `MeshBuilder`'s pipeline. Diagnostics appear in
 `DiagnosticsPanel`; clicking one fires `code --goto filepath:line:col` to
-jump to the location in VS Code (`ExternalEditor.h/cpp`).
+jump to the location in VS Code (`ExternalEditor.h/cpp`). Without VS Code, it's opened in
+a text editor, but never with whatever program its type belongs to: a script can include
+any file, also one that would be run.
 
 An **embedded** editor mode (an in-app ImGui text panel with syntax
 highlighting and inline error squiggles) is planned but not built —
@@ -694,7 +716,7 @@ Pulled from the latest evaluated `manifold::Manifold`. Triggered via
 | Cancellation | Generation counter (not `std::stop_token`) | Simpler than cooperative cancellation; coarser-grained — see §7.2 |
 | Mesh precision | double in eval, float on GPU | Max precision through pipeline, GPU perf on upload |
 | Mesh handoff | Mutex-protected result pointer (not lock-free) | Simpler than a ring buffer; contention is negligible at one build per file save |
-| File watch | Platform-native | inotify / ReadDirectoryChangesW, no polling |
+| File watch | Platform-native | inotify / FindFirstChangeNotification on the folders |
 | Error recovery | Skip-to-delimiter | Maximizes useful output while user is mid-edit |
 | Shading | Multi-light Blinn-Phong + rim + ACES tonemap | Simpler and cheaper than PBR for v1-v2.5; PBR/SSAO are roadmap items (v4) |
 

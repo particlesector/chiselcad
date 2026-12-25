@@ -25,12 +25,6 @@ static VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatK
     return formats[0];
 }
 
-static VkPresentModeKHR choosePresentMode(const std::vector<VkPresentModeKHR>& modes) {
-    for (auto m : modes) if (m == VK_PRESENT_MODE_MAILBOX_KHR)   return m;
-    for (auto m : modes) if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) return m;
-    return VK_PRESENT_MODE_FIFO_KHR;
-}
-
 static VkExtent2D chooseExtent(const VkSurfaceCapabilitiesKHR& caps, uint32_t w, uint32_t h) {
     if (caps.currentExtent.width != UINT32_MAX) return caps.currentExtent;
     VkExtent2D e{};
@@ -86,13 +80,7 @@ void Swapchain::createSwapchain(const VulkanContext& ctx, uint32_t width, uint32
     std::vector<VkSurfaceFormatKHR> formats(fmtCount);
     vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physDevice(), ctx.surface(), &fmtCount, formats.data());
 
-    uint32_t modeCount = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physDevice(), ctx.surface(), &modeCount, nullptr);
-    std::vector<VkPresentModeKHR> modes(modeCount);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physDevice(), ctx.surface(), &modeCount, modes.data());
-
     auto fmt      = chooseSurfaceFormat(formats);
-    auto mode     = choosePresentMode(modes);
     m_extent      = chooseExtent(caps, width, height);
     m_colorFormat = fmt.format;
 
@@ -110,7 +98,7 @@ void Swapchain::createSwapchain(const VulkanContext& ctx, uint32_t width, uint32
     ci.imageUsage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.preTransform     = caps.currentTransform;
     ci.compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    ci.presentMode      = mode;
+    ci.presentMode      = VK_PRESENT_MODE_FIFO_KHR; // not more often than the screen shows
     ci.clipped          = VK_TRUE;
 
     uint32_t families[] = {ctx.graphicsFamily(), ctx.presentFamily()};

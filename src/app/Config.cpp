@@ -5,6 +5,7 @@
 
 #include "util/PathUtf8.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -16,8 +17,8 @@ using json = nlohmann::json;
 
 std::filesystem::path Config::defaultPath() {
 #if defined(_WIN32)
-    const char* appdata = std::getenv("APPDATA");
-    std::filesystem::path base = appdata ? appdata : ".";
+    const wchar_t* appdata = _wgetenv(L"APPDATA");
+    std::filesystem::path base = appdata ? appdata : L".";
 #else
     const char* home = std::getenv("HOME");
     std::filesystem::path base = home ? home : ".";

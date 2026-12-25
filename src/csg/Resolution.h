@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 
 // ---------------------------------------------------------------------------
@@ -46,6 +47,17 @@ inline int resolveSegments(double r, double fn, double fa, double fs) {
 // limit would be far too much: with this one it's a million, for which Manifold needs
 // several hundred MiB.
 inline constexpr int kMaxSphereSegments = 1000;
+
+// About how many triangles the sides of a linear_extrude() or rotate_extrude() may have.
+// Manifold needs almost 1 GiB for that many.
+inline constexpr std::size_t kMaxExtrusionTriangles = 2'000'000;
+
+// How often a profile with this many points can be repeated along an extrusion: each time,
+// there are two triangles for each point.
+inline int maxExtrusionSteps(std::size_t profilePoints) {
+    const std::size_t steps = kMaxExtrusionTriangles / (2 * std::max<std::size_t>(profilePoints, 1));
+    return static_cast<int>(std::max<std::size_t>(steps, 1));
+}
 
 // The number of slices for a linear_extrude() of the given height and twist
 // (degrees) whose farthest point from the axis is r. This is OpenSCAD
