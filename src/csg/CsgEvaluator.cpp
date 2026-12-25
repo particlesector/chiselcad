@@ -66,6 +66,8 @@ static std::filesystem::path defaultFontPath() {
 // ---------------------------------------------------------------------------
 CsgScene CsgEvaluator::evaluate(const ParseResult& result) {
     Interpreter defaultInterp;
+    defaultInterp.baseDir = baseDir;
+    defaultInterp.fileTable = fileTable;
     defaultInterp.loadFunctions(result);
     defaultInterp.loadAssignments(result);
     return evaluate(result, defaultInterp);
@@ -1430,72 +1432,66 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
     const bool isLinear = ext.kind == CsgExtrusion::Kind::Linear;
     const std::string call = isLinear ? "linear_extrude()" : "rotate_extrude()";
 
-    // The old form without children: linear_extrude(file = "a.dxf"). The file, layer and
-    // height can also be the first three arguments, without names.
-    std::unordered_map<std::string, Value> positional;
-    for (const char* name : {"_pos0", "_pos1", "_pos2"})
-        if (const auto it = e.params.find(name); it != e.params.end())
-            positional[name] = m_interp->evaluate(*it->second);
-    std::string file;
-    OutlineArgs outlineArgs;
-    if (const Value first = positional["_pos0"];
-        first.isString() && isOutlineFile(util::utf8ToPath(first.asString()))) {
-        file = first.asString();
-        Value second = positional["_pos1"];
-        if (second.isNumber()) { // the layer was left out
-            positional["_pos0"] = second;
-        } else {
-            outlineArgs.set("layer", second, *this, e.loc, call);
-            positional["_pos0"] = positional["_pos2"];
-        }
-    }
+    std::unordered_map<std::string, Value> args;
+    for (const auto& [name, exprPtr] : e.params)
+        if (!isSpecial(name))
+            args[name] = m_interp->evaluate(*exprPtr); // also unused ones, for their echo()
 
-    // Resolve numeric params; treat "scale" and "center" specially
-    for (const auto& [name, exprPtr] : e.params) {
-        if (isSpecial(name) || name == "_pos1" || name == "_pos2")
-            continue;
-        if (name == "file") {
-            const Value v = m_interp->evaluate(*exprPtr);
-            if (v.isString())
-                file = v.asString();
-            else if (!v.isUndef())
-                warnUnusable(e.loc, call + ": file must be a string, not " + describeUnusable(v) +
-                                        "; ignoring it");
-            continue;
-        }
-        if (name == "layer" || name == "origin") {
-            outlineArgs.set(name, m_interp->evaluate(*exprPtr), *this, e.loc, call);
+    // The old form without children: linear_extrude(file = "a.dxf"). The file and the
+    // others can also be given without names, in this order.
+    if (const Value first = args["_pos0"];
+        first.isString() && isOutlineFile(util::utf8ToPath(first.asString()))) {
+        std::vector<const char*> names{"file", "layer", "origin", "scale"};
+        if (isLinear)
+            names = {"file", "layer", "height", "origin", "scale", "center", "twist", "slices"};
+        // Nobody means the layer by linear_extrude("a.dxf", 5).
+        if (isLinear && args["_pos1"].isNumber())
+            names.erase(names.begin() + 1);
+        for (std::size_t i = 0; i < names.size(); ++i)
+            if (const auto value = args.extract("_pos" + std::to_string(i)); !value.empty())
+                args.try_emplace(names[i], value.mapped()); // a name counts more
+    }
+    std::string file;
+    if (const Value& v = args["file"]; v.isString())
+        file = v.asString();
+    else if (!v.isUndef())
+        warnUnusable(e.loc, call + ": file must be a string, not " + describeUnusable(v) +
+                                "; ignoring it");
+    OutlineArgs outlineArgs;
+
+    // Treats "scale" and "center" specially
+    for (const auto& [name, v] : args) {
+        // There's no top that a rotate_extrude() could scale, so it's the drawing's.
+        if (name == "layer" || name == "origin" || (name == "scale" && !isLinear)) {
+            if (!file.empty())
+                outlineArgs.set(name, v, *this, e.loc, call);
             continue;
         }
         if (name == "scale") {
             // One number, or exactly 2. OpenSCAD ignores e.g. a list of 3, rather
             // than taking the first two (docs/roadmap.md v3.9). A non-finite scale
             // would give Manifold corrupt geometry (issue #105).
-            const Value sv = m_interp->evaluate(*exprPtr);
-            if (isUsable(sv)) {
-                ext.params["scale_x"] = sv.asNumber();
-                ext.params["scale_y"] = sv.asNumber();
-            } else if (sv.isVector() && sv.asVec().size() == 2 && isUsable(sv.asVec()[0]) &&
-                       isUsable(sv.asVec()[1])) {
-                ext.params["scale_x"] = sv.asVec()[0].asNumber();
-                ext.params["scale_y"] = sv.asVec()[1].asNumber();
-            } else if (!sv.isUndef()) {
+            if (isUsable(v)) {
+                ext.params["scale_x"] = v.asNumber();
+                ext.params["scale_y"] = v.asNumber();
+            } else if (v.isVector() && v.asVec().size() == 2 && isUsable(v.asVec()[0]) &&
+                       isUsable(v.asVec()[1])) {
+                ext.params["scale_x"] = v.asVec()[0].asNumber();
+                ext.params["scale_y"] = v.asVec()[1].asNumber();
+            } else if (!v.isUndef()) {
                 warnUnusable(e.loc, call + ": scale must be a number or a list of 2 numbers; "
                                            "ignoring it");
             }
         } else if (name == "center") {
-            ext.params["center"] = m_interp->evaluate(*exprPtr).isTrue() ? 1.0 : 0.0;
+            ext.params["center"] = v.isTrue() ? 1.0 : 0.0;
         } else if (isLinear ? name == "height" || name == "h" || name == "_pos0" ||
                                   name == "twist" || name == "slices"
                             : name == "angle") {
             // undef and unusable values are left out, so that MeshEvaluator uses
             // the default
             const std::string what = call + ": " + (name == "_pos0" ? "height" : name);
-            const Value v = name == "_pos0" ? positional[name] : m_interp->evaluate(*exprPtr);
             if (const auto number = numberArg(v, e.loc, what))
                 ext.params[name] = *number;
-        } else if (name != "_pos0") {
-            m_interp->evaluate(*exprPtr); // unused, but it may have an echo()
         }
     }
 
@@ -1690,6 +1686,12 @@ bool CsgEvaluator::OutlineArgs::set(const std::string& name, const Value& v,
         else if (!v.isUndef())
             evaluator.warnUnusable(loc, call + ": origin must be a list of 2 numbers; "
                                                "ignoring it");
+    } else if (name == "scale") {
+        if (isUsable(v) && v.asNumber() != 0.0)
+            dxf.scale = v.asNumber();
+        else if (!v.isUndef())
+            evaluator.warnUnusable(loc, call + ": scale must be a number other than 0; "
+                                               "ignoring it");
     } else {
         return false;
     }
@@ -1737,22 +1739,21 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
 
     if (isOutlineFile(*filePath)) {
         OutlineArgs args;
+        // The order of the arguments without names, of which the first one is the file
+        const std::vector<std::string> names{"file", "layer", "convexity", "origin", "scale"};
+        std::size_t position = 0;
         for (const auto& arg : call.args) {
-            if (arg.name.empty() || isSpecial(arg.name) || arg.name == "file" ||
-                arg.name == "filename")
+            std::string name = arg.name;
+            if (name.empty() && position < names.size())
+                name = names[position++];
+            if (name.empty() || isSpecial(name) || name == "file" || name == "filename")
                 continue;
             const Value v = m_interp->evaluate(*arg.value);
-            if (args.set(arg.name, v, *this, call.loc, "import()"))
+            if (args.set(name, v, *this, call.loc, "import()"))
                 continue;
-            if (arg.name == "scale") {
-                if (isUsable(v) && v.asNumber() != 0.0)
-                    args.dxf.scale = v.asNumber();
-                else if (!v.isUndef())
-                    warnUnusable(call.loc,
-                                 "import(): scale must be a number other than 0; ignoring it");
-            } else if (arg.name == "center") {
+            if (name == "center") {
                 args.svg.center = v.isTrue();
-            } else if (arg.name == "dpi") {
+            } else if (name == "dpi") {
                 const double dpi = numberArg(v, call.loc, "import(): dpi").value_or(args.svg.dpi);
                 if (std::isfinite(dpi) && dpi >= 0.001)
                     args.svg.dpi = dpi;
@@ -1872,8 +1873,7 @@ std::filesystem::path CsgEvaluator::findFont(const ModuleCallNode& call, const s
     if (font.empty())
         return defaultFontPath();
 
-    std::filesystem::path path = chisel::util::utf8ToPath(font);
-    path = lang::resolveCallPath(font, call.loc, fileTable, baseDir);
+    const std::filesystem::path path = lang::resolveCallPath(font, call.loc, fileTable, baseDir);
     if (chisel::util::isFontFile(path))
         return path;
 

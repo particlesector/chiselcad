@@ -212,7 +212,7 @@ uses it — it isn't in `vcpkg.json` and there's no `find_package(embree3)` in
 - Functions & modules: user-defined `function`/`module`, `children()`/`$children` (and the deprecated `child()`), named + default args, recursion
 - Built-ins: full math set, string/vector helpers (`concat`, `str`, `chr`, `ord`, `len`, `lookup`, `rands`, `norm`, `cross`, ...)
 - 2D → 3D: `linear_extrude`, `rotate_extrude` (including nested extrusion — extrude wrapping extrude), `offset()`, `projection()`
-- File I/O: `include <>`, `use <>` (via `SourceLoader`, which also searches the library folders given by `util::libraryDirs()`; see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=` for DXF, `center=` and `dpi=` for SVG, `$fn`/`$fa`/`$fs` for the curves of both), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
+- File I/O: `include <>`, `use <>` (via `SourceLoader`, which also searches the library folders given by `util::libraryDirs()`; see §5.4 for the scope of a used file, with circular-include detection and per-file diagnostics for eval-time errors reached through either — `SourceLoc::fileId`, see §5.3/§5.4), `import()` (STL, OFF, 3MF, AMF as 3-D meshes; DXF, SVG as 2-D `Polygon2D` outlines — `layer=`, `origin=` and `scale=` for DXF, `center=` and `dpi=` for SVG, `$fn`/`$fa`/`$fs` for the curves of both), `surface()` (`.dat` text heightmaps or `.png` grayscale-luminance heightmaps)
 - Diagnostics: `echo()`, `assert()` — as statements and as chained expressions (`assert(cond, msg) expr`)
 - Quality: `$fn`, `$fs`, `$fa` — both global (file-scope) and per-node overrides
 - Literals: numbers, strings, vectors `[x,y,z]`, `true`/`false`, `undef`
@@ -494,7 +494,8 @@ Known differences from OpenSCAD 2021.01:
   block and arrays of blocks, and it ignores an outline that is there twice. What it can't
   read, e.g. a `SPLINE`, is listed in a warning.
 - `linear_extrude(file = "a.dxf")` and `rotate_extrude(file = "a.dxf")` also read SVG
-  files. `scale` is only that of the top; OpenSCAD scales the drawing with it as well.
+  files. The `scale` of a `linear_extrude()` is only that of the top; OpenSCAD scales the
+  drawing with it as well.
 - `dxf_dim()` can read the angles of three points, and its arguments don't need names.
   `dxf_cross()` finds the first pair of lines that really cross, wherever they are in the
   file.

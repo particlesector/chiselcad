@@ -1124,6 +1124,16 @@ TEST_CASE("runBuild: extrusions of a file", "[headless][issue225]") {
           Approx(5 * 12.5 * turn).epsilon(0.001));
     CHECK(volume("rotate_extrude(file = FILE, layer = \"b\", origin = [10, 0], $fn = 500);") ==
           Approx(5 * 2.5 * turn).epsilon(0.001));
+    // All arguments can be given without names. OpenSCAD's volumes, except for its scale
+    CHECK(volume("rotate_extrude(FILE, \"b\", [10, 0]);") == Approx(76.537).epsilon(0.001));
+    CHECK(volume("rotate_extrude(FILE, \"b\", [10, 0], 2);") == Approx(623.735).epsilon(0.001));
+    CHECK(volume("linear_extrude(FILE, \"a\", 3, [0, 0], 1, false, 90);") ==
+          Approx(6.982).epsilon(0.001));
+    CHECK(volume("linear_extrude(FILE, \"a\", 3, [1, 1], 2, true);") == Approx(14));
+    CHECK(volume("linear_extrude(FILE, 3, [1, 1], 2);") == Approx(49));
+    CHECK(volume("linear_extrude(FILE, \"a\", 3, layer = \"b\");") == Approx(15));
+    CHECK(volume("linear_extrude(1) import(FILE, \"a\");") == Approx(2));
+    CHECK(volume("linear_extrude(1) import(FILE, \"a\", 3, [1, 1], 2);") == Approx(8));
     // import() has the same arguments, and a scale of its own.
     CHECK(volume("linear_extrude(3) import(FILE, scale = 2);") == Approx(84));
     CHECK(volume("rotate_extrude($fn = 500) import(FILE, layer = \"b\", origin = [10, 0]);") ==

@@ -250,7 +250,7 @@ class CsgEvaluator {
         chisel::io::DxfOptions dxf;
         chisel::io::SvgOptions svg;
 
-        // Sets layer= or origin=. Returns false for any other argument.
+        // Sets layer=, origin= or scale=. Returns false for any other argument.
         bool set(const std::string& name, const chisel::lang::Value& v,
                  const CsgEvaluator& evaluator, const chisel::lang::SourceLoc& loc,
                  const std::string& call);
