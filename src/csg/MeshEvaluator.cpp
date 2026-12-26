@@ -669,21 +669,21 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
                         constexpr double kMaxError = 1e-5;
                         const double arcError =
                             std::abs(r) * (1.0 - std::cos(std::numbers::pi / std::max(segs, 3)));
-                        cs = withFastSweep(cs, [&](const manifold::CrossSection& shape) {
-                            return shape.Simplify(std::min(kMaxError, arcError / 10.0));
+                        cs = withFastSweep(cs, 0.0, [&](const auto& shape, double scale) {
+                            return shape.Simplify(std::min(kMaxError, arcError / 10.0) * scale);
                         });
                     }
                 } else if (n.params.count("delta")) {
                     double delta = getP("delta", 0.0);
                     bool chamfer = getP("chamfer", 0.0) != 0.0;
-                    cs = withFastSweep(cs, [&](const manifold::CrossSection& shape) {
+                    cs = withFastSweep(cs, std::fabs(delta), [&](const auto& shape, double scale) {
                         // OpenSCAD's chamfer cuts a corner at distance delta from the
                         // original one, which is Clipper's Square join (Bevel cuts
                         // deeper). Without it, corners extend to a point however sharp
                         // they are, so the miter limit has to be out of reach: the
                         // default of 2 squares off anything under 60 degrees.
-                        constexpr double kMiterLimit = 1e6;
-                        return shape.Offset(delta,
+                        constexpr double kMiterLimit = 1e5;
+                        return shape.Offset(delta * scale,
                                             chamfer ? manifold::CrossSection::JoinType::Square
                                                     : manifold::CrossSection::JoinType::Miter,
                                             kMiterLimit);

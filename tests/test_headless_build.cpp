@@ -1690,3 +1690,44 @@ TEST_CASE("runBuild: objects that touch at irrational coordinates", "[headless][
     CHECK(runBuild(file, {}, {}, cache).surfaceArea == Approx(12.0));
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("Volume:2D shapes line up with solids", "[headless][issue234]") {
+    for (const std::string w : {"10/3", "sqrt(2)", "PI*7", "0.1+0.2", "1000/3", "1/300"}) {
+        INFO(w);
+        const std::string set = "w = " + w + "; ";
+        const double width = volumeOf(set + "cube([w,1,1]);");
+        CHECK(areaOf(set + "difference() { linear_extrude(1) square(w); cube([w,w,1]); }") == 0.0);
+        CHECK(areaOf(set + "difference() { cube([w,w,1]); linear_extrude(1) square(w); }") == 0.0);
+        CHECK(volumeOf(set + "hull() difference() { linear_extrude(2) square([w,1]); "
+                             "cube([w,1,1]); }") == Approx(width));
+        // The error must not grow with the size.
+        CHECK(volumeOf(set + "hull() difference() { scale(100) linear_extrude(2) square([w,1]); "
+                             "cube([100*w,100,100]); }") == Approx(1e6 * width));
+        // Every kind of 2D operation
+        for (const std::string shape :
+             {"polygon([[0,0],[w,0],[w,1],[0,1]]);",
+              "translate([w,0]) mirror([1,0]) square([w,1]);",
+              "union() { square([w/2,1]); translate([w/2,0]) square([w/2,1]); }",
+              "difference() { square([w,3]); translate([-1,1]) square([w+2,5]); }",
+              "intersection() { square([w,3]); translate([-1,-1]) square([w+2,2]); }",
+              "hull() { square([w/2,1]); square([w,1]); }",
+              "translate([-w/8,-w/8]) offset(delta=-w/8) square([w+w/4,1+w/4]);",
+              "resize([w,1]) square(5);", "minkowski() { square([w/2,0.5]); square([w/2,0.5]); }",
+              "projection() cube([w,1,1]);"}) {
+            INFO(shape);
+            CHECK(volumeOf(set + "hull() difference() { linear_extrude(2) " + shape +
+                           " cube([w,1,1]); }") == Approx(width));
+        }
+    }
+}
+
+TEST_CASE("Volume:long, thin models don't collapse", "[headless][issue234]") {
+    for (const std::string size : {"1e6", "1e9", "1e10"}) {
+        INFO(size);
+        const std::string slab = "cube([" + size + "," + size + ",1]); ";
+        const double area = 2.0 * std::stod(size) * std::stod(size);
+        CHECK(volumeOf("union() { " + slab + "translate([0,0,1]) " + slab + "}") == Approx(area));
+        CHECK(volumeOf("difference() { " + slab + "translate([0,0,0.5]) " + slab + "}") ==
+              Approx(area / 4));
+    }
+}

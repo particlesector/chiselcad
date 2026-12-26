@@ -1,5 +1,7 @@
 #include "Minkowski2D.h"
 
+#include "Outlines.h"
+
 #include <cmath>
 #include <cstddef>
 #include <utility>
@@ -37,15 +39,16 @@ std::vector<Part> partsOf(const CrossSection& shape) {
 
 // The union of pieces[first, last). Merged in small groups, because neighbours
 // overlap a lot: a single union of them all takes quadratic time.
-CrossSection unite(const Polygons& pieces, std::size_t first, std::size_t last) {
+CrossSection unite(const Polygons& pieces, std::size_t first, std::size_t last, double epsilon) {
     constexpr std::size_t kGroup = 32;
     if (last - first <= kGroup)
         return CrossSection(Polygons(pieces.begin() + static_cast<std::ptrdiff_t>(first),
                                      pieces.begin() + static_cast<std::ptrdiff_t>(last)),
                             CrossSection::FillRule::NonZero)
-            .Simplify(); // removes the vertices left along straight edges
+            .Simplify(epsilon); // removes the vertices left along straight edges
     const std::size_t middle = first + (last - first) / 2;
-    return (unite(pieces, first, middle) + unite(pieces, middle, last)).Simplify();
+    return (unite(pieces, first, middle, epsilon) + unite(pieces, middle, last, epsilon))
+        .Simplify(epsilon);
 }
 
 // The area that a convex shape covers while it moves along a closed contour. For
@@ -89,7 +92,7 @@ void sweepContour(const SimplePolygon& a, const SimplePolygon& b, Polygons& out)
 //
 // The same goes for the area that b covers along a contour: it's what b's
 // contours cover, and b itself, moved by a point of that contour.
-CrossSection sumOfParts(const Part& a, const Part& b) {
+CrossSection sumOfParts(const Part& a, const Part& b, double epsilon) {
     if (a.convex && b.convex) {
         SimplePolygon sums;
         sums.reserve(a.contours[0].size() * b.contours[0].size());
@@ -99,7 +102,7 @@ CrossSection sumOfParts(const Part& a, const Part& b) {
         return CrossSection::Hull(sums);
     }
     if (a.convex)
-        return sumOfParts(b, a);
+        return sumOfParts(b, a, epsilon);
 
     std::vector<CrossSection> areas{a.shape.Translate(b.contours[0][0])};
     Polygons swept;
@@ -112,19 +115,21 @@ CrossSection sumOfParts(const Part& a, const Part& b) {
             sweepContour(contour, other, swept);
         areas.push_back(b.shape.Translate(contour[0]));
     }
-    areas.push_back(unite(swept, 0, swept.size()));
-    return CrossSection::BatchBoolean(areas, manifold::OpType::Add).Simplify();
+    areas.push_back(unite(swept, 0, swept.size(), epsilon));
+    return CrossSection::BatchBoolean(areas, manifold::OpType::Add).Simplify(epsilon);
 }
 
 } // namespace
 
 CrossSection minkowskiSum(const CrossSection& a, const CrossSection& b) {
+    const double scale = clipperScale(largestCoordinate(a) + largestCoordinate(b));
+    const double epsilon = 1e-6 * scale; // how much simplifying may change
     std::vector<CrossSection> sums;
-    const std::vector<Part> partsOfB = partsOf(b);
-    for (const Part& partOfA : partsOf(a))
+    const std::vector<Part> partsOfB = partsOf(b.Scale(vec2(scale)));
+    for (const Part& partOfA : partsOf(a.Scale(vec2(scale))))
         for (const Part& partOfB : partsOfB)
-            sums.push_back(sumOfParts(partOfA, partOfB));
-    return CrossSection::BatchBoolean(sums, manifold::OpType::Add);
+            sums.push_back(sumOfParts(partOfA, partOfB, epsilon));
+    return CrossSection::BatchBoolean(sums, manifold::OpType::Add).Scale(vec2(1.0 / scale));
 }
 
 } // namespace chisel::csg

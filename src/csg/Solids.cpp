@@ -1,5 +1,6 @@
 #include "Solids.h"
 
+#include "Alignment.h"
 #include "Transforms.h"
 
 #include <algorithm>
@@ -16,50 +17,8 @@ using manifold::Manifold;
 using manifold::vec3;
 
 double toleranceFor(const Box& box) {
-    const double scale = box.Scale();
-    return std::max(std::min(scale, 1.0) * 1e-9, scale * 1e-12);
+    return toleranceFor(box.Scale());
 }
-
-namespace {
-// The coordinates along one axis that have to change, and to what
-class Alignment {
-  public:
-    // The coordinates of all solids; those that are within the tolerance of the lowest of them
-    // become the most frequent one.
-    Alignment(std::vector<double> values, double tolerance) {
-        std::sort(values.begin(), values.end());
-        std::vector<std::pair<double, std::size_t>> counts;
-        const auto alignCounted = [&] {
-            const auto best =
-                std::max_element(counts.begin(), counts.end(),
-                                 [](const auto& p, const auto& q) { return p.second < q.second; });
-            if (counts.size() > 1)
-                for (const auto& [value, count] : counts)
-                    if (value != best->first)
-                        m_changes.emplace_back(value, best->first);
-            counts.clear();
-        };
-        for (const double value : values) {
-            if (!counts.empty() && value - counts[0].first > tolerance)
-                alignCounted();
-            if (counts.empty() || counts.back().first != value)
-                counts.emplace_back(value, 0);
-            ++counts.back().second;
-        }
-        alignCounted();
-    }
-    bool isNeeded() const { return !m_changes.empty(); }
-    double operator()(double value) const {
-        const auto it =
-            std::lower_bound(m_changes.begin(), m_changes.end(), value,
-                             [](const auto& change, double v) { return change.first < v; });
-        return it != m_changes.end() && it->first == value ? it->second : value;
-    }
-
-  private:
-    std::vector<std::pair<double, double>> m_changes; // sorted
-};
-} // namespace
 
 // Makes coordinates that only differ by a rounding error the same, however they were
 // calculated. The faces of solids then cancel out where they touch.
@@ -82,10 +41,10 @@ static void align(const std::vector<Manifold*>& solids) {
     }
     if (values[0].empty())
         return;
-    const double tolerance = toleranceFor(all);
-    const std::array<Alignment, 3> aligned{Alignment(std::move(values[0]), tolerance),
-                                           Alignment(std::move(values[1]), tolerance),
-                                           Alignment(std::move(values[2]), tolerance)};
+    const double largest = all.Scale();
+    const std::array<Alignment, 3> aligned{Alignment(std::move(values[0]), largest),
+                                           Alignment(std::move(values[1]), largest),
+                                           Alignment(std::move(values[2]), largest)};
     if (!aligned[0].isNeeded() && !aligned[1].isNeeded() && !aligned[2].isNeeded())
         return;
     const auto move = [&](const vec3& p) {
@@ -250,7 +209,10 @@ Manifold hullOf(const std::vector<Manifold>& solids) {
     // A dented one usually comes out right if the points are turned first.
     Manifold best = Manifold::Hull(distinct);
     double bestError = hullError(best, distinct, extent);
-    for (int i = 1; i <= 20 && bestError > extent * 1e-7; ++i) {
+    // The check also fails for right ones that have a folded sliver. But a dent hardly ever comes
+    // out the same way three times.
+    int sameVolume = 1;
+    for (int i = 1; i <= 20 && sameVolume < 3 && bestError > extent * 1e-7; ++i) {
         const glm::dmat4 turn = rotation(37.0 * i, {0.0, 0.0, 1.0}) *
                                 rotation(23.0 * i, {0.0, 1.0, 0.0}) *
                                 rotation(61.0 * i, {1.0, 0.0, 0.0});
@@ -270,7 +232,12 @@ Manifold hullOf(const std::vector<Manifold>& solids) {
                 p = found->second;
         });
         const double error = hullError(other, distinct, extent);
+        const bool isSame = std::fabs(other.Volume() - best.Volume()) <= 1e-5 * best.Volume();
+        if (isSame)
+            ++sameVolume;
         if (error < bestError) {
+            if (!isSame)
+                sameVolume = 1;
             best = other;
             bestError = error;
         }
