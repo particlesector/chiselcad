@@ -1,5 +1,7 @@
 #pragma once
 #include "Token.h"
+#include "util/DeepDelete.h"
+
 #include <memory>
 #include <string>
 #include <utility>
@@ -35,11 +37,11 @@ using ExprNode = std::variant<NumberLit, BoolLit, UndefLit, StringLit, VectorLit
                                BinaryExpr, UnaryExpr, TernaryExpr, IndexExpr, MemberExpr,
                                LetExpr, AssertExpr, EchoExpr, FunctionCall, CallExpr, RangeLit,
                                ListCompExpr, FunctionLit>;
-using ExprPtr  = std::unique_ptr<ExprNode>;
+using ExprPtr = util::DeepPtr<ExprNode>;
 
 template<typename T>
 inline ExprPtr makeExpr(T node) {
-    return std::make_unique<ExprNode>(std::move(node));
+    return util::makeDeep<ExprNode>(std::move(node));
 }
 
 // ---------------------------------------------------------------------------

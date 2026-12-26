@@ -108,9 +108,12 @@ chiselcad/
     │   └── Diagnostic.h
     ├── csg/
     │   ├── CsgNode.h          # CSG tree IR (separate from AST, §6)
+    │   ├── Transforms.h/cpp   # Combines nodes, and rotates those together that turn the same way
     │   ├── CsgEvaluator.h/cpp # AST → CSG tree (modules, functions, children(), control flow)
     │   ├── PrimitiveGen.h/cpp # Primitive/extrusion tessellation
     │   ├── MeshEvaluator.h/cpp # CSG tree → Manifold → mesh
+    │   ├── Alignment.h        # Makes coordinates the same that differ by a rounding error
+    │   ├── Solids.h/cpp       # Boolean operations and hulls of solids, tolerant of rounding errors
     │   ├── Outlines.h/cpp      # Union and triangulation of large 2-D outlines
     │   ├── Minkowski2D.h/cpp  # minkowski() of 2-D shapes, with holes
     │   └── MeshCache.h/cpp    # LRU mesh cache, keyed by formatted params/transform
@@ -151,6 +154,7 @@ chiselcad/
         ├── Debouncer.h        # Unimplemented stub — not used today
         ├── RingBuffer.h       # Lock-free SPSC — defined but currently unused (§7.3)
         ├── Stack.h, Stack{Win32,Posix}.cpp # How much stack is left, for recursion errors; running on a larger one
+        ├── DeepDelete.h       # Deletes deeply nested trees without recursion
         ├── Numeric.h         # Converting any double to an integer, without undefined behaviour
         ├── PathUtf8.h         # UTF-8-correct string <-> std::filesystem::path
         ├── LibraryDirs.h/cpp  # The library folders that include/use search
@@ -230,7 +234,7 @@ using AstNode = std::variant<
     PrimitiveNode, BooleanNode, TransformNode, IfNode, ForNode,
     ModuleCallNode, ExtrusionNode, LetNode, ColorNode, OffsetNode,
     ProjectionNode>;
-using AstNodePtr = std::unique_ptr<AstNode>;
+using AstNodePtr = util::DeepPtr<AstNode>; // a unique_ptr that deletes deep trees without recursion
 ```
 
 `ModuleCallNode` covers both built-in calls (echo/assert/children/etc.) and
@@ -341,10 +345,15 @@ the AST (using the `Interpreter` to resolve every `ExprPtr` param to a
 concrete value) and builds a separate **CSG Tree** (`src/csg/CsgNode.h`). This
 decouples the language from the geometry engine and enables subtree caching.
 
-**Key design decision:** transforms are **folded into leaf/composite nodes**
-during the AST→CSG walk — the CSG tree carries no separate transform nodes;
-every node carries its own accumulated world-space `glm::mat4`. The real IR
-(as of v3 Phase 3) has six node kinds, not two:
+**Key design decision:** the matrix of a `translate()`, `rotate()`, ... is
+stored in the node of what it applies to, not in a node of its own. Several
+children are combined into one node first, so the matrix applies to the
+**result**. `rotate(...) difference() { a(); b(); }` cuts `b` off before anything
+is rotated. If the parts were rotated first, faces that were in the same plane
+would differ by a rounding error, and paper-thin layers would remain between
+them. For the same reason, matrices and coordinates are in double precision.
+
+The tree has six kinds of nodes:
 
 ```cpp
 using CsgNode    = std::variant<CsgLeaf, CsgBoolean, CsgExtrusion, CsgOffset, CsgProjection, CsgResize>;
@@ -355,7 +364,7 @@ struct CsgLeaf {
     Kind kind = Kind::Cube;
     std::unordered_map<std::string, double> params; // resolved, not ExprPtr
     bool center = false;
-    glm::mat4 transform{1.0f};
+    glm::dmat4 transform{1.0};
     ColorAttr color;
     // Polygon2D: resolved contour points/paths.
     // Mesh (import()/surface()) and Polyhedron (polyhedron()): raw
@@ -366,25 +375,33 @@ struct CsgBoolean {
     enum class Op { Union, Difference, Intersection, Hull, Minkowski };
     Op op = Op::Union;
     std::vector<CsgNodePtr> children;
-    glm::mat4 transform{1.0f}; // only non-identity for Hull/Minkowski (see below)
+    glm::dmat4 transform{1.0}; // of the result
     ColorAttr color;
+    int levels = 0; // how many CsgBooleans are nested in it
 };
 ```
 
 `CsgExtrusion` (`linear_extrude`/`rotate_extrude`), `CsgOffset` (`offset()`),
 `CsgProjection` (`projection()`), and `CsgResize` (`resize()`) follow the
 same shape: resolved params (or, for `CsgResize`, resolved `newX/newY/newZ`
-and `autoX/autoY/autoZ` fields), a `children` list, an accumulated
-`transform`, and a `ColorAttr`. `CsgResize` is the one exception to "transforms
-are folded in during the AST→CSG walk": unlike `scale()`, its scale factor
+and `autoX/autoY/autoZ` fields), a `children` list, a `transform` of the
+result, and a `ColorAttr`. `CsgResize` doesn't become a matrix in the
+AST→CSG walk: unlike `scale()`, its scale factor
 depends on the tessellated bounding box of its children, which doesn't exist
 until `MeshEvaluator` builds an actual `manifold::Manifold` — so
 `CsgEvaluator` only resolves `newsize`/`auto` into the node, and
 `MeshEvaluator::evalResize()` unions the children, measures
 `Manifold::BoundingBox()`, and computes+applies the scale from that.
 
+**Parts that are rotated the same way** (`src/csg/Transforms.h`) are combined
+before they are rotated, even if each has its own `rotate()`. `combineNodes()`
+takes the rotation out of the children that share one, puts them into a node of
+their own, and rotates that. Their distances are rounded to 10 decimals, which
+removes the rounding errors of the matrices. `MeshEvaluator::model()` does the
+same for the objects of the file.
+
 **`ColorAttr`** is a `{ bool has; glm::vec4 value; }` pair that accumulates
-top-down exactly like the transform matrix — a nested `color()` overrides its
+top-down — a nested `color()` overrides its
 ancestor's for its own subtree. It's a per-*node* attribute, not per-*leaf*:
 because Manifold booleans merge a subtree's children into one mesh with no
 surviving per-part identity, `color()` tints a whole boolean result rather
@@ -418,15 +435,6 @@ Both `#` and `%` render as fully opaque tints rather than OpenSCAD's
 translucent preview — there is no alpha-blending pipeline yet (`render::Vertex`
 has no alpha channel, and no pipeline enables `blendEnable`; see §10 and the
 v4 roadmap).
-
-**Local-space evaluation for non-equivariant ops:** `hull()`, `minkowski()`,
-`offset()`, `projection()`, and `resize()` all evaluate their children in
-local space and apply the accumulated outer `transform` once to the final
-result, rather than per-child. This is required because these operations
-aren't equivariant under arbitrary per-child transforms — e.g.
-`MinkowskiSum(T(A), T(B)) ≠ T(A) ⊕ B` in general, and similarly resizing each
-child of `resize() { a(); b(); }` independently instead of resizing their
-union would not match OpenSCAD's "resize the combined shape" semantics.
 
 **Caching:** unlike the earlier design sketch, no hash is stored on the CSG
 node itself. `MeshCache` (see §9) builds a cache key on demand by formatting
@@ -616,7 +624,7 @@ private:
 `getChildCrossSection()` is also where nested extrusion (`linear_extrude()`/
 `rotate_extrude()` wrapping another extrude) is resolved: the inner
 `CsgExtrusion` is fully evaluated to its 3-D `manifold::Manifold` first (its
-own transform already baked in by `evalExtrusion()`), then flattened to a
+own transform already applied by `evalExtrusion()`), then flattened to a
 silhouette via `Manifold::Project()` — the same technique `CsgProjection`
 uses for `projection()` — so the outer extrude re-extrudes a well-defined
 2-D cross-section instead of the geometry being dropped.
@@ -627,13 +635,43 @@ at once. A `difference()` only cuts the ones whose bounding boxes its other
 children touch. Otherwise a module that calls itself, with one more part each
 time, would be slow, because the whole model is calculated again at every level.
 
-`Outlines.h/cpp` deals with 2-D outlines of thousands of points. Clipper is slow
+That needs the parts in their final place, so transforms get in the way of it. They
+are only applied to the result, as described in §6, in nodes that have less than 100
+levels of others inside. Further out, they're applied to every part, and thin layers
+can remain between those.
+
+`Solids.h/cpp` has the boolean operations. Coordinates of the operands that differ
+by less than about 1e-9 mm are made the same first (`align()`), so it doesn't matter
+how a part got to its place: faces at 10/3 and at 1/3 + 3 still cancel out.
+Coordinates that only differ within one solid are left alone, because `Warp()`
+calculates all normals again, which can go wrong for slivers. For faces in exactly
+the same plane, Manifold decides by the normals of the vertices which one is in
+front. That's wrong at some corners, and leaves a face without thickness. Rounding
+every solid on its own wouldn't do, as two values that are almost the same can be
+rounded differently. `hullOf()` leaves out points that are almost the same as
+another one, as Manifold's hull can be dented otherwise. It also checks that no
+point is outside of the result, and tries again with the points turned if one is.
+
+Before a combination is moved, only the parts that touch each other are united
+(`uniteTouching()`). Copies in a ring that are a quarter turn apart are rotated together,
+for example. As one solid, they'd overlap with all the others' bounding boxes, and
+uniting such solids is very slow.
+
+Coordinates are in double precision until a mesh is shown or exported. A solid that
+doesn't fit into single precision is an error then (`checkRange()`).
+
+`Outlines.h/cpp` has the 2-D operations. Clipper rounds coordinates to 8 decimals,
+which would be enough for 2-D shapes not to line up with solids. So it gets them
+scaled up (`clipperScale()`), and coordinates are aligned as for solids. The rest of
+the file deals with 2-D outlines of thousands of points. Clipper is slow
 if many edges are at the same y, so shapes are turned by 90 degrees if that helps.
 `triangulate()` replaces Manifold's triangulation from `kLargeOutline` points on.
 Its result is checked, and Manifold's own function takes over if it's no good. An
 outline of more than `kMaxOutlinePoints` isn't extruded, as that would need too
-much memory. An `offset(r = ...)` of another one leaves out points that make a
-difference of less than 0.00001 mm, or their number would double every time.
+much memory. `offsetRound()` is `offset(r = ...)`, with as many points at a corner as
+in OpenSCAD, which Manifold's doesn't have. An `offset(r = ...)` of another one
+leaves out points that make a difference of less than 0.00001 mm, or their number
+would double every time.
 
 Each **root** node is evaluated independently and returned as a separate
 `manifold::Manifold` (so objects nested inside other objects stay visible,
@@ -735,7 +773,7 @@ Pulled from the latest evaluated `manifold::Manifold`. Triggered via
 |---|---|---|
 | Boolean backend | Manifold | Apache 2.0, parallel, robust, 100–1000× faster than CGAL |
 | AST design | `std::variant` | No vtables, exhaustive matching, cache-friendly |
-| Transform folding | Into leaf/composite nodes | Simplifies evaluator; no separate transform nodes in CSG tree |
+| Transforms | In the node of what they apply to, after the children are combined | Rounding errors can't separate faces that are in the same plane (§6) |
 | Cancellation | Generation counter (not `std::stop_token`) | Simpler than cooperative cancellation; coarser-grained — see §7.2 |
 | Mesh precision | double in eval, float on GPU | Max precision through pipeline, GPU perf on upload |
 | Mesh handoff | Mutex-protected result pointer (not lock-free) | Simpler than a ring buffer; contention is negligible at one build per file save |

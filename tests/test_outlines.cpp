@@ -143,14 +143,15 @@ TEST_CASE("Outlines: large ones are the same if turned", "[outlines][issue228]")
     const CrossSection below = CrossSection::Square({50'000.0, 5.0}).Translate({0.0, -5.0});
     CHECK(combine({shape, below}, OpType::Subtract).Area() == Approx(25'000));
     CHECK(combine({shape, below}, OpType::Intersect).Area() == Approx(250'000));
-    const auto moved = withFastSweep(shape, [](const CrossSection& s) { return s; });
+    const auto moved = withFastSweep(shape, 0.0, [](const CrossSection& s, double) { return s; });
     CHECK(moved.Area() == Approx(area));
     CHECK(moved.Bounds().Size().x == Approx(50'000));
 
     // The arcs of an offset() have the same points either way.
-    const auto offset = [](const CrossSection& s) {
-        return s.Offset(1.0, CrossSection::JoinType::Round, 2.0, 7);
+    const auto offset = [](const CrossSection& s, double scale) {
+        return s.Offset(scale, CrossSection::JoinType::Round, 2.0, 7);
     };
     const CrossSection small({zigzag(5'500)}, CrossSection::FillRule::EvenOdd);
-    CHECK(withFastSweep(small, offset).Area() == Approx(offset(small).Area()).epsilon(1e-9));
+    CHECK(withFastSweep(small, 1.0, offset).Area() ==
+          Approx(offset(small, 1.0).Area()).epsilon(1e-9));
 }

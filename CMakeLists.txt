@@ -91,6 +91,8 @@ set(CHISELCAD_CORE_SOURCES
     # CSG / meshing
     src/csg/CsgEvaluator.cpp
     src/csg/CsgNode.cpp
+    src/csg/Transforms.cpp
+    src/csg/Solids.cpp
     src/csg/PrimitiveGen.cpp
     src/csg/MeshEvaluator.cpp
     src/csg/Outlines.cpp

@@ -2,6 +2,7 @@
 
 #include "csg/CsgEvaluator.h"
 #include "csg/MeshEvaluator.h"
+#include "csg/Solids.h"
 #include "export/StlExporter.h"
 #include "lang/Interpreter.h"
 #include "lang/SourceLoader.h"
@@ -66,13 +67,17 @@ static void manifoldToMesh(const manifold::Manifold& m, const glm::vec3& tint,
 }
 
 // Whether any two of the meshes might share some space: their bounding boxes
-// overlap or touch.
+// overlap or touch, apart from rounding errors.
 static bool anyBoxesTouch(const std::vector<manifold::Manifold>& meshes) {
     std::vector<manifold::Box> boxes;
     boxes.reserve(meshes.size());
     for (const auto& m : meshes)
-        if (!m.IsEmpty())
+        if (!m.IsEmpty()) {
             boxes.push_back(m.BoundingBox());
+            const double tolerance = csg::toleranceFor(boxes.back());
+            boxes.back().min -= manifold::vec3(tolerance);
+            boxes.back().max += manifold::vec3(tolerance);
+        }
     // Sorted by x, so that each box is only compared with the few that begin
     // before it ends.
     std::sort(boxes.begin(), boxes.end(),
@@ -234,12 +239,11 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     // ---- The model as a whole: the union of the roots ----
     // OpenSCAD has an implicit union() around the file. The roots are only merged
     // for the statistics and the export, and only if it can make a difference.
-    std::vector<manifold::Manifold> model(
-        rootMeshes.begin(), rootMeshes.begin() + static_cast<std::ptrdiff_t>(scene.roots.size()));
+    std::vector<manifold::Manifold> model = meshEval.model(); // empty ones may be missing
     if (aborted())
         return;
-    if (anyBoxesTouch(model)) {
-        manifold::Manifold merged = manifold::Manifold::BatchBoolean(model, manifold::OpType::Add);
+    if (model.size() < scene.roots.size() || anyBoxesTouch(model)) {
+        manifold::Manifold merged = csg::unite(model);
         if (merged.Status() == manifold::Manifold::Error::NoError) {
             manifoldToMesh(merged, render::kDefaultVertexColor, result.mergedVerts,
                            result.mergedIndices);
