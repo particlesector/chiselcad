@@ -6,13 +6,13 @@
 #include "import/StlLoader.h"
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
-#include "util/Stack.h"
-
 #include "OutlineSize.h"
+#include "util/Stack.h"
 
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -1554,4 +1554,95 @@ TEST_CASE("Volume:deeply nested code doesn't crash", "[headless][issue236]") {
     }
     CHECK(volumeOf("module m(n) { if (n > 0) translate([0.001,0,0]) m(n-1); else cube(1); } "
                    "m(3000);") == Approx(1.0));
+}
+
+TEST_CASE("Volume:many rotated copies are fast", "[headless][issue234]") {
+    // Those that are a quarter turn apart form a group, which spans the whole ring. This took a
+    // minute when each group became a single solid.
+    const auto start = std::chrono::steady_clock::now();
+    const std::string ring = "for (a = [0:0.25:359.75]) rotate(a) translate([1000,0,0]) ";
+    const double one = volumeOf("sphere(1, $fn=16);");
+    CHECK(volumeOf(ring + "sphere(1, $fn=16);") == Approx(1440 * one));
+    CHECK(volumeOf("difference() { cylinder(1, 1100, 1100, $fn=100); " + ring +
+                   "translate([0,0,-1]) cube(4); }") ==
+          Approx(volumeOf("cylinder(1, 1100, 1100, $fn=100);") - 1440 * 16));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(40));
+}
+
+TEST_CASE("runBuild: rotated copies as objects of their own", "[headless][issue234]") {
+    const auto dir = std::filesystem::temp_directory_path() / "chiselcad_test_copies";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "a.scad";
+    chisel::csg::MeshCache cache;
+    // Of the first three, two touch each other. The third doesn't, and the last isn't rotated.
+    std::ofstream(file) << "rotate(33) cube(5); rotate(33) translate([5,0,0]) cube([3.3,5,5]);\n"
+                           "rotate(33) translate([20,0,0]) cube(1); translate([0,0,50]) cube(1);";
+    const auto result = runBuild(file, {}, {}, cache);
+    CHECK(result.diags.empty());
+    CHECK(result.volume == Approx(209.5));
+    CHECK(result.surfaceArea == Approx(228.0));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("runBuild: coordinates beyond single precision are an error", "[headless][issue234]") {
+    const auto dir = std::filesystem::temp_directory_path() / "chiselcad_test_too_far";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "a.scad";
+    chisel::csg::MeshCache cache;
+    for (const std::string src :
+         {"scale([1e20,1,1]) scale([1e20,1,1]) cube(1);", "scale(1e30) scale(1e30) sphere(1);",
+          "translate([3e38,0,0]) translate([3e38,0,0]) cube(1);",
+          "scale([1e20,1,1]) scale([1e20,1,1]) union() { cube(1); cube(2); }",
+          "%scale([1e20,1,1]) scale([1e20,1,1]) cube(1);",
+          "%scale([1e20,1,1]) scale([1e20,1,1]) square(1);",
+          "rotate(33) scale([1e20,1,1]) scale([1e20,1,1]) cube(1); rotate(33) cube(0);"}) {
+        INFO(src);
+        std::ofstream(file) << src << "\ncube(1);";
+        const auto result = runBuild(file, {}, {}, cache);
+        REQUIRE(result.diags.size() == 1);
+        CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
+        CHECK(result.volume == Approx(1.0)); // the last cube
+        for (const auto& vertex : result.verts)
+            CHECK(std::isfinite(vertex.pos.x));
+    }
+    // What is made small again is fine.
+    std::ofstream(file) << "scale(1e-30) scale(1e30) scale(1e30) scale(1e-30) cube(2);";
+    const auto result = runBuild(file, {}, {}, cache);
+    CHECK(result.diags.empty());
+    CHECK(result.volume == Approx(8.0));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Volume:hull() is checked for dents", "[headless][issue238]") {
+    const auto check = [](const std::string& src, double volume, double area) {
+        CHECK(volumeOf(src) == Approx(volume).epsilon(0.0001));
+        CHECK(areaOf(src) == Approx(area).epsilon(0.0001));
+    };
+    check("hull() { rotate([30,0,24.957]) difference() { rotate([90,0,19]) hull() "
+          "rotate([0,0,83.2]) cylinder(5,2,1,$fn=7); rotate([90,0,74.052]) "
+          "cylinder(1.729,2.819,1,$fn=7); } translate([-1,-2.428,-1]) linear_extrude(1.599) "
+          "rotate(19.989) square([4,5]); }",
+          71.6428, 100.3571);
+    check("hull() translate([-1,-5,-4.912]) rotate([30,0,22.795]) { mirror([1,0,0]) "
+          "linear_extrude(1.689) offset(delta=-0.2) { square([5,5]); rotate(70.819) "
+          "square([4,1.646]); } rotate([30,0,82]) cube([3,2,1.91]); mirror([1,0,0]) "
+          "linear_extrude(4) square([3,1.967]); }",
+          82.2913, 109.8464);
+    // Solids that only touch have nothing in common, so they don't make the hull larger.
+    check("hull() { cube(1); intersection() { rotate(41) translate([5,0,0]) cube(1); "
+          "rotate(41) translate([6,0,0]) cube(1); } }",
+          1.0, 6.0);
+}
+
+TEST_CASE("Volume:copies that coincide are only counted once", "[headless][issue234]") {
+    // Four cubic millimetres too many, as some copies differed by a rounding error
+    CHECK(volumeOf("for (q=[0:2]) translate([q*3,0,0]) { translate([0.054,-4,5.816]) "
+                   "for (q=[0:2]) translate([q*3,0,0]) { rotate([0,45,18.45]) for (q=[0:2]) "
+                   "translate([q*3,0,0]) translate([6,-6,1]) linear_extrude(2) "
+                   "offset(delta=-0.2) { square([4,1]); rotate(55.683) { rotate(42.63) "
+                   "square([2.585,4.778]); translate([3.669,-1]) circle(1,$fn=13); } "
+                   "square([1,5]); } for (q=[0:2]) { cylinder(2.243,3,1,$fn=7); "
+                   "cube([4,4,2.155]); } } }") == Approx(563.916).epsilon(0.0001));
+    // Tiny objects aren't rounded away.
+    CHECK(volumeOf("scale(1e12) translate([1e-12,0,0]) rotate(33) cube(1e-12);") == Approx(1.0));
 }

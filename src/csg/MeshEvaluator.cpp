@@ -11,7 +11,9 @@
 #include <cstdio>
 #include <functional>
 #include <glm/glm.hpp>
+#include <limits>
 #include <manifold/polygon.h>
+#include <map>
 #include <new>
 #include <numbers>
 #include <string>
@@ -168,8 +170,18 @@ static manifold::Manifold transformed(const manifold::Manifold& solid,
     const manifold::Manifold out = solid.Transform(toAffine(transform));
     // Manifold would put it off. If this is united with solids that it doesn't touch, the
     // bounding box of the result is too large then: that of the turned box.
-    out.Status();
-    return out;
+    if (out.Status() != manifold::Manifold::Error::NoError || out.IsEmpty())
+        return out;
+    // Copies that are moved to the same place in different steps are only the same after
+    // rounding. Uniting solids that are almost the same can go wrong.
+    constexpr double kPerUnit = 1e12;
+    const double scale = out.BoundingBox().Scale();
+    if (scale < 0.01 || scale > 1e4) // too small to be rounded, or already less exact than that
+        return out;
+    const auto rounded = [](double v) {
+        return std::round(v * kPerUnit) / kPerUnit;
+    };
+    return out.Warp([&](manifold::vec3& p) { p = {rounded(p.x), rounded(p.y), rounded(p.z)}; });
 }
 
 // Human-readable name for a Manifold::Error status, used in diagnostics.
@@ -243,8 +255,86 @@ static manifold::Manifold unite(const std::vector<manifold::Manifold>& solids) {
                : withoutNoise(manifold::Manifold::BatchBoolean(solids, manifold::OpType::Add));
 }
 
-// The convex hull of solids. Manifold's can come out dented if some points are almost, but not
-// quite, the same. So only the first of them is used.
+// Unites the solids that touch each other, directly or through others. One solid for each such
+// group is left. Uniting them all would be exact as well, but the result can span the whole model
+// then, with nearly everything else in its bounding box, which makes the next union very slow.
+static std::vector<manifold::Manifold>
+uniteTouching(const std::vector<manifold::Manifold>& solids) {
+    std::vector<std::pair<manifold::Box, std::size_t>> boxes;
+    manifold::Box all;
+    for (std::size_t i = 0; i < solids.size(); ++i) {
+        if (solids[i].IsEmpty())
+            continue;
+        boxes.emplace_back(solids[i].BoundingBox(), i);
+        all = all.Union(boxes.back().first);
+    }
+    // Rounding errors may be all that's between them.
+    const double tolerance = all.Scale() * 1e-10;
+    for (auto& [box, i] : boxes) {
+        box.min -= manifold::vec3(tolerance);
+        box.max += manifold::vec3(tolerance);
+    }
+    // Sorted along the longest side, so that each is only compared with a few others
+    const auto size = all.Size();
+    const int axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
+    std::sort(boxes.begin(), boxes.end(), [axis](const auto& p, const auto& q) {
+        return std::pair(p.first.min[axis], p.second) < std::pair(q.first.min[axis], q.second);
+    });
+    std::vector<std::size_t> group(solids.size()); // another one in the group, or itself
+    for (std::size_t i = 0; i < group.size(); ++i)
+        group[i] = i;
+    const auto firstOf = [&group](std::size_t i) {
+        while (group[i] != i)
+            i = group[i] = group[group[i]];
+        return i;
+    };
+    for (std::size_t i = 0; i < boxes.size(); ++i)
+        for (std::size_t j = i + 1;
+             j < boxes.size() && boxes[j].first.min[axis] <= boxes[i].first.max[axis]; ++j)
+            if (boxes[i].first.DoesOverlap(boxes[j].first)) {
+                const std::size_t p = firstOf(boxes[i].second), q = firstOf(boxes[j].second);
+                group[std::max(p, q)] = std::min(p, q);
+            }
+
+    std::vector<std::vector<manifold::Manifold>> members(solids.size());
+    for (std::size_t i = 0; i < solids.size(); ++i)
+        if (!solids[i].IsEmpty())
+            members[firstOf(i)].push_back(solids[i]);
+    std::vector<manifold::Manifold> result;
+    for (const auto& touching : members)
+        if (!touching.empty())
+            result.push_back(unite(touching));
+    return result;
+}
+
+// How far any of the points is outside of any face of their hull
+static double hullError(const manifold::Manifold& hull, const std::vector<manifold::vec3>& points,
+                        double extent) {
+    const manifold::MeshGL64 mesh = hull.GetMeshGL64();
+    // For huge ones, only some of the points are checked.
+    constexpr std::size_t kMaxChecks = 100'000'000;
+    const std::size_t step = 1 + mesh.NumTri() * points.size() / kMaxChecks;
+    double error = 0.0;
+    for (std::size_t t = 0; t < mesh.NumTri(); ++t) {
+        const auto corners = mesh.GetTriVerts(t);
+        const manifold::vec3 a = mesh.GetVertPos(corners[0]);
+        const manifold::vec3 b = mesh.GetVertPos(corners[1]) - a;
+        const manifold::vec3 c = mesh.GetVertPos(corners[2]) - a;
+        const manifold::vec3 normal = manifold::la::cross(b, c);
+        const double length = manifold::la::length(normal);
+        // The direction of a very thin triangle isn't exact.
+        const double longest = std::max(
+            {manifold::la::length(b), manifold::la::length(c), manifold::la::length(c - b)});
+        if (!(length > longest * extent * 1e-5))
+            continue;
+        for (std::size_t i = 0; i < points.size(); i += step)
+            error = std::max(error, manifold::la::dot(normal, points[i] - a) / length);
+    }
+    return error;
+}
+
+// The convex hull of solids. Manifold's can come out dented, especially if some points are
+// almost, but not quite, the same. So only the first of them is used, and the result is checked.
 static manifold::Manifold hullOf(const std::vector<manifold::Manifold>& solids) {
     std::vector<manifold::vec3> points;
     double extent = 0.0;
@@ -274,7 +364,36 @@ static manifold::Manifold hullOf(const std::vector<manifold::Manifold>& solids) 
     for (std::size_t i = 0; i < cells.size(); ++i)
         if (i == 0 || cells[i].first != cells[i - 1].first)
             distinct.push_back(points[cells[i].second]);
-    return manifold::Manifold::Hull(distinct);
+
+    // A dented one usually comes out right if the points are turned first.
+    manifold::Manifold best = manifold::Manifold::Hull(distinct);
+    double bestError = hullError(best, distinct, extent);
+    for (int i = 1; i <= 20 && bestError > extent * 1e-7; ++i) {
+        const glm::dmat4 turn = rotation(37.0 * i, {0.0, 0.0, 1.0}) *
+                                rotation(23.0 * i, {0.0, 1.0, 0.0}) *
+                                rotation(61.0 * i, {1.0, 0.0, 0.0});
+        std::vector<manifold::vec3> turned;
+        std::map<std::array<double, 3>, manifold::vec3> original;
+        for (const auto& p : distinct) {
+            const glm::dvec3 q(turn * glm::dvec4(p.x, p.y, p.z, 1.0));
+            turned.emplace_back(q.x, q.y, q.z);
+            original[{q.x, q.y, q.z}] = p;
+        }
+        manifold::Manifold other = manifold::Manifold::Hull(turned);
+        if (other.Status() != manifold::Manifold::Error::NoError)
+            continue;
+        // Its corners are some of the points, so they can be turned back exactly.
+        other = other.Warp([&](manifold::vec3& p) {
+            if (const auto found = original.find({p.x, p.y, p.z}); found != original.end())
+                p = found->second;
+        });
+        const double error = hullError(other, distinct, extent);
+        if (error < bestError) {
+            best = other;
+            bestError = error;
+        }
+    }
+    return best;
 }
 
 // Extrudes a profile that is turned by `twist` degrees and scaled by `scaleTop` on the way
@@ -307,6 +426,18 @@ manifold::Manifold MeshEvaluator::checkStatus(manifold::Manifold m, const std::s
         return {};
     }
     return m;
+}
+
+manifold::Manifold MeshEvaluator::checkRange(manifold::Manifold m) {
+    constexpr double kMax = std::numeric_limits<float>::max();
+    if (m.IsEmpty() || m.BoundingBox().Scale() <= kMax)
+        return m;
+    chisel::lang::Diagnostic d;
+    d.level = chisel::lang::DiagLevel::Error;
+    d.message = "An object has coordinates that are too large to be shown or exported; rendered "
+                "as empty";
+    m_diags.push_back(std::move(d));
+    return {};
 }
 
 std::vector<manifold::Manifold> MeshEvaluator::evaluate(const CsgScene& scene) {
@@ -355,22 +486,30 @@ std::vector<manifold::Manifold> MeshEvaluator::evaluate(const CsgScene& scene) {
     }
     m_model.clear();
     for (std::size_t i = 0; i < result.size(); ++i)
-        if (!inGroup[i])
+        if (!inGroup[i]) {
+            result[i] = checkRange(std::move(result[i]));
             m_model.push_back(result[i]);
+        }
     for (const RotationGroup& group : groups) {
         std::vector<manifold::Manifold> solids;
         for (const auto& [i, transform] : group.members) {
-            solids.push_back(result[i]);
-            result[i] = transformed(result[i], group.frame);
+            const manifold::Manifold solid = result[i];
+            result[i] = checkRange(transformed(solid, group.frame));
+            if (!result[i].IsEmpty())
+                solids.push_back(solid);
         }
-        const manifold::Manifold united = unite(solids);
-        if (united.Status() == manifold::Manifold::Error::NoError)
-            solids.assign(1, united);
+        const auto united = uniteTouching(solids);
+        if (std::all_of(united.begin(), united.end(), [](const auto& solid) {
+                return solid.Status() == manifold::Manifold::Error::NoError;
+            }))
+            solids = united;
         for (const auto& solid : solids)
             m_model.push_back(transformed(solid, group.frame));
     }
-    for (const auto& root : scene.backgroundRoots)
+    for (const auto& root : scene.backgroundRoots) {
         add(*root, true);
+        result.back() = checkRange(std::move(result.back()));
+    }
     return result;
 }
 
@@ -480,9 +619,11 @@ void MeshEvaluator::addCombination(const CsgBoolean& b, const glm::dmat4& transf
     }
     std::vector<manifold::Manifold> own;
     add(glm::dmat4{1.0}, own);
-    const manifold::Manifold solid = checkStatus(unite(own), booleanOpName(b.op));
-    if (!solid.IsEmpty())
-        parts.push_back(transformed(solid, toParent));
+    for (auto& united : uniteTouching(own)) {
+        const manifold::Manifold solid = checkStatus(std::move(united), booleanOpName(b.op));
+        if (!solid.IsEmpty())
+            parts.push_back(transformed(solid, toParent));
+    }
 }
 
 void MeshEvaluator::addDifference(const CsgBoolean& b, const glm::dmat4& transform,

@@ -639,8 +639,19 @@ levels of others inside. Further out, they're applied to every part, and thin la
 can remain between those.
 
 Coordinates of the results that are within 1e-10 mm or less of a multiple of 1e-8 mm
-are rounded to it (`withoutNoise()`). `hullOf()` leaves out points that are almost the
-same as another one, as Manifold's hull can be dented otherwise.
+are rounded to it (`withoutNoise()`). After a move, they are rounded to 12 decimals
+(`transformed()`), so that copies which reach the same place in different steps are
+the same. `hullOf()` leaves out points that are almost the same as another one, as
+Manifold's hull can be dented otherwise. It also checks that no point is outside of
+the result, and tries again with the points turned if one is.
+
+Before a combination is moved, only the parts that touch each other are united
+(`uniteTouching()`). Copies in a ring that are a quarter turn apart are rotated together,
+for example. As one solid, they'd overlap with all the others' bounding boxes, and
+uniting such solids is very slow.
+
+Coordinates are in double precision until a mesh is shown or exported. A solid that
+doesn't fit into single precision is an error then (`checkRange()`).
 
 `Outlines.h/cpp` deals with 2-D outlines of thousands of points. Clipper is slow
 if many edges are at the same y, so shapes are turned by 90 degrees if that helps.

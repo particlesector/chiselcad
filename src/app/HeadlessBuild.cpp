@@ -234,7 +234,7 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     // ---- The model as a whole: the union of the roots ----
     // OpenSCAD has an implicit union() around the file. The roots are only merged
     // for the statistics and the export, and only if it can make a difference.
-    std::vector<manifold::Manifold> model = meshEval.model();
+    std::vector<manifold::Manifold> model = meshEval.model(); // empty ones may be missing
     if (aborted())
         return;
     if (model.size() < scene.roots.size() || anyBoxesTouch(model)) {

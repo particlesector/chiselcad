@@ -86,6 +86,10 @@ private:
     // geometry, so this doesn't discard it — it just makes the failure visible).
     manifold::Manifold checkStatus(manifold::Manifold m, const std::string& context);
 
+    // Meshes are shown and exported in single precision. A solid that doesn't fit is replaced
+    // by an empty one, with an error.
+    manifold::Manifold checkRange(manifold::Manifold m);
+
     MeshCache& m_cache;
     std::vector<chisel::lang::Diagnostic> m_diags;
     std::vector<manifold::Manifold> m_model;
