@@ -714,17 +714,17 @@ TEST_CASE("CsgEval:intersection ignores a non-geometry echo() statement, not the
 }
 
 // ---------------------------------------------------------------------------
-// Transform wrapping a boolean passes the matrix to all leaf descendants
+// Transform wrapping a boolean moves its result, not the operands
 // ---------------------------------------------------------------------------
-TEST_CASE("CsgEval:translate wrapping union reaches all leaves", "[csg]") {
+TEST_CASE("CsgEval:translate wrapping union moves the union", "[csg]") {
     auto s = evaluate("translate([5, 0, 0])"
                       "  union() { cube([1,1,1]); sphere(r=1); }");
-    // translate + union → CsgBoolean (union), children are leaves at x=5
     const auto& b = asBool(s.roots[0]);
     REQUIRE(b.op == CsgBoolean::Op::Union);
     REQUIRE(b.children.size() == 2);
-    REQUIRE(asLeaf(b.children[0]).transform[3][0] == Approx(5.0f));
-    REQUIRE(asLeaf(b.children[1]).transform[3][0] == Approx(5.0f));
+    REQUIRE(b.transform[3][0] == 5.0);
+    REQUIRE(asLeaf(b.children[0]).transform == glm::dmat4(1.0));
+    REQUIRE(asLeaf(b.children[1]).transform == glm::dmat4(1.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -3307,7 +3307,7 @@ TEST_CASE("CsgEval:transforms take their argument by name", "[csg][issue131]") {
         INFO(src);
         auto s = evaluate(src);
         REQUIRE(s.roots.size() == 1);
-        CHECK(asLeaf(s.roots[0]).transform[3] == glm::vec4(1, 2, 3, 1));
+        CHECK(asLeaf(s.roots[0]).transform[3] == glm::dvec4(1, 2, 3, 1));
     }
 }
 
@@ -3562,7 +3562,7 @@ TEST_CASE("CsgEval:group() unions its children", "[csg][issue139]") {
 
     auto moved = evaluate("translate([1,2,3]) group() cube(1);");
     REQUIRE(moved.roots.size() == 1);
-    CHECK(asLeaf(moved.roots[0]).transform[3] == glm::vec4(1, 2, 3, 1));
+    CHECK(asLeaf(moved.roots[0]).transform[3] == glm::dvec4(1, 2, 3, 1));
 
     // Even an empty group is a geometry node.
     for (const char* g : {"group();", "group() {}", "group() echo(1);"}) {
@@ -3956,7 +3956,7 @@ TEST_CASE("CsgEval:scale() leaves out axes that aren't given", "[csg][issue170]"
     CHECK(scaled[0][0] == 2.0f);
     CHECK(scaled[1][1] == 3.0f);
     CHECK(scaled[2][2] == 1.0f);
-    CHECK(std::get<CsgLeaf>(*s.roots[1]).transform == glm::mat4(1.0f));
+    CHECK(std::get<CsgLeaf>(*s.roots[1]).transform == glm::dmat4(1.0f));
 }
 
 // ---------------------------------------------------------------------------
@@ -3973,7 +3973,7 @@ TEST_CASE("CsgEval:a transform with an argument that can't be used is ignored", 
         // In a loop, but it's only reported once
         const auto s = evaluate(std::string("for (i = [0, 1]) ") + call + " cube(1);");
         const auto& cube = asLeaf(asBool(s.roots.at(0)).children.at(0));
-        CHECK(cube.transform == glm::mat4(1.0f));
+        CHECK(cube.transform == glm::dmat4(1.0f));
         REQUIRE(s.evalDiags.size() == 1);
         CHECK(s.evalDiags[0].level == chisel::lang::DiagLevel::Warning);
         CHECK(s.evalDiags[0].message.ends_with("; ignoring it"));
@@ -3983,7 +3983,7 @@ TEST_CASE("CsgEval:a transform with an argument that can't be used is ignored", 
                              "multmatrix(undef)", "multmatrix([])", "translate()"}) {
         INFO(call);
         const auto s = evaluate(std::string(call) + " cube(1);");
-        CHECK(asLeaf(s.roots.at(0)).transform == glm::mat4(1.0f));
+        CHECK(asLeaf(s.roots.at(0)).transform == glm::dmat4(1.0f));
         CHECK(s.evalDiags.empty());
     }
 }
@@ -4145,4 +4145,32 @@ TEST_CASE("CsgEval:a long trace is shortened", "[csg][issue192]") {
     CHECK(std::count(msg.begin(), msg.end(), '\n') == 25);
     CHECK(msg.find("\nTRACE: *** Excluding ") != std::string::npos);
     CHECK(msg.ends_with("\nTRACE: called by 'echo'\nTRACE: called by 'm'"));
+}
+
+// ---------------------------------------------------------------------------
+// Transforms apply to the combined children (#234)
+// ---------------------------------------------------------------------------
+TEST_CASE("CsgEval:background nodes inside hull() keep the transform around it",
+          "[csg][issue234]") {
+    for (const std::string outer : {"hull()", "linear_extrude(1)", "union()"}) {
+        INFO(outer);
+        const auto s = evaluate("translate([5, 0, 0]) " + outer +
+                                " { square(1); %translate([0, 2]) square(3); }");
+        REQUIRE(s.backgroundRoots.size() == 1);
+        const glm::dmat4& transform = asLeaf(s.backgroundRoots[0]).transform;
+        CHECK(transform[3][0] == 5.0);
+        CHECK(transform[3][1] == 2.0);
+    }
+}
+
+TEST_CASE("CsgEval:quarter turns are exact", "[csg][issue234]") {
+    const auto s = evaluate("rotate([90, 180, 270]) translate([0.1, 0.2, 0.3]) cube(1);");
+    REQUIRE(s.roots.size() == 1);
+    const glm::dmat4& transform = asLeaf(s.roots[0]).transform;
+    for (int column = 0; column < 3; ++column)
+        for (int row = 0; row < 3; ++row)
+            CHECK((transform[column][row] == 0.0 || std::fabs(transform[column][row]) == 1.0));
+    // Four of them are no transform at all.
+    const auto turned = evaluate("rotate(90) rotate(90) rotate(90) rotate(90) cube(1);");
+    CHECK(asLeaf(turned.roots[0]).transform == glm::dmat4{1.0});
 }

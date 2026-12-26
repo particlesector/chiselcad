@@ -27,24 +27,24 @@ namespace chisel::csg {
 //
 // Vertex index: i * nLon + j
 // ---------------------------------------------------------------------------
-static manifold::Manifold makeUVSphere(float r, int fn) {
+static manifold::Manifold makeUVSphere(double r, int fn) {
     const int nLon   = fn;
     const int nRings = (fn + 1) / 2;
 
     constexpr double kPi = 3.14159265358979323846;
 
-    manifold::MeshGL mesh;
+    manifold::MeshGL64 mesh;
     mesh.numProp = 3;
     mesh.vertProperties.reserve(static_cast<size_t>(nRings) * static_cast<size_t>(nLon) * 3);
 
     for (int i = 0; i < nRings; ++i) {
         double phi = kPi * (i + 0.5) / nRings;   // radians, 0..π
-        float z  = r * static_cast<float>(std::cos(phi));
-        float rr = r * static_cast<float>(std::sin(phi));
+        const double z = r * std::cos(phi);
+        const double rr = r * std::sin(phi);
         for (int j = 0; j < nLon; ++j) {
             double theta = 2.0 * kPi * j / nLon;
-            mesh.vertProperties.push_back(rr * static_cast<float>(std::cos(theta)));
-            mesh.vertProperties.push_back(rr * static_cast<float>(std::sin(theta)));
+            mesh.vertProperties.push_back(rr * std::cos(theta));
+            mesh.vertProperties.push_back(rr * std::sin(theta));
             mesh.vertProperties.push_back(z);
         }
     }
@@ -124,8 +124,9 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         double y = getParam(p, "y", 1.0);
         double z = getParam(p, "z", 1.0);
         // Nothing with a side of 0 either, which is a common way to switch a
-        // feature off, or with a negative one. As floats, because that's what
-        // Manifold gets: a tiny size can still become 0, and a huge one infinite.
+        // feature off, or with a negative one. As floats, because that's what the
+        // meshes on the screen have: a tiny size can still become 0, and a huge one
+        // infinite.
         const float fx = static_cast<float>(x);
         const float fy = static_cast<float>(y);
         const float fz = static_cast<float>(z);
@@ -139,7 +140,7 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         // garbage/degenerate mesh instead (docs/roadmap.md, issue #88).
         if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz))
             return {};
-        return manifold::Manifold::Cube({fx, fy, fz}, leaf.center);
+        return manifold::Manifold::Cube({x, y, z}, leaf.center);
     }
 
     // ------------------------------------------------------------------
@@ -158,8 +159,8 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         double fs = getParam(p, "$fs", globalFs);
         const int segs = std::min(resolveSegments(r, fn, fa, fs), kMaxSphereSegments);
         if (useManifoldSphere)
-            return manifold::Manifold::Sphere(static_cast<float>(r), segs);
-        return makeUVSphere(static_cast<float>(r), segs);
+            return manifold::Manifold::Sphere(r, segs);
+        return makeUVSphere(r, segs);
     }
 
     // ------------------------------------------------------------------
@@ -206,12 +207,7 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         double fa = getParam(p, "$fa", globalFa);
         double fs = getParam(p, "$fs", globalFs);
         int segs = resolveSegments(std::max(r1, r2), fn, fa, fs);
-        return manifold::Manifold::Cylinder(
-            static_cast<float>(h),
-            static_cast<float>(r1),
-            static_cast<float>(r2),
-            segs,
-            leaf.center);
+        return manifold::Manifold::Cylinder(h, r1, r2, segs, leaf.center);
     }
 
     case CsgLeaf::Kind::Square2D:
@@ -237,9 +233,9 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
     // ------------------------------------------------------------------
     case CsgLeaf::Kind::Mesh:
     case CsgLeaf::Kind::Polyhedron: {
-        static_assert(sizeof(glm::vec3) == 3 * sizeof(float),
-                      "glm::vec3 must be a tightly-packed 3-float struct for the bulk copy below");
-        manifold::MeshGL mesh;
+        static_assert(sizeof(glm::dvec3) == 3 * sizeof(double),
+                      "glm::dvec3 must be tightly packed for the bulk copy below");
+        manifold::MeshGL64 mesh;
         mesh.numProp = 3;
         // Bulk copy rather than a per-component push_back loop — imported
         // meshes can be tens of thousands of vertices, unlike the procedural
@@ -247,7 +243,14 @@ manifold::Manifold PrimitiveGen::generate(const CsgLeaf& leaf) const {
         mesh.vertProperties.resize(leaf.meshPositions.size() * 3);
         if (!leaf.meshPositions.empty())
             std::memcpy(mesh.vertProperties.data(), leaf.meshPositions.data(),
-                        leaf.meshPositions.size() * sizeof(glm::vec3));
+                        leaf.meshPositions.size() * sizeof(glm::dvec3));
+
+        // Most files have no more digits than a float, so points that are that close
+        // are the same.
+        double extent = 0.0;
+        for (const double v : mesh.vertProperties)
+            extent = std::max(extent, std::fabs(v));
+        mesh.tolerance = extent * std::numeric_limits<float>::epsilon();
 
         // Defensive bounds check: today's loaders (StlLoader/SurfaceLoader)
         // always emit self-consistent indices, but this is the last point
@@ -298,12 +301,14 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
 
     switch (leaf.kind) {
     case CsgLeaf::Kind::Square2D: {
-        const float sx = static_cast<float>(getParam(p, "sx", 1.0));
-        const float sy = static_cast<float>(getParam(p, "sy", 1.0));
+        const double x = getParam(p, "sx", 1.0);
+        const double y = getParam(p, "sy", 1.0);
+        const float sx = static_cast<float>(x);
+        const float sy = static_cast<float>(y);
         // As for the 3D shapes above
         if (!std::isfinite(sx) || !std::isfinite(sy) || sx <= 0.0f || sy <= 0.0f)
             return {};
-        return manifold::CrossSection::Square({sx, sy}, leaf.center);
+        return manifold::CrossSection::Square({x, y}, leaf.center);
     }
 
     case CsgLeaf::Kind::Circle2D: {
@@ -314,7 +319,7 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
         double fa = getParam(p, "$fa", globalFa);
         double fs = getParam(p, "$fs", globalFs);
         int segs = resolveSegments(r, fn, fa, fs);
-        return manifold::CrossSection::Circle(static_cast<float>(r), segs);
+        return manifold::CrossSection::Circle(r, segs);
     }
 
     case CsgLeaf::Kind::Polygon2D: {

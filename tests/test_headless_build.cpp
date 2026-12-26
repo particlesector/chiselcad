@@ -1391,3 +1391,167 @@ TEST_CASE("runBuild: an extrusion that is too thin is reported", "[headless][iss
     CHECK(runBuild(file, {}, {}, cache).diags.empty());
     std::filesystem::remove_all(dir);
 }
+
+// ---------------------------------------------------------------------------
+// Rotated and moved parts whose faces lie in the same plane (#234)
+// ---------------------------------------------------------------------------
+// The volume is hardly any different if a paper-thin layer remains, but the area is.
+static double areaOf(const std::string& src) {
+    chisel::lang::Lexer lexer(src);
+    chisel::lang::Parser parser(lexer.tokenize());
+    const auto parsed = parser.parse();
+    REQUIRE_FALSE(parser.hasErrors());
+    double area = 0.0;
+    chisel::util::runWithStack(chisel::util::kScriptStackSize, [&] {
+        const auto scene = chisel::csg::CsgEvaluator{}.evaluate(parsed);
+        chisel::csg::MeshCache cache;
+        chisel::csg::MeshEvaluator evaluator(cache);
+        evaluator.evaluate(scene);
+        for (const auto& mesh : evaluator.model())
+            area += mesh.SurfaceArea();
+    });
+    return area;
+}
+
+TEST_CASE("Volume:no thin remains around a rotated difference()", "[headless][issue234]") {
+    const std::string notched = "difference() { cube([5,4,4]); cylinder(4, 3, 3, $fn=7); }";
+    const double hullVolume = volumeOf("hull() " + notched);
+    const double area = areaOf(notched);
+    CHECK(hullVolume == Approx(63.37).epsilon(0.001));
+    CHECK(volumeOf("hull() rotate([0,45,41]) " + notched) == Approx(hullVolume));
+    std::mt19937 random(234); // NOLINT: the same numbers every time
+    for (int i = 0; i < 25; ++i) {
+        const auto angle = [&] {
+            return std::to_string(random() % 360);
+        };
+        const std::string rotation = "rotate([" + angle() + "," + angle() + "," + angle() + "]) ";
+        INFO(rotation);
+        CHECK(volumeOf("hull() " + rotation + notched) == Approx(hullVolume));
+        CHECK(areaOf(rotation + notched) == Approx(area));
+        CHECK(areaOf("translate([0.1,0.2,0.3]) " + rotation + "scale(1.1) " + notched) ==
+              Approx(1.21 * area));
+    }
+}
+
+TEST_CASE("Volume:parts that are rotated the same way fit together", "[headless][issue234]") {
+    const std::string turn = "rotate([20,30,40]) ";
+    const std::string first = turn + "cube(5); ";
+    const std::string second = turn + "translate([5,0,0]) cube([3.3,5,5]); ";
+    const std::string slot = turn + "translate([1,1,0]) cube([1,1,5]); ";
+    // On their own, in a group, a module and a loop
+    CHECK(areaOf(first + second) == Approx(216.0));
+    CHECK(areaOf("union() { " + first + second + "}") == Approx(216.0));
+    CHECK(areaOf("module a() { " + first + "} a(); " + second) == Approx(216.0));
+    CHECK(areaOf("for (i=[0:2]) " + turn + "translate([i*1.1,0,0]) cube([1.1,2,3]);") ==
+          Approx(45.0));
+    CHECK(areaOf(turn + "{ cube(5); translate([5,0,0]) cube([3.3,5,5]); }") == Approx(216.0));
+    CHECK(areaOf("difference() { " + first + slot + "}") == Approx(168.0));
+    CHECK(areaOf("intersection() { " + first + slot + "}") == Approx(22.0));
+    // 2-D shapes
+    const std::string plate = "difference() { square(5); translate([1.1,0]) square([1.3,5]); }";
+    CHECK(areaOf("linear_extrude(2) rotate(17) " + plate) == Approx(91.8));
+    CHECK(areaOf("rotate(17) linear_extrude(2) " + plate) == Approx(91.8));
+    CHECK(areaOf("linear_extrude(2) { rotate(17) square(5); "
+                 "rotate(17) translate([5,0]) square([3.3,5]); }") == Approx(136.2));
+    // Turned differently, they only overlap.
+    CHECK(
+        volumeOf("difference() { cube(5, center=true); rotate(90) cube([5,1,5], center=true); }") ==
+        Approx(100.0));
+}
+
+TEST_CASE("Volume:transforms of deeply nested groups", "[headless][issue234]") {
+    // From 100 levels on, every part is moved on its own. The model is the same.
+    for (const int depth : {5, 99, 100, 101, 300}) {
+        INFO(depth);
+        const std::string n = std::to_string(depth);
+        CHECK(volumeOf("module m(n) { cube(1); if (n > 0) translate([2,0,0]) m(n-1); } m(" + n +
+                       ");") == Approx(depth + 1.0));
+        CHECK(volumeOf("module m(n) { cube([1,1,2]); if (n > 0) translate([2,0,0]) rotate([0,0,90])"
+                       " difference() { m(n-1); translate([-9,-9,1]) cube([18,18,2]); } } m(" +
+                       n + ");") == Approx(2.0 + std::min(depth, 3)));
+    }
+}
+
+TEST_CASE("Volume:resize() measures the rotated parts", "[headless][issue234]") {
+    // They don't touch each other.
+    CHECK(
+        volumeOf("resize([10,0,0]) rotate([20,30,40]) { cube(1); translate([5,0,0]) cube(1); }") ==
+        Approx(3.9736).epsilon(0.0001));
+}
+
+TEST_CASE("Volume:hull() of almost equal points and noisy cuts", "[headless][issue234]") {
+    // Manifold's hull was dented
+    CHECK(volumeOf("hull() { translate([-4,3.147,0]) { mirror([1,0,0]) linear_extrude(3) "
+                   "translate([0.007,-4.755]) offset(0.3) rotate(84.91) circle(3.484,$fn=8); "
+                   "rotate([0,45,0.576]) linear_extrude(3) square([4,3.795]); "
+                   "sphere(2.569,$fn=7); sphere(2.843,$fn=4); } mirror([1,0,0]) "
+                   "translate([1.499,-5,-1.643]) cylinder(2.969,1,1,$fn=7); }") ==
+          Approx(364.0816).epsilon(0.0001));
+    // The sphere's cut had points at z = 1e-17.
+    CHECK(volumeOf("hull() { mirror([1,0,0]) difference() { cube([1.897,3.639,4.939]); "
+                   "difference() { linear_extrude(4) rotate(68.716) square([4.521,4.162]); "
+                   "sphere(2.517,$fn=10); } } }") == Approx(32.918).epsilon(0.0001));
+    CHECK(volumeOf("hull() translate([5.51,6,-1]) difference() { mirror([1,0,0]) "
+                   "cylinder(3,3,1,$fn=7); sphere(2.415,$fn=5); cube([3.784,1.655,4.695]); }") ==
+          Approx(34.8773).epsilon(0.0001));
+    CHECK(volumeOf("hull() { }") == 0.0);
+    CHECK(volumeOf("hull() { cube(1e-6); }") == Approx(1e-18));
+    CHECK(volumeOf("hull() { translate([1000,0,0]) cube(1); cube(1); }") == Approx(1001.0));
+}
+
+// ---------------------------------------------------------------------------
+// offset(r = ...) has as many points as in OpenSCAD (#235)
+// ---------------------------------------------------------------------------
+TEST_CASE("Volume:the corners of offset(r) are like OpenSCAD's", "[headless][issue235]") {
+    const auto offset = [](const std::string& arguments, const std::string& shape = "square(5);") {
+        return volumeOf("linear_extrude(1) offset(" + arguments + ") " + shape);
+    };
+    CHECK(offset("r=1") == Approx(47.0));
+    CHECK(offset("r=3") == Approx(110.1424));
+    CHECK(offset("r=-1") == Approx(9.0));
+    CHECK(offset("r=0") == Approx(25.0));
+    CHECK(offset("r=-3") == 0.0);
+    struct Case {
+        int fn;
+        double area;
+    };
+    for (const Case c : {Case{5, 47.0},
+                         {6, 47.0},
+                         {7, 47.8106},
+                         {8, 47.8284},
+                         {10, 47.7936},
+                         {16, 48.0615},
+                         {50, 48.1321}}) {
+        INFO(c.fn);
+        CHECK(offset("r=1, $fn=" + std::to_string(c.fn)) == Approx(c.area).epsilon(1e-5));
+    }
+    // Holes shrink if the shape grows, and vice versa.
+    const std::string frame = "difference() { square(9); translate([3,3]) square(";
+    CHECK(offset("r=-1", frame + "2); }") == Approx(35.0));
+    CHECK(offset("r=1, $fn=8", frame + "4); }") == Approx(115.8284));
+    CHECK(offset("r=1", frame + "2); }") == Approx(119.0)); // no hole any more
+    // delta isn't changed.
+    CHECK(offset("delta=1") == Approx(49.0));
+}
+
+TEST_CASE("Volume:deeply nested code doesn't crash", "[headless][issue236]") {
+    const auto nested = [](const std::string& s, int n) {
+        std::string out;
+        for (int i = 0; i < n; ++i)
+            out += s;
+        return out;
+    };
+    // The limits of the parser are lower than this. What it has read by then is deleted.
+    constexpr int n = 300'000;
+    for (const std::string& src :
+         {nested("union() {", n) + "cube(1);" + nested("}", n),
+          nested("rotate(1) ", n) + "cube(1);", "x = " + nested("[", n) + nested("]", n) + ";",
+          "x = 1" + nested("+1", n) + ";"}) {
+        chisel::lang::Lexer lexer(src);
+        chisel::lang::Parser parser(lexer.tokenize());
+        parser.parse();
+        CHECK(parser.hasErrors());
+    }
+    CHECK(volumeOf("module m(n) { if (n > 0) translate([0.001,0,0]) m(n-1); else cube(1); } "
+                   "m(3000);") == Approx(1.0));
+}

@@ -28,6 +28,11 @@ manifold::CrossSection withFastSweep(
     const manifold::CrossSection& shape,
     const std::function<manifold::CrossSection(const manifold::CrossSection&)>& operation);
 
+// offset(r = ...): grows the shape by r, or shrinks it if r is negative, with corners that are
+// arcs of a circle with this many segments. The number of them in one corner is rounded to the
+// nearest one, as in OpenSCAD. Manifold rounds it up.
+manifold::CrossSection offsetRound(const manifold::CrossSection& shape, double r, int segments);
+
 // Divides the area inside of the outlines into triangles, of points that are numbered
 // through all of the outlines. Like manifold::Triangulate(), but in O(n log n).
 std::vector<manifold::ivec3> triangulate(const manifold::Polygons& outlines);

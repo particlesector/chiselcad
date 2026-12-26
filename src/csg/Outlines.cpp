@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <manifold/polygon.h>
+#include <numbers>
 #include <set>
 #include <utility>
 
@@ -104,6 +105,64 @@ CrossSection withFastSweep(const CrossSection& shape,
             return turnBack(operation(turn(shape)));
     }
     return operation(shape);
+}
+
+// Every edge is moved, and the gaps between them are filled with arcs at the corners. Where the
+// moved edges cross instead, the outline runs through the corner itself. The loops that it makes
+// there turn the other way round, so they're outside, as is all that shrinks to nothing.
+CrossSection offsetRound(const CrossSection& shape, double r, int segments) {
+    // In OpenSCAD, no arc is so coarse that it misses the circle by more than r / 4.
+    const double perCircle = std::max<double>(segments, std::numbers::pi / std::acos(0.75));
+    std::vector<vec2> turns; // by any number of segments
+    for (int i = 0; i < perCircle; ++i) {
+        const double angle = std::copysign(360.0 * i / perCircle, r);
+        turns.emplace_back(manifold::cosd(angle), manifold::sind(angle));
+    }
+
+    manifold::Polygons outlines;
+    for (manifold::SimplePolygon corners : shape.ToPolygons()) {
+        const auto isSame = [](const vec2& p, const vec2& q) {
+            return p.x == q.x && p.y == q.y;
+        };
+        corners.erase(std::unique(corners.begin(), corners.end(), isSame), corners.end());
+        while (corners.size() > 1 && isSame(corners.front(), corners.back()))
+            corners.pop_back();
+        const std::size_t count = corners.size();
+        if (count < 3)
+            continue;
+        std::vector<vec2> normals; // of the edge from each corner to the next
+        for (std::size_t i = 0; i < count; ++i) {
+            const vec2 edge = corners[(i + 1) % count] - corners[i];
+            normals.push_back(vec2(edge.y, -edge.x) / std::hypot(edge.x, edge.y));
+        }
+
+        manifold::SimplePolygon& outline = outlines.emplace_back();
+        for (std::size_t i = 0; i < count; ++i) {
+            const vec2 corner = corners[i];
+            const vec2 before = normals[(i + count - 1) % count], after = normals[i];
+            const double sine = manifold::la::cross(before, after);
+            const double cosine = manifold::la::dot(before, after);
+            outline.push_back(corner + before * r);
+            if (sine * r < 0.0 && cosine > -0.999) {
+                outline.push_back(corner);
+            } else {
+                const double angle = std::fabs(std::atan2(sine, cosine));
+                // A half is rounded down, and is still one after rounding errors.
+                const double steps = angle / (2.0 * std::numbers::pi) * perCircle;
+                const auto last =
+                    static_cast<std::size_t>(std::max(std::ceil(steps - 0.5 - 1e-9), 1.0));
+                for (std::size_t step = 1; step < last; ++step) {
+                    const vec2 turn = turns[step];
+                    outline.push_back(corner + vec2(before.x * turn.x - before.y * turn.y,
+                                                    before.x * turn.y + before.y * turn.x) *
+                                                   r);
+                }
+            }
+            outline.push_back(corner + after * r);
+        }
+    }
+    return outlines.empty() ? CrossSection()
+                            : makeCrossSection(outlines, CrossSection::FillRule::Positive);
 }
 
 // ---------------------------------------------------------------------------

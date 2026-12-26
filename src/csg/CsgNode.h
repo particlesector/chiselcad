@@ -1,7 +1,9 @@
 #pragma once
 #include "lang/Diagnostic.h"
-#include <glm/glm.hpp>
+#include "util/DeepDelete.h"
+
 #include <filesystem>
+#include <glm/glm.hpp>
 #include <memory>
 #include <set>
 #include <string>
@@ -22,7 +24,7 @@ struct CsgResize;
 
 // ---------------------------------------------------------------------------
 // ColorAttr — the color() attribute in effect at a given point in the tree,
-// accumulated top-down exactly like the transform matrix (nested color()
+// accumulated top-down (nested color()
 // overrides its ancestor's for its own subtree). `has` is false when no
 // color() has been applied — the renderer falls back to its default tint.
 // ---------------------------------------------------------------------------
@@ -39,9 +41,10 @@ inline constexpr glm::vec4 kHighlightColor{1.0f, 0.45f, 0.0f, 1.0f};   // '#' �
 inline constexpr glm::vec4 kBackgroundColor{0.6f, 0.6f, 0.65f, 1.0f};  // '%' — neutral gray
 
 // ---------------------------------------------------------------------------
-// CsgLeaf — a primitive with its fully-accumulated world transform.
-// The transform encodes every translate/rotate/scale/mirror applied above
-// this node in the AST; the MeshEvaluator applies it after tessellation.
+// CsgLeaf — a primitive. As in all nodes, `transform` has every translate/
+// rotate/scale/mirror up to the node it's a child of, which has its own. So
+// whatever is combined is still as in the script, where faces that should be
+// in the same plane are, and only the result is turned.
 // ---------------------------------------------------------------------------
 struct CsgLeaf {
     enum class Kind { Cube, Sphere, Cylinder, Square2D, Circle2D, Polygon2D, Mesh, Polyhedron };
@@ -52,11 +55,11 @@ struct CsgLeaf {
     // etc.)
     std::unordered_map<std::string, double> params;
     bool center = false;
-    glm::mat4 transform{1.0f}; // accumulated model-to-world matrix
+    glm::dmat4 transform{1.0}; // from the shape to the parent node
     ColorAttr color;           // accumulated color() tint, if any
 
     // Polygon2D only — resolved contour points and optional path indices
-    std::vector<glm::vec2>           polyPoints;
+    std::vector<glm::dvec2> polyPoints;
     std::vector<std::vector<int>>    polyPaths;
     // How the contours combine: even-odd for polygon(), where any contour
     // inside another is a hole, but nonzero winding for text(). Fonts draw one
@@ -79,7 +82,7 @@ struct CsgLeaf {
     // so that a missing file, a parse failure, or a malformed points/faces
     // argument can surface as a Diagnostic instead of silently producing
     // empty geometry.
-    std::vector<glm::vec3> meshPositions;
+    std::vector<glm::dvec3> meshPositions;
     std::vector<uint32_t>  meshIndices;
 };
 
@@ -87,18 +90,16 @@ struct CsgLeaf {
 // CsgNode — the CSG IR variant
 // ---------------------------------------------------------------------------
 using CsgNode    = std::variant<CsgLeaf, CsgBoolean, CsgExtrusion, CsgOffset, CsgProjection, CsgResize>;
-using CsgNodePtr = std::shared_ptr<CsgNode>;
+using CsgNodePtr = std::shared_ptr<CsgNode>; // made by the helpers below, with DeepDelete
 
 struct CsgBoolean {
     enum class Op { Union, Difference, Intersection, Hull, Minkowski };
 
     Op op = Op::Union;
     std::vector<CsgNodePtr> children;
-    // Hull and Minkowski are not equivariant under per-child translation:
-    // MinkowskiSum(T(A),T(B)) = 2T + sum(shapes), not T + sum.
-    // So their children are evaluated in local space and this matrix is
-    // applied once to the final result. Identity for Union/Difference/Intersection.
-    glm::mat4 transform{1.0f};
+    glm::dmat4 transform{1.0}; // applied to the result
+    // How many levels of moved booleans there are below this one, for MeshEvaluator
+    int levels = 0;
     ColorAttr color; // accumulated color() tint in effect at this node
 };
 
@@ -115,7 +116,7 @@ struct CsgExtrusion {
     // "angle", "$fn", "center", "_pos0"
     std::unordered_map<std::string, double> params;
     std::vector<CsgNodePtr> children;
-    glm::mat4 transform{1.0f}; // outer 3-D transform applied to the final solid
+    glm::dmat4 transform{1.0}; // outer 3-D transform applied to the final solid
     ColorAttr color;           // accumulated color() tint in effect at this node
 };
 
@@ -134,7 +135,7 @@ struct CsgOffset {
     // for the rounded case).
     std::unordered_map<std::string, double> params;
     std::vector<CsgNodePtr> children;
-    glm::mat4 transform{1.0f};
+    glm::dmat4 transform{1.0};
     ColorAttr color;
 };
 
@@ -151,7 +152,7 @@ struct CsgOffset {
 struct CsgProjection {
     bool cut = false; // true: slice at z=0; false (default): full silhouette
     std::vector<CsgNodePtr> children;
-    glm::mat4 transform{1.0f};
+    glm::dmat4 transform{1.0};
     ColorAttr color;
 };
 
@@ -170,30 +171,33 @@ struct CsgResize {
     double newX = 0.0, newY = 0.0, newZ = 0.0;
     bool autoX = false, autoY = false, autoZ = false;
     std::vector<CsgNodePtr> children;
-    glm::mat4 transform{1.0f};
+    glm::dmat4 transform{1.0};
     ColorAttr color;
 };
 
 // ---------------------------------------------------------------------------
 // Factory helpers
 // ---------------------------------------------------------------------------
+inline CsgNodePtr copyNode(const CsgNode& node) {
+    return util::makeDeep<CsgNode>(node);
+}
 inline CsgNodePtr makeLeaf(CsgLeaf leaf) {
-    return std::make_shared<CsgNode>(std::move(leaf));
+    return util::makeDeep<CsgNode>(std::move(leaf));
 }
 inline CsgNodePtr makeBoolean(CsgBoolean b) {
-    return std::make_shared<CsgNode>(std::move(b));
+    return util::makeDeep<CsgNode>(std::move(b));
 }
 inline CsgNodePtr makeExtrusion(CsgExtrusion e) {
-    return std::make_shared<CsgNode>(std::move(e));
+    return util::makeDeep<CsgNode>(std::move(e));
 }
 inline CsgNodePtr makeOffset(CsgOffset o) {
-    return std::make_shared<CsgNode>(std::move(o));
+    return util::makeDeep<CsgNode>(std::move(o));
 }
 inline CsgNodePtr makeProjection(CsgProjection p) {
-    return std::make_shared<CsgNode>(std::move(p));
+    return util::makeDeep<CsgNode>(std::move(p));
 }
 inline CsgNodePtr makeResize(CsgResize r) {
-    return std::make_shared<CsgNode>(std::move(r));
+    return util::makeDeep<CsgNode>(std::move(r));
 }
 
 // The ColorAttr in effect at the top of this node's subtree (whichever
