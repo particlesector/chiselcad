@@ -553,13 +553,13 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
             } else if (n.params.count("delta")) {
                 double delta   = getP("delta", 0.0);
                 bool   chamfer = getP("chamfer", 0.0) != 0.0;
-                // OpenSCAD's chamfer cuts a corner at distance delta from the
-                // original one, which is Clipper's Square join (Bevel cuts
-                // deeper). Without it, corners extend to a point however sharp
-                // they are, so the miter limit has to be out of reach: the
-                // default of 2 squares off anything under 60 degrees.
-                constexpr double kMiterLimit = 1e6;
                 cs = withFastSweep(cs, [&](const manifold::CrossSection& shape) {
+                    // OpenSCAD's chamfer cuts a corner at distance delta from the
+                    // original one, which is Clipper's Square join (Bevel cuts
+                    // deeper). Without it, corners extend to a point however sharp
+                    // they are, so the miter limit has to be out of reach: the
+                    // default of 2 squares off anything under 60 degrees.
+                    constexpr double kMiterLimit = 1e6;
                     return shape.Offset(delta,
                                         chamfer ? manifold::CrossSection::JoinType::Square
                                                 : manifold::CrossSection::JoinType::Miter,
