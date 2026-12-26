@@ -93,6 +93,7 @@ set(CHISELCAD_CORE_SOURCES
     src/csg/CsgNode.cpp
     src/csg/PrimitiveGen.cpp
     src/csg/MeshEvaluator.cpp
+    src/csg/Outlines.cpp
     src/csg/Minkowski2D.cpp
     src/csg/MeshCache.cpp
 
@@ -324,6 +325,7 @@ set(CHISELCAD_TEST_SOURCES
     tests/test_font_library.cpp
     tests/test_text_loader.cpp
     tests/test_headless_build.cpp
+    tests/test_outlines.cpp
     tests/test_long_paths.cpp
     tests/test_mesh_builder.cpp
     tests/test_polygon_mesh.cpp

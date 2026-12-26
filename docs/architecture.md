@@ -111,6 +111,7 @@ chiselcad/
     │   ├── CsgEvaluator.h/cpp # AST → CSG tree (modules, functions, children(), control flow)
     │   ├── PrimitiveGen.h/cpp # Primitive/extrusion tessellation
     │   ├── MeshEvaluator.h/cpp # CSG tree → Manifold → mesh
+    │   ├── Outlines.h/cpp      # Union and triangulation of large 2-D outlines
     │   ├── Minkowski2D.h/cpp  # minkowski() of 2-D shapes, with holes
     │   └── MeshCache.h/cpp    # LRU mesh cache, keyed by formatted params/transform
     ├── import/
@@ -619,6 +620,20 @@ own transform already baked in by `evalExtrusion()`), then flattened to a
 silhouette via `Manifold::Project()` — the same technique `CsgProjection`
 uses for `projection()` — so the outer extrude re-extrudes a well-defined
 2-D cross-section instead of the geometry being dropped.
+
+A `union()` isn't evaluated on its own if it's inside another one or a
+`difference()`: `addParts()` only collects the solids, which are then united all
+at once. A `difference()` only cuts the ones whose bounding boxes its other
+children touch. Otherwise a module that calls itself, with one more part each
+time, would be slow, because the whole model is calculated again at every level.
+
+`Outlines.h/cpp` deals with 2-D outlines of thousands of points. Clipper is slow
+if many edges are at the same y, so shapes are turned by 90 degrees if that helps.
+`triangulate()` replaces Manifold's triangulation from `kLargeOutline` points on.
+Its result is checked, and Manifold's own function takes over if it's no good. An
+outline of more than `kMaxOutlinePoints` isn't extruded, as that would need too
+much memory. An `offset(r = ...)` of another one leaves out points that make a
+difference of less than 0.00001 mm, or their number would double every time.
 
 Each **root** node is evaluated independently and returned as a separate
 `manifold::Manifold` (so objects nested inside other objects stay visible,

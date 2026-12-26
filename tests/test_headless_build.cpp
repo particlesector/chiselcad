@@ -6,6 +6,7 @@
 #include "import/StlLoader.h"
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
+#include "util/Stack.h"
 
 #include "OutlineSize.h"
 
@@ -41,11 +42,14 @@ static double volumeOf(std::string_view src) {
     chisel::lang::Parser parser(lexer.tokenize());
     const auto parsed = parser.parse();
     REQUIRE_FALSE(parser.hasErrors());
-    const auto scene = chisel::csg::CsgEvaluator{}.evaluate(parsed);
-    chisel::csg::MeshCache cache;
     double volume = 0.0;
-    for (const auto& mesh : chisel::csg::MeshEvaluator(cache).evaluate(scene))
-        volume += mesh.Volume();
+    // With as much stack as runBuild(), for recursive modules
+    chisel::util::runWithStack(chisel::util::kScriptStackSize, [&] {
+        const auto scene = chisel::csg::CsgEvaluator{}.evaluate(parsed);
+        chisel::csg::MeshCache cache;
+        for (const auto& mesh : chisel::csg::MeshEvaluator(cache).evaluate(scene))
+            volume += mesh.Volume();
+    });
     return volume;
 }
 
@@ -1286,4 +1290,104 @@ TEST_CASE("runBuild: lists every file that the model depends on", "[headless][is
     CHECK_FALSE(result.ok());
     CHECK(has(result, broken.path));
     CHECK(has(result, folder / "missing.scad"));
+}
+
+// ---------------------------------------------------------------------------
+// Large models. Without what is tested here, each of them takes minutes.
+// ---------------------------------------------------------------------------
+TEST_CASE("runBuild: extrudes outlines with many points", "[headless][issue228]") {
+    const double pi = std::acos(-1.0);
+    CHECK(volumeOf("linear_extrude(2) circle(1, $fn = 100000);") == Approx(2 * pi));
+    CHECK(volumeOf("linear_extrude(1, scale = 2, center = true) circle(1, $fn = 30000);") ==
+          Approx(pi * 7 / 3));
+    CHECK(volumeOf("linear_extrude(1) difference() { circle(2, $fn = 30000); "
+                   "circle(1, $fn = 30000); }") == Approx(3 * pi));
+    CHECK(volumeOf("linear_extrude(1) polygon([for (i = [0:29999]) [i, i % 2], [30000, -5], "
+                   "[0, -5]]);") == Approx(164997.5));
+    CHECK(volumeOf("linear_extrude(1) for (i = [0:4999]) translate([2 * i, 0]) square(1);") ==
+          Approx(5000));
+}
+
+TEST_CASE("runBuild: an outline can have too many points", "[headless][issue228]") {
+    // 1100 x 1000 squares, which only touch at their corners
+    const auto dir = std::filesystem::temp_directory_path() / "chiselcad_test_too_large";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "a.scad";
+    std::ofstream(file) << "module row() for (x = [0:549]) translate([2 * x, 0]) square(1);\n"
+                           "linear_extrude(1) for (y = [0:499]) translate([0, 2 * y]) row();\n"
+                           "cube();";
+    chisel::csg::MeshCache cache;
+    const auto result = runBuild(file, {}, {}, cache);
+    std::filesystem::remove_all(dir);
+    REQUIRE(result.diags.size() == 1);
+    CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
+    CHECK(result.diags[0].message ==
+          "linear_extrude(): the outline has 1100000 points, more than the limit of 1000000; "
+          "rendered as empty");
+    CHECK(result.volume == Approx(1.0)); // the cube
+}
+
+TEST_CASE("runBuild: deeply nested modules", "[headless][issue223]") {
+    CHECK(volumeOf("module m(n) { if (n > 0) { cube(); translate([0, 0, 2]) m(n - 1); } } "
+                   "m(2000);") == Approx(2000));
+    // Each of the holes only cuts the cubes next to it.
+    CHECK(volumeOf("module m(n) { if (n > 0) difference() { union() { cube(); "
+                   "translate([0, 0, 2]) m(n - 1); } cube(0.5); } } m(1000);") == Approx(875));
+    CHECK(volumeOf("module m(n) { if (n > 0) difference() { m(n - 1); translate([n, 0, 0]) "
+                   "cube(0.5); } else cube([1001, 1, 1]); } m(1000);") == Approx(876));
+}
+
+TEST_CASE("runBuild: a difference() only cuts what it touches", "[headless][issue223]") {
+    // The hole goes through two of the three cubes, which overlap.
+    CHECK(volumeOf("difference() { union() { cube(2); translate([1, 0, 0]) cube(2); "
+                   "translate([9, 0, 0]) cube(2); } translate([0.5, 0.5, -1]) cube([2, 1, 9]); "
+                   "translate([20, 0, 0]) cube(); }") == Approx(12 + 8 - 4));
+    CHECK(volumeOf("difference() { for (i = [0:2999]) translate([2 * i, 0, 0]) cube(); "
+                   "for (i = [0:2999]) translate([2 * i + 0.5, 0, 0]) cube(); }") == Approx(1500));
+    CHECK(volumeOf("difference() { cube(2); }") == Approx(8));
+    CHECK(volumeOf("difference() { union() {} cube(2); }") == 0.0);
+    CHECK(volumeOf("difference() { cube(); cube(2); }") == 0.0);
+    CHECK(volumeOf("difference() { difference() { cube(3); cube(1); } "
+                   "difference() { cube(2); cube(1); } }") == Approx(27 - 8));
+}
+
+TEST_CASE("runBuild: nested rounded offsets", "[headless][issue223]") {
+    const auto nested = [](const std::string& arguments, int levels) {
+        return volumeOf("module m(n) { if (n > 0) offset(" + arguments +
+                        ") m(n - 1); else square(1); } linear_extrude(1) m(" +
+                        std::to_string(levels) + ");");
+    };
+    // The outline is a square with rounded corners, a bit smaller as the arcs aren't round.
+    const auto exact = [](double r) { return 1 + 4 * r + std::acos(-1.0) * r * r; };
+    CHECK(nested("0.1, $fn = 100", 1) == Approx(exact(0.1)).epsilon(0.001));
+    CHECK(nested("0.1, $fn = 100", 100) == Approx(exact(10.0)).epsilon(0.001));
+    CHECK(nested("0.01, $fn = 100", 100) == Approx(exact(1.0)).epsilon(0.001));
+    CHECK(nested("1", 100) == Approx(exact(100.0)).epsilon(0.01));
+}
+
+TEST_CASE("runBuild: an extrusion that is too thin is reported", "[headless][issue231]") {
+    const auto dir = std::filesystem::temp_directory_path() / "chiselcad_test_too_thin";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "a.scad";
+    chisel::csg::MeshCache cache;
+    for (const std::string arguments : {"1e20, scale = [2, 1]", "1e15, twist = 10"}) {
+        std::ofstream(file) << "linear_extrude(" << arguments << ") square(10);\ncube();";
+        const auto result = runBuild(file, {}, {}, cache);
+        REQUIRE(result.diags.size() == 1);
+        CHECK(result.diags[0].level == chisel::lang::DiagLevel::Error);
+        CHECK(result.diags[0].message == "linear_extrude(): the shape is too thin for its size "
+                                         "to be built; rendered as empty");
+        CHECK(result.volume == Approx(1.0)); // the cube
+    }
+    // The messages are in the order of the script.
+    std::ofstream(file) << "difference() { rotate_extrude() translate([-1, 0]) square(3);\n"
+                           "linear_extrude(1e20, scale = [2, 1]) square(10); }";
+    const auto two = runBuild(file, {}, {}, cache);
+    REQUIRE(two.diags.size() == 2);
+    CHECK(two.diags[0].message.starts_with("rotate_extrude()"));
+    CHECK(two.diags[1].message.starts_with("linear_extrude()"));
+    // An empty shape isn't a problem.
+    std::ofstream(file) << "linear_extrude(1) square(0);\ncube();";
+    CHECK(runBuild(file, {}, {}, cache).diags.empty());
+    std::filesystem::remove_all(dir);
 }
