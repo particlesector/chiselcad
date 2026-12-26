@@ -642,13 +642,15 @@ can remain between those.
 
 `Solids.h/cpp` has the boolean operations. Coordinates of the operands that differ
 by less than about 1e-9 mm are made the same first (`align()`), so it doesn't matter
-how a part got to its place: faces at 10/3 and at 1/3 + 3 still cancel out. That's
-done for each axis, so faces in a slanted plane can still leave remains if their
-parts aren't rotated together. Rounding every solid on its own wouldn't do, as two
-values that are almost the same can be rounded differently. `hullOf()` leaves out
-points that are almost the same as another one, as Manifold's hull can be dented
-otherwise. It also checks that no point is outside of the result, and tries again
-with the points turned if one is.
+how a part got to its place: faces at 10/3 and at 1/3 + 3 still cancel out.
+Coordinates that only differ within one solid are left alone, because `Warp()`
+calculates all normals again, which can go wrong for slivers. For faces in exactly
+the same plane, Manifold decides by the normals of the vertices which one is in
+front. That's wrong at some corners, and leaves a face without thickness. Rounding
+every solid on its own wouldn't do, as two values that are almost the same can be
+rounded differently. `hullOf()` leaves out points that are almost the same as
+another one, as Manifold's hull can be dented otherwise. It also checks that no
+point is outside of the result, and tries again with the points turned if one is.
 
 Before a combination is moved, only the parts that touch each other are united
 (`uniteTouching()`). Copies in a ring that are a quarter turn apart are rotated together,

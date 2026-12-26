@@ -91,13 +91,13 @@ CrossSection makeCrossSection(const manifold::Polygons& contours, CrossSection::
 // Makes coordinates that only differ by a rounding error the same. See Solids.cpp.
 static void align(std::vector<CrossSection>& shapes, double largest) {
     std::vector<manifold::Polygons> outlines;
-    std::vector<double> x, y;
+    std::vector<Alignment::Coordinate> x, y;
     for (const auto& shape : shapes) {
         outlines.push_back(shape.ToPolygons());
         for (const auto& outline : outlines.back())
             for (const vec2& p : outline) {
-                x.push_back(p.x);
-                y.push_back(p.y);
+                x.push_back({p.x, outlines.size()});
+                y.push_back({p.y, outlines.size()});
             }
     }
     const Alignment alignedX(std::move(x), largest), alignedY(std::move(y), largest);

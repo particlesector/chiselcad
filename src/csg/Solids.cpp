@@ -24,7 +24,7 @@ double toleranceFor(const Box& box) {
 // calculated. The faces of solids then cancel out where they touch.
 static void align(const std::vector<Manifold*>& solids) {
     Box all;
-    std::array<std::vector<double>, 3> values;
+    std::array<std::vector<Alignment::Coordinate>, 3> values;
     std::vector<manifold::MeshGL64> meshes;
     meshes.reserve(solids.size());
     for (const Manifold* solid : solids) {
@@ -36,7 +36,7 @@ static void align(const std::vector<Manifold*>& solids) {
         for (std::size_t i = 0; i < mesh.NumVert(); ++i) {
             const vec3 p = mesh.GetVertPos(i);
             for (int axis = 0; axis < 3; ++axis)
-                values[static_cast<std::size_t>(axis)].push_back(p[axis]);
+                values[static_cast<std::size_t>(axis)].push_back({p[axis], meshes.size()});
         }
     }
     if (values[0].empty())

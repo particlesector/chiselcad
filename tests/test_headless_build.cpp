@@ -1731,3 +1731,15 @@ TEST_CASE("Volume:long, thin models don't collapse", "[headless][issue234]") {
               Approx(area / 4));
     }
 }
+
+TEST_CASE("Volume:solids with slivers aren't changed without need", "[headless][issue234]") {
+    // The coordinates within one of the solids differ by rounding errors, which is harmless.
+    CHECK(volumeOf("union() { translate([-2*sqrt(2),-0.1,0]) intersection() {"
+                   "  union() { sphere(2*sqrt(2),$fn=12);"
+                   "    rotate([90,0,0]) linear_extrude(5) circle(PI,$fn=5); }"
+                   "  rotate([0,0,90]) union() { mirror([0,0,1]) cube([6,PI,10/3]);"
+                   "    sphere(3,$fn=6); } }"
+                   "translate([10/3,0,0]) difference() { cube(5,center=true);"
+                   "  translate([PI/3,0,0]) cube([sqrt(2),10/3,PI]); } }") ==
+          Approx(187.873514).epsilon(1e-7));
+}
