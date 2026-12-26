@@ -112,6 +112,7 @@ chiselcad/
     │   ├── CsgEvaluator.h/cpp # AST → CSG tree (modules, functions, children(), control flow)
     │   ├── PrimitiveGen.h/cpp # Primitive/extrusion tessellation
     │   ├── MeshEvaluator.h/cpp # CSG tree → Manifold → mesh
+    │   ├── Solids.h/cpp       # Boolean operations and hulls of solids, tolerant of rounding errors
     │   ├── Outlines.h/cpp      # Union and triangulation of large 2-D outlines
     │   ├── Minkowski2D.h/cpp  # minkowski() of 2-D shapes, with holes
     │   └── MeshCache.h/cpp    # LRU mesh cache, keyed by formatted params/transform
@@ -638,12 +639,13 @@ are only applied to the result, as described in §6, in nodes that have less tha
 levels of others inside. Further out, they're applied to every part, and thin layers
 can remain between those.
 
-Coordinates of the results that are within 1e-10 mm or less of a multiple of 1e-8 mm
-are rounded to it (`withoutNoise()`). After a move, they are rounded to 12 decimals
-(`transformed()`), so that copies which reach the same place in different steps are
-the same. `hullOf()` leaves out points that are almost the same as another one, as
-Manifold's hull can be dented otherwise. It also checks that no point is outside of
-the result, and tries again with the points turned if one is.
+`Solids.h/cpp` has the boolean operations. Coordinates of the operands that differ
+by less than about 1e-9 mm are made the same first (`align()`), so it doesn't matter
+how a part got to its place: faces at 10/3 and at 1/3 + 3 still cancel out. Rounding
+every solid on its own wouldn't do, as two values that are almost the same can be
+rounded differently. `hullOf()` leaves out points that are almost the same as
+another one, as Manifold's hull can be dented otherwise. It also checks that no
+point is outside of the result, and tries again with the points turned if one is.
 
 Before a combination is moved, only the parts that touch each other are united
 (`uniteTouching()`). Copies in a ring that are a quarter turn apart are rotated together,

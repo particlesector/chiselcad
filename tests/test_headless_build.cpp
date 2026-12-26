@@ -1646,3 +1646,47 @@ TEST_CASE("Volume:copies that coincide are only counted once", "[headless][issue
     // Tiny objects aren't rounded away.
     CHECK(volumeOf("scale(1e12) translate([1e-12,0,0]) rotate(33) cube(1e-12);") == Approx(1.0));
 }
+
+TEST_CASE("Volume:faces at irrational coordinates cancel out", "[headless][issue234]") {
+    for (const std::string h : {"10/3", "sqrt(2)", "0.1+0.2", "PI", "1.1*3", "3"}) {
+        INFO(h);
+        const std::string set = "h = " + h + "; ";
+        const double height = volumeOf(set + "cube([1,1,h]);");
+        // One is moved, the other isn't.
+        CHECK(volumeOf(set + "hull() difference() { cube([5,5,h]); "
+                             "translate([3,-1,0]) cube([4,7,h]); }") == Approx(15 * height));
+        CHECK(areaOf(set + "difference() { cube([5,5,h]); translate([1,1,0]) cube([2,2,h]); }") ==
+              Approx(2 * 21 + 28 * height));
+        CHECK(areaOf(set + "difference() { cube([5,5,h]); translate([1,1,h]) mirror([0,0,1]) "
+                           "cube([2,2,h]); }") == Approx(2 * 21 + 28 * height));
+        CHECK(volumeOf(set + "hull() difference() { cylinder(h, 5, 5, $fn=6); "
+                             "rotate(17) cylinder(h, 6, 6, $fn=5); }") ==
+              Approx(volumeOf(set + "linear_extrude(h) hull() difference() { circle(5, $fn=6); "
+                                    "rotate(17) circle(6, $fn=5); }")));
+        // The same height, reached in different steps
+        const std::string stack = "{ cube([2,2,h]); translate([0,0,h]) cube([2,2,h]); }";
+        CHECK(areaOf(set + "union() " + stack) == Approx(8 + 16 * height));
+        CHECK(areaOf(set + "difference() { cube([5,5,2*h]); translate([1,1,0]) " + stack + " }") ==
+              Approx(2 * 21 + 56 * height));
+        CHECK(areaOf(set + "difference() { difference() { cube([5,5,h]); translate([1,1,-1]) "
+                           "cube([1,1,9]); } translate([3,3,0]) cube([1,1,h]); }") ==
+              Approx(2 * 23 + 28 * height));
+        CHECK(areaOf(set + "rotate([20,30,40]) difference() { cube([5,5,h]); "
+                           "translate([1,1,0]) cube([2,2,h]); }") == Approx(2 * 21 + 28 * height));
+    }
+}
+
+TEST_CASE("runBuild: objects that touch at irrational coordinates", "[headless][issue234]") {
+    const auto dir = std::filesystem::temp_directory_path() / "chiselcad_test_irrational";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "a.scad";
+    chisel::csg::MeshCache cache;
+    std::ofstream(file) << "cube([1,1,0.3]); translate([0,0,0.1+0.2]) cube(1);";
+    CHECK(runBuild(file, {}, {}, cache).surfaceArea == Approx(7.2));
+    std::ofstream(file) << "translate([0,0,-0.1]) cube([1,1,0.8]); translate([0,0,0.7]) cube(1);";
+    CHECK(runBuild(file, {}, {}, cache).surfaceArea == Approx(2 + 4 * 1.8));
+    // A real gap stays.
+    std::ofstream(file) << "cube(1); translate([0,0,1.000001]) cube(1);";
+    CHECK(runBuild(file, {}, {}, cache).surfaceArea == Approx(12.0));
+    std::filesystem::remove_all(dir);
+}

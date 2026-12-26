@@ -2,6 +2,7 @@
 
 #include "csg/CsgEvaluator.h"
 #include "csg/MeshEvaluator.h"
+#include "csg/Solids.h"
 #include "export/StlExporter.h"
 #include "lang/Interpreter.h"
 #include "lang/SourceLoader.h"
@@ -66,13 +67,17 @@ static void manifoldToMesh(const manifold::Manifold& m, const glm::vec3& tint,
 }
 
 // Whether any two of the meshes might share some space: their bounding boxes
-// overlap or touch.
+// overlap or touch, apart from rounding errors.
 static bool anyBoxesTouch(const std::vector<manifold::Manifold>& meshes) {
     std::vector<manifold::Box> boxes;
     boxes.reserve(meshes.size());
     for (const auto& m : meshes)
-        if (!m.IsEmpty())
+        if (!m.IsEmpty()) {
             boxes.push_back(m.BoundingBox());
+            const double tolerance = csg::toleranceFor(boxes.back());
+            boxes.back().min -= manifold::vec3(tolerance);
+            boxes.back().max += manifold::vec3(tolerance);
+        }
     // Sorted by x, so that each box is only compared with the few that begin
     // before it ends.
     std::sort(boxes.begin(), boxes.end(),
@@ -238,7 +243,7 @@ static void runBuildSteps(BuildResult& result, const std::filesystem::path& path
     if (aborted())
         return;
     if (model.size() < scene.roots.size() || anyBoxesTouch(model)) {
-        manifold::Manifold merged = manifold::Manifold::BatchBoolean(model, manifold::OpType::Add);
+        manifold::Manifold merged = csg::unite(model);
         if (merged.Status() == manifold::Manifold::Error::NoError) {
             manifoldToMesh(merged, render::kDefaultVertexColor, result.mergedVerts,
                            result.mergedIndices);
