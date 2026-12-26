@@ -263,18 +263,32 @@ class MonotoneTriangulator {
         return true;
     }
 
-    // Walks around each of the pieces. Their edges are those of the outlines, which have the
-    // number of their first point, and then two for each diagonal, one in each direction.
+    // The pieces have the edges of the outlines, which are numbered as their first points, and
+    // then two for each diagonal, one in each direction.
+    int startOf(std::size_t edge) const {
+        const std::size_t n = m_points.size();
+        return edge < n ? static_cast<int>(edge) : m_diagonals[(edge - n) / 2][(edge - n) % 2];
+    }
+    int endOf(std::size_t edge) const {
+        const std::size_t n = m_points.size();
+        return edge < n ? m_next[edge] : m_diagonals[(edge - n) / 2][1 - (edge - n) % 2];
+    }
+
+    // Whether p comes before q when turning counterclockwise around v, from its next point
+    bool isCounterclockwise(int v, int p, int q) const {
+        const auto isInFirstHalf = [this, v](int other) {
+            const double s = side(v, next(v), other);
+            return s > 0.0 || (s == 0.0 && manifold::la::dot(point(other) - point(v),
+                                                             point(next(v)) - point(v)) > 0.0);
+        };
+        const bool pFirst = isInFirstHalf(p), qFirst = isInFirstHalf(q);
+        return pFirst != qFirst ? pFirst : side(v, p, q) > 0.0;
+    }
+
+    // Divides each of the pieces into triangles, by walking around it.
     void addTriangles() {
         const auto n = static_cast<std::size_t>(count());
         const auto edgeCount = n + 2 * m_diagonals.size();
-        const auto startOf = [&](std::size_t edge) {
-            return edge < n ? static_cast<int>(edge) : m_diagonals[(edge - n) / 2][(edge - n) % 2];
-        };
-        const auto endOf = [&](std::size_t edge) {
-            return edge < n ? m_next[edge] : m_diagonals[(edge - n) / 2][1 - (edge - n) % 2];
-        };
-
         // The diagonals at each point, counterclockwise from the next point of the outline
         std::vector<std::size_t> diagonals(edgeCount - n), firstOf(n + 1, 0), placeOf(edgeCount);
         for (std::size_t e = n; e < edgeCount; ++e)
@@ -285,21 +299,12 @@ class MonotoneTriangulator {
         for (std::size_t e = n; e < edgeCount; ++e)
             diagonals[used[static_cast<std::size_t>(startOf(e))]++] = e;
         for (std::size_t i = 0; i < n; ++i) {
-            const int v = static_cast<int>(i), start = next(v);
-            const auto isInFirstHalf = [&](int p) {
-                const double s = side(v, start, p);
-                return s > 0.0 || (s == 0.0 && manifold::la::dot(point(p) - point(v),
-                                                                 point(start) - point(v)) > 0.0);
-            };
+            const int v = static_cast<int>(i);
             const auto begin = diagonals.begin();
             std::sort(begin + static_cast<std::ptrdiff_t>(firstOf[i]),
                       begin + static_cast<std::ptrdiff_t>(firstOf[i + 1]),
-                      [&](std::size_t a, std::size_t b) {
-                          const int p = endOf(a), q = endOf(b);
-                          const bool pFirst = isInFirstHalf(p), qFirst = isInFirstHalf(q);
-                          if (pFirst != qFirst)
-                              return pFirst;
-                          return side(v, p, q) > 0.0;
+                      [this, v](std::size_t a, std::size_t b) {
+                          return isCounterclockwise(v, endOf(a), endOf(b));
                       });
             for (std::size_t k = firstOf[i]; k < firstOf[i + 1]; ++k)
                 placeOf[diagonals[k]] = k;
