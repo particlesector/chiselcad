@@ -69,13 +69,13 @@ CrossSection makeCrossSection(const manifold::Polygons& contours, CrossSection::
     return turnBack(CrossSection(turned, fillRule));
 }
 
-CrossSection unite(const std::vector<CrossSection>& shapes) {
+CrossSection combine(const std::vector<CrossSection>& shapes, manifold::OpType operation) {
     if (shapes.empty())
         return {};
-    const auto run = [](const std::vector<CrossSection>& all) {
+    const auto run = [operation](const std::vector<CrossSection>& all) {
         // Also a single one, so that it's cleaned up
         return all.size() == 1 ? CrossSection{} + all[0]
-                               : CrossSection::BatchBoolean(all, manifold::OpType::Add);
+                               : CrossSection::BatchBoolean(all, operation);
     };
     std::size_t points = 0;
     for (const auto& shape : shapes)
@@ -411,7 +411,7 @@ class MonotoneTriangulator {
             return std::binary_search(edges.begin(), edges.end(), std::array<int, 2>{a, b});
         };
         for (const auto& [a, b] : edges)
-            if (next(a) != b && !has(b, a))
+            if ((next(a) == b) == has(b, a))
                 return false;
         for (int i = 0; i < count(); ++i)
             if (!has(i, next(i)))

@@ -378,43 +378,62 @@ void MeshEvaluator::addDifference(const CsgBoolean& b, const PrimitiveGen& gen,
                                   std::vector<manifold::Manifold>& parts) {
     if (b.children.empty())
         return;
-    // The parts of this difference are the ones from here on.
-    const auto first = static_cast<std::ptrdiff_t>(parts.size());
-    std::vector<manifold::Manifold> cutters;
-    const CsgNode* base = nullptr;
     // If something is cut from another difference, it can all be cut at once.
-    for (const CsgBoolean* outer = &b; outer;) {
-        for (std::size_t i = 1; i < outer->children.size(); ++i)
-            addParts(*outer->children[i], gen, cutters);
-        base = outer->children[0].get();
+    std::vector<const CsgBoolean*> levels{&b};
+    const CsgNode* base = nullptr;
+    while (true) {
+        base = levels.back()->children[0].get();
         const auto* inner = std::get_if<CsgBoolean>(base);
         while (inner && inner->op == CsgBoolean::Op::Union && inner->children.size() == 1) {
             base = inner->children[0].get();
             inner = std::get_if<CsgBoolean>(base);
         }
-        const bool isDifference =
-            inner && inner->op == CsgBoolean::Op::Difference && !inner->children.empty();
-        outer = isDifference ? inner : nullptr;
+        if (!inner || inner->op != CsgBoolean::Op::Difference || inner->children.empty())
+            break;
+        levels.push_back(inner);
     }
-    addParts(*base, gen, parts);
 
-    // Only what they can touch has to be cut.
-    const auto touches = [](const manifold::Manifold& solid,
-                            const std::vector<manifold::Manifold>& others) {
-        return std::any_of(others.begin(), others.end(),
-                           [box = solid.BoundingBox()](const manifold::Manifold& other) {
-                               return box.DoesOverlap(other.BoundingBox());
-                           });
+    // The parts of this difference are the ones from here on. All is evaluated in the order
+    // of the script, for the messages.
+    const auto first = static_cast<std::ptrdiff_t>(parts.size());
+    addParts(*base, gen, parts);
+    std::vector<manifold::Manifold> cutters;
+    for (auto level = levels.rbegin(); level != levels.rend(); ++level)
+        for (std::size_t i = 1; i < (*level)->children.size(); ++i)
+            addParts(*(*level)->children[i], gen, cutters);
+
+    // Only what they can touch has to be cut. The boxes are sorted from left to right, so
+    // that not all of them have to be compared.
+    const auto boxesOf = [](auto begin, auto end) {
+        std::vector<manifold::Box> boxes;
+        for (auto it = begin; it != end; ++it)
+            boxes.push_back(it->BoundingBox());
+        std::sort(boxes.begin(), boxes.end(),
+                  [](const auto& p, const auto& q) { return p.min.x < q.min.x; });
+        return boxes;
     };
+    const auto touches = [](const manifold::Manifold& solid,
+                            const std::vector<manifold::Box>& boxes) {
+        const manifold::Box box = solid.BoundingBox();
+        for (const manifold::Box& other : boxes) {
+            if (other.min.x > box.max.x)
+                break;
+            if (box.DoesOverlap(other))
+                return true;
+        }
+        return false;
+    };
+    const auto cutterBoxes = boxesOf(cutters.begin(), cutters.end());
     const auto cut =
         std::stable_partition(parts.begin() + first, parts.end(),
-                              [&](const auto& part) { return !touches(part, cutters); });
+                              [&](const auto& part) { return !touches(part, cutterBoxes); });
     if (cut == parts.end())
         return;
     std::vector<manifold::Manifold> solids(cut, parts.end());
     parts.erase(cut, parts.end());
+    const auto solidBoxes = boxesOf(solids.begin(), solids.end());
     cutters.erase(std::remove_if(cutters.begin(), cutters.end(),
-                                 [&](const auto& cutter) { return !touches(cutter, solids); }),
+                                 [&](const auto& cutter) { return !touches(cutter, solidBoxes); }),
                   cutters.end());
     manifold::Manifold result = checkStatus(unite(solids) - unite(cutters), booleanOpName(b.op));
     if (!result.IsEmpty())
@@ -445,7 +464,7 @@ manifold::CrossSection MeshEvaluator::uniteShapes(const std::vector<CsgNodePtr>&
     std::vector<manifold::CrossSection> shapes;
     for (const auto& child : children)
         addShapes(*child, gen, shapes);
-    return unite(shapes);
+    return combine(shapes, manifold::OpType::Add);
 }
 
 // The factor by which resize() scales each axis of a shape with the given extent, of
@@ -508,21 +527,21 @@ manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
             }
             if (n.op == CsgBoolean::Op::Union)
                 return uniteShapes(n.children, gen);
-            auto result = getChildCrossSection(*n.children[0], gen);
-            for (std::size_t i = 1; i < n.children.size(); ++i) {
-                auto child = getChildCrossSection(*n.children[i], gen);
-                switch (n.op) {
-                case CsgBoolean::Op::Difference:   result = result - child; break;
-                case CsgBoolean::Op::Intersection: result = result ^ child; break;
-                case CsgBoolean::Op::Minkowski:    result = minkowskiSum(result, child); break;
-                case CsgBoolean::Op::Union:
-                case CsgBoolean::Op::Hull:         break; // handled above
-                }
+            std::vector<manifold::CrossSection> shapes{getChildCrossSection(*n.children[0], gen)};
+            if (n.op == CsgBoolean::Op::Difference) {
+                for (std::size_t i = 1; i < n.children.size(); ++i)
+                    addShapes(*n.children[i], gen, shapes);
+                return combine(shapes, manifold::OpType::Subtract);
             }
-            // As in evalBoolean(), the other operations have no transform of their own.
-            if (n.op == CsgBoolean::Op::Minkowski)
-                return apply2DTransform(result, n.transform);
-            return result;
+            for (std::size_t i = 1; i < n.children.size(); ++i)
+                shapes.push_back(getChildCrossSection(*n.children[i], gen));
+            if (n.op == CsgBoolean::Op::Intersection)
+                return combine(shapes, manifold::OpType::Intersect);
+            // As in evalBoolean(), only minkowski() and hull() have a transform of their own.
+            auto result = shapes[0];
+            for (std::size_t i = 1; i < shapes.size(); ++i)
+                result = minkowskiSum(result, shapes[i]);
+            return apply2DTransform(result, n.transform);
         } else if constexpr (std::is_same_v<T, CsgOffset>) {
             const std::size_t offsetsBefore = m_roundOffsets;
             manifold::CrossSection cs = uniteShapes(n.children, gen);

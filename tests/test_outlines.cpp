@@ -14,6 +14,7 @@
 using namespace chisel::csg;
 using Catch::Approx;
 using manifold::CrossSection;
+using manifold::OpType;
 using manifold::Polygons;
 using manifold::SimplePolygon;
 using manifold::vec2;
@@ -135,9 +136,13 @@ TEST_CASE("Outlines: large ones are the same if turned", "[outlines][issue228]")
     CHECK(makeCrossSection({clockwise}, CrossSection::FillRule::Positive).IsEmpty());
     CHECK(makeCrossSection({row}, CrossSection::FillRule::Positive).Area() == Approx(area));
 
-    CHECK(unite({shape, shape.Translate({0.0, 100.0})}).Area() == Approx(2 * area));
-    CHECK(unite({shape, shape}).Area() == Approx(area));
-    CHECK(unite({}).IsEmpty());
+    CHECK(combine({shape, shape.Translate({0.0, 100.0})}, OpType::Add).Area() == Approx(2 * area));
+    CHECK(combine({shape, shape}, OpType::Add).Area() == Approx(area));
+    CHECK(combine({}, OpType::Add).IsEmpty());
+    // The teeth, without what is below them
+    const CrossSection below = CrossSection::Square({50'000.0, 5.0}).Translate({0.0, -5.0});
+    CHECK(combine({shape, below}, OpType::Subtract).Area() == Approx(25'000));
+    CHECK(combine({shape, below}, OpType::Intersect).Area() == Approx(250'000));
     const auto moved = withFastSweep(shape, [](const CrossSection& s) { return s; });
     CHECK(moved.Area() == Approx(area));
     CHECK(moved.Bounds().Size().x == Approx(50'000));

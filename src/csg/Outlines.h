@@ -18,8 +18,9 @@ inline constexpr std::size_t kMaxOutlinePoints = 1'000'000;
 manifold::CrossSection makeCrossSection(const manifold::Polygons& contours,
                                         manifold::CrossSection::FillRule fillRule);
 
-// The union of all these shapes.
-manifold::CrossSection unite(const std::vector<manifold::CrossSection>& shapes);
+// The union or intersection of all these shapes, or the first one without the others.
+manifold::CrossSection combine(const std::vector<manifold::CrossSection>& shapes,
+                               manifold::OpType operation);
 
 // Runs `operation` on `shape`, turned by 90 degrees if that's faster. The direction must not
 // matter to the operation.

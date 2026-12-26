@@ -6,6 +6,7 @@
 #include "import/StlLoader.h"
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
+#include "util/Stack.h"
 
 #include "OutlineSize.h"
 
@@ -41,11 +42,14 @@ static double volumeOf(std::string_view src) {
     chisel::lang::Parser parser(lexer.tokenize());
     const auto parsed = parser.parse();
     REQUIRE_FALSE(parser.hasErrors());
-    const auto scene = chisel::csg::CsgEvaluator{}.evaluate(parsed);
-    chisel::csg::MeshCache cache;
     double volume = 0.0;
-    for (const auto& mesh : chisel::csg::MeshEvaluator(cache).evaluate(scene))
-        volume += mesh.Volume();
+    // With as much stack as runBuild(), for recursive modules
+    chisel::util::runWithStack(chisel::util::kScriptStackSize, [&] {
+        const auto scene = chisel::csg::CsgEvaluator{}.evaluate(parsed);
+        chisel::csg::MeshCache cache;
+        for (const auto& mesh : chisel::csg::MeshEvaluator(cache).evaluate(scene))
+            volume += mesh.Volume();
+    });
     return volume;
 }
 
@@ -1338,6 +1342,8 @@ TEST_CASE("runBuild: a difference() only cuts what it touches", "[headless][issu
     CHECK(volumeOf("difference() { union() { cube(2); translate([1, 0, 0]) cube(2); "
                    "translate([9, 0, 0]) cube(2); } translate([0.5, 0.5, -1]) cube([2, 1, 9]); "
                    "translate([20, 0, 0]) cube(); }") == Approx(12 + 8 - 4));
+    CHECK(volumeOf("difference() { for (i = [0:2999]) translate([2 * i, 0, 0]) cube(); "
+                   "for (i = [0:2999]) translate([2 * i + 0.5, 0, 0]) cube(); }") == Approx(1500));
     CHECK(volumeOf("difference() { cube(2); }") == Approx(8));
     CHECK(volumeOf("difference() { union() {} cube(2); }") == 0.0);
     CHECK(volumeOf("difference() { cube(); cube(2); }") == 0.0);
@@ -1373,6 +1379,13 @@ TEST_CASE("runBuild: an extrusion that is too thin is reported", "[headless][iss
                                          "to be built; rendered as empty");
         CHECK(result.volume == Approx(1.0)); // the cube
     }
+    // The messages are in the order of the script.
+    std::ofstream(file) << "difference() { rotate_extrude() translate([-1, 0]) square(3);\n"
+                           "linear_extrude(1e20, scale = [2, 1]) square(10); }";
+    const auto two = runBuild(file, {}, {}, cache);
+    REQUIRE(two.diags.size() == 2);
+    CHECK(two.diags[0].message.starts_with("rotate_extrude()"));
+    CHECK(two.diags[1].message.starts_with("linear_extrude()"));
     // An empty shape isn't a problem.
     std::ofstream(file) << "linear_extrude(1) square(0);\ncube();";
     CHECK(runBuild(file, {}, {}, cache).diags.empty());
