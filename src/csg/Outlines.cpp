@@ -1,0 +1,435 @@
+#include "Outlines.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <manifold/polygon.h>
+#include <set>
+#include <utility>
+
+namespace chisel::csg {
+
+using manifold::CrossSection;
+using manifold::vec2;
+
+// ---------------------------------------------------------------------------
+// The sweep direction
+//
+// Clipper goes through a shape from one y to the next, with a sorted list of the edges
+// there. New edges are searched for their place one by one, so it's slow if there are many
+// edges at the same y, such as in a long row of teeth. Then it's better to turn the shape first.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct EdgeCount {
+    std::size_t points = 0;
+    double dx = 0.0, dy = 0.0; // the lengths of all edges in each direction
+    vec2 min{INFINITY, INFINITY}, max{-INFINITY, -INFINITY};
+
+    void add(const manifold::Polygons& polys) {
+        for (const auto& poly : polys) {
+            points += poly.size();
+            for (std::size_t i = 0; i < poly.size(); ++i) {
+                const vec2 p = poly[i], q = poly[i + 1 < poly.size() ? i + 1 : 0];
+                dx += std::fabs(q.x - p.x);
+                dy += std::fabs(q.y - p.y);
+                min = {std::min(min.x, p.x), std::min(min.y, p.y)};
+                max = {std::max(max.x, p.x), std::max(max.y, p.y)};
+            }
+        }
+    }
+
+    // Whether there are fewer edges at the same x than at the same y, on average
+    bool shouldTurn() const {
+        return points >= kLargeOutline && dx * (max.y - min.y) < dy * (max.x - min.x);
+    }
+};
+
+// A quarter turn, and back. Mirroring would also swap x and y, but then offset() would
+// place the points of its arcs differently.
+CrossSection turn(const CrossSection& shape) {
+    return shape.Transform({{0.0, 1.0}, {-1.0, 0.0}, {0.0, 0.0}});
+}
+CrossSection turnBack(const CrossSection& shape) {
+    return shape.Transform({{0.0, -1.0}, {1.0, 0.0}, {0.0, 0.0}});
+}
+
+} // namespace
+
+CrossSection makeCrossSection(const manifold::Polygons& contours, CrossSection::FillRule fillRule) {
+    EdgeCount edges;
+    edges.add(contours);
+    if (!edges.shouldTurn())
+        return CrossSection(contours, fillRule);
+    manifold::Polygons turned = contours;
+    for (auto& contour : turned)
+        for (vec2& p : contour)
+            p = {-p.y, p.x};
+    return turnBack(CrossSection(turned, fillRule));
+}
+
+CrossSection unite(const std::vector<CrossSection>& shapes) {
+    if (shapes.empty())
+        return {};
+    const auto run = [](const std::vector<CrossSection>& all) {
+        // Also a single one, so that it's cleaned up
+        return all.size() == 1 ? CrossSection{} + all[0]
+                               : CrossSection::BatchBoolean(all, manifold::OpType::Add);
+    };
+    std::size_t points = 0;
+    for (const auto& shape : shapes)
+        points += shape.NumVert();
+    if (points < kLargeOutline)
+        return run(shapes);
+
+    EdgeCount edges;
+    for (const auto& shape : shapes)
+        edges.add(shape.ToPolygons());
+    if (!edges.shouldTurn())
+        return run(shapes);
+    std::vector<CrossSection> turned;
+    turned.reserve(shapes.size());
+    for (const auto& shape : shapes)
+        turned.push_back(turn(shape));
+    return turnBack(run(turned));
+}
+
+CrossSection withFastSweep(const CrossSection& shape,
+                           const std::function<CrossSection(const CrossSection&)>& operation) {
+    if (shape.NumVert() >= kLargeOutline) {
+        EdgeCount edges;
+        edges.add(shape.ToPolygons());
+        if (edges.shouldTurn())
+            return turnBack(operation(turn(shape)));
+    }
+    return operation(shape);
+}
+
+// ---------------------------------------------------------------------------
+// Triangulation
+//
+// The usual way, as in "Computational Geometry" by de Berg et al.: a sweep from top to
+// bottom adds diagonals that divide the shape into monotone pieces, which any horizontal
+// line crosses only once. Those are easy to divide into triangles.
+// ---------------------------------------------------------------------------
+namespace {
+
+class MonotoneTriangulator {
+  public:
+    explicit MonotoneTriangulator(const manifold::Polygons& outlines) {
+        std::size_t total = 0;
+        for (const auto& outline : outlines)
+            total += outline.size();
+        m_points.reserve(total);
+        for (const auto& outline : outlines) {
+            const int first = count(), size = static_cast<int>(outline.size());
+            for (int i = 0; i < size; ++i) {
+                m_points.push_back(outline[static_cast<std::size_t>(i)]);
+                m_next.push_back(first + (i + 1) % size);
+                m_previous.push_back(first + (i + size - 1) % size);
+            }
+        }
+    }
+
+    std::optional<std::vector<manifold::ivec3>> run() {
+        if (!addDiagonals())
+            return std::nullopt;
+        addTriangles();
+        if (!isValid())
+            return std::nullopt;
+        return std::move(m_triangles);
+    }
+
+  private:
+    std::vector<vec2> m_points;
+    std::vector<int> m_next, m_previous;
+    std::vector<std::array<int, 2>> m_diagonals;
+    std::vector<manifold::ivec3> m_triangles;
+
+    int count() const { return static_cast<int>(m_points.size()); }
+    const vec2& point(int i) const { return m_points[static_cast<std::size_t>(i)]; }
+    int next(int i) const { return m_next[static_cast<std::size_t>(i)]; }
+    int previous(int i) const { return m_previous[static_cast<std::size_t>(i)]; }
+
+    // More than 0 if c is on the left when going from a to b. It's twice the area.
+    double side(int a, int b, int c) const {
+        const vec2 ab = point(b) - point(a), ac = point(c) - point(a);
+        return ab.x * ac.y - ab.y * ac.x;
+    }
+
+    // Whether the sweep comes to a before b: from top to bottom, then from left to right
+    bool isBefore(int a, int b) const {
+        const vec2 &p = point(a), &q = point(b);
+        if (p.y != q.y)
+            return p.y > q.y;
+        return p.x != q.x ? p.x < q.x : a < b;
+    }
+
+    // The edges that the sweep line crosses, from left to right. It's only those that go
+    // down, which have the inside on their right, each known by its first point.
+    struct FromLeftToRight {
+        const MonotoneTriangulator* t;
+        using is_transparent = void;
+        struct Point {
+            int index;
+        };
+        bool operator()(int a, int b) const {
+            if (a == b)
+                return false;
+            const int aEnd = t->next(a), bEnd = t->next(b);
+            if (t->isBefore(a, b)) {
+                const double s = t->side(a, aEnd, b);
+                return (s != 0.0 ? s : t->side(a, aEnd, bEnd)) > 0.0;
+            }
+            const double s = t->side(b, bEnd, a);
+            return (s != 0.0 ? s : t->side(b, bEnd, aEnd)) < 0.0;
+        }
+        bool operator()(Point p, int edge) const {
+            return t->side(edge, t->next(edge), p.index) <= 0.0;
+        }
+        bool operator()(int edge, Point p) const {
+            return t->side(edge, t->next(edge), p.index) > 0.0;
+        }
+    };
+
+    bool addDiagonals() {
+        const auto n = static_cast<std::size_t>(count());
+        std::vector<int> order(n);
+        for (std::size_t i = 0; i < n; ++i)
+            order[i] = static_cast<int>(i);
+        std::sort(order.begin(), order.end(), [this](int a, int b) { return isBefore(a, b); });
+
+        using Edges = std::set<int, FromLeftToRight>;
+        Edges edges(FromLeftToRight{this});
+        std::vector<Edges::iterator> place(n, edges.end());
+        // For each of the edges, the lowest point so far from which one can see the edge
+        std::vector<int> helper(n, -1);
+        // Points where two parts of the shape above join. Each needs a diagonal downwards.
+        std::vector<char> joins(n, 0);
+
+        const auto at = [](int i) {
+            return static_cast<std::size_t>(i);
+        };
+        const auto insert = [&](int v) {
+            const auto [it, isNew] = edges.insert(v);
+            place[at(v)] = it;
+            helper[at(v)] = v;
+            return isNew;
+        };
+        const auto connect = [&](int edge, int v) {
+            if (joins[at(helper[at(edge)])])
+                m_diagonals.push_back({v, helper[at(edge)]});
+        };
+        const auto remove = [&](int edge, int v) {
+            if (place[at(edge)] == edges.end())
+                return false;
+            connect(edge, v);
+            edges.erase(place[at(edge)]);
+            place[at(edge)] = edges.end();
+            return true;
+        };
+        const auto edgeLeftOf = [&](int v) {
+            const auto it = edges.lower_bound(FromLeftToRight::Point{v});
+            return it == edges.begin() ? -1 : *std::prev(it);
+        };
+
+        for (const int v : order) {
+            const bool fromAbove = isBefore(previous(v), v), toBelow = isBefore(v, next(v));
+            if (fromAbove && toBelow) { // on the left of the shape
+                if (!remove(previous(v), v) || !insert(v))
+                    return false;
+                continue;
+            }
+            const bool isConvex = side(previous(v), v, next(v)) >= 0.0;
+            if (fromAbove && !remove(previous(v), v))
+                return false;
+            if (fromAbove && isConvex)
+                continue; // the lower end of a part
+            if (!(toBelow && isConvex)) {
+                const int edge = edgeLeftOf(v);
+                if (edge < 0)
+                    return false;
+                if (toBelow) // divides the shape in two
+                    m_diagonals.push_back({v, helper[at(edge)]});
+                else
+                    connect(edge, v);
+                helper[at(edge)] = v;
+            }
+            joins[at(v)] = fromAbove;
+            if (toBelow && !insert(v))
+                return false;
+        }
+        return true;
+    }
+
+    // Walks around each of the pieces. Their edges are those of the outlines, which have the
+    // number of their first point, and then two for each diagonal, one in each direction.
+    void addTriangles() {
+        const auto n = static_cast<std::size_t>(count());
+        const auto edgeCount = n + 2 * m_diagonals.size();
+        const auto startOf = [&](std::size_t edge) {
+            return edge < n ? static_cast<int>(edge) : m_diagonals[(edge - n) / 2][(edge - n) % 2];
+        };
+        const auto endOf = [&](std::size_t edge) {
+            return edge < n ? m_next[edge] : m_diagonals[(edge - n) / 2][1 - (edge - n) % 2];
+        };
+
+        // The diagonals at each point, counterclockwise from the next point of the outline
+        std::vector<std::size_t> diagonals(edgeCount - n), firstOf(n + 1, 0), placeOf(edgeCount);
+        for (std::size_t e = n; e < edgeCount; ++e)
+            ++firstOf[static_cast<std::size_t>(startOf(e)) + 1];
+        for (std::size_t i = 0; i < n; ++i)
+            firstOf[i + 1] += firstOf[i];
+        std::vector<std::size_t> used(firstOf.begin(), firstOf.end() - 1);
+        for (std::size_t e = n; e < edgeCount; ++e)
+            diagonals[used[static_cast<std::size_t>(startOf(e))]++] = e;
+        for (std::size_t i = 0; i < n; ++i) {
+            const int v = static_cast<int>(i), start = next(v);
+            const auto isInFirstHalf = [&](int p) {
+                const double s = side(v, start, p);
+                return s > 0.0 || (s == 0.0 && manifold::la::dot(point(p) - point(v),
+                                                                 point(start) - point(v)) > 0.0);
+            };
+            const auto begin = diagonals.begin();
+            std::sort(begin + static_cast<std::ptrdiff_t>(firstOf[i]),
+                      begin + static_cast<std::ptrdiff_t>(firstOf[i + 1]),
+                      [&](std::size_t a, std::size_t b) {
+                          const int p = endOf(a), q = endOf(b);
+                          const bool pFirst = isInFirstHalf(p), qFirst = isInFirstHalf(q);
+                          if (pFirst != qFirst)
+                              return pFirst;
+                          return side(v, p, q) > 0.0;
+                      });
+            for (std::size_t k = firstOf[i]; k < firstOf[i + 1]; ++k)
+                placeOf[diagonals[k]] = k;
+        }
+
+        std::vector<char> done(edgeCount, 0);
+        std::vector<int> piece;
+        for (std::size_t first = 0; first < edgeCount; ++first) {
+            piece.clear();
+            for (std::size_t e = first; !done[e];) {
+                done[e] = 1;
+                piece.push_back(startOf(e));
+                // The next one clockwise from the way back
+                const auto v = static_cast<std::size_t>(endOf(e));
+                const std::size_t k = e < n ? firstOf[v + 1] : placeOf[((e - n) ^ 1) + n];
+                e = k == firstOf[v] ? v : diagonals[k - 1];
+            }
+            if (piece.size() >= 3)
+                addPiece(piece);
+        }
+    }
+
+    void addPiece(const std::vector<int>& piece) {
+        const std::size_t n = piece.size();
+        if (n == 3) {
+            m_triangles.push_back({piece[0], piece[1], piece[2]});
+            return;
+        }
+        // All points from top to bottom: the ones on the left side come after the top, the
+        // ones on the right side before it.
+        std::size_t top = 0;
+        for (std::size_t i = 1; i < n; ++i)
+            if (isBefore(piece[i], piece[top]))
+                top = i;
+        struct Item {
+            int index;
+            bool isLeft;
+        };
+        std::vector<Item> items{{piece[top], true}};
+        std::size_t left = (top + 1) % n, right = (top + n - 1) % n;
+        while (items.size() < n) {
+            const bool isLeft = left != right && isBefore(piece[left], piece[right]);
+            items.push_back({piece[isLeft ? left : right], isLeft});
+            if (isLeft)
+                left = (left + 1) % n;
+            else
+                right = (right + n - 1) % n;
+        }
+
+        // Those that aren't cut off yet. They're all on one side, except for the first.
+        std::vector<Item> open{items[0], items[1]};
+        const auto add = [this](const Item& v, const Item& upper, const Item& lower, bool isLeft) {
+            if (isLeft)
+                m_triangles.push_back({upper.index, lower.index, v.index});
+            else
+                m_triangles.push_back({lower.index, upper.index, v.index});
+        };
+        for (std::size_t i = 2; i < n; ++i) {
+            const Item v = items[i];
+            if (i + 1 == n || v.isLeft != open.back().isLeft) {
+                for (std::size_t k = 0; k + 1 < open.size(); ++k)
+                    add(v, open[k], open[k + 1], open.back().isLeft);
+                open = {open.back(), v};
+                continue;
+            }
+            while (open.size() >= 2) {
+                const Item &upper = open[open.size() - 2], &lower = open.back();
+                const double s = side(upper.index, lower.index, v.index);
+                if (v.isLeft ? s <= 0.0 : s >= 0.0)
+                    break;
+                add(v, upper, lower, v.isLeft);
+                open.pop_back();
+            }
+            open.push_back(v);
+        }
+    }
+
+    // Triangles whose edges fit together cover the area exactly once if none of them is
+    // turned over. As in Manifold, points may be off by a tiny distance.
+    bool isValid() const {
+        vec2 min{INFINITY, INFINITY}, max{-INFINITY, -INFINITY};
+        for (const vec2& p : m_points) {
+            min = {std::min(min.x, p.x), std::min(min.y, p.y)};
+            max = {std::max(max.x, p.x), std::max(max.y, p.y)};
+        }
+        const double tolerance = 1e-12 * std::max(max.x - min.x, max.y - min.y);
+
+        std::vector<std::array<int, 2>> edges;
+        edges.reserve(m_triangles.size() * 3);
+        for (const auto& t : m_triangles) {
+            double longest = 0.0;
+            for (int i = 0; i < 3; ++i) {
+                const int a = t[i], b = t[(i + 1) % 3];
+                longest = std::max(longest, manifold::la::length(point(b) - point(a)));
+                edges.push_back({a, b});
+            }
+            if (!(side(t[0], t[1], t[2]) >= -tolerance * longest))
+                return false;
+        }
+        std::sort(edges.begin(), edges.end());
+        if (std::adjacent_find(edges.begin(), edges.end()) != edges.end())
+            return false;
+        const auto has = [&](int a, int b) {
+            return std::binary_search(edges.begin(), edges.end(), std::array<int, 2>{a, b});
+        };
+        for (const auto& [a, b] : edges)
+            if (next(a) != b && !has(b, a))
+                return false;
+        for (int i = 0; i < count(); ++i)
+            if (!has(i, next(i)))
+                return false;
+        return true;
+    }
+};
+
+} // namespace
+
+std::optional<std::vector<manifold::ivec3>>
+triangulateMonotone(const manifold::Polygons& outlines) {
+    return MonotoneTriangulator(outlines).run();
+}
+
+std::vector<manifold::ivec3> triangulate(const manifold::Polygons& outlines) {
+    std::size_t points = 0;
+    for (const auto& outline : outlines)
+        points += outline.size();
+    if (points >= kLargeOutline)
+        if (auto triangles = triangulateMonotone(outlines))
+            return std::move(*triangles);
+    return manifold::Triangulate(outlines);
+}
+
+} // namespace chisel::csg

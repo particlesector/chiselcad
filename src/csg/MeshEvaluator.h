@@ -43,10 +43,26 @@ private:
     manifold::Manifold makePlate(const CsgNode& node, const PrimitiveGen& gen);
     manifold::Manifold    evalLeaf(const CsgLeaf& leaf, const PrimitiveGen& gen);
     manifold::Manifold    evalBoolean(const CsgBoolean& b, const PrimitiveGen& gen);
+    // Adds solids to `parts` whose union is the node's. Uniting them all at once is much
+    // faster than one after the other, and what's done to one part leaves the others alone.
+    void addParts(const CsgNode& node, const PrimitiveGen& gen,
+                  std::vector<manifold::Manifold>& parts);
+    void addDifference(const CsgBoolean& b, const PrimitiveGen& gen,
+                       std::vector<manifold::Manifold>& parts);
+    // The same for 2D shapes
+    void addShapes(const CsgNode& node, const PrimitiveGen& gen,
+                   std::vector<manifold::CrossSection>& shapes);
+    // The union of the children, which can be 2D shapes or solids
+    manifold::CrossSection uniteShapes(const std::vector<CsgNodePtr>& children,
+                                       const PrimitiveGen& gen);
+    manifold::Manifold uniteSolids(const std::vector<CsgNodePtr>& children,
+                                   const PrimitiveGen& gen);
     manifold::Manifold    evalExtrusion(const CsgExtrusion& e, const PrimitiveGen& gen);
     // The number of segments or slices (`what`) for an extrusion of a profile with this
     // many points: `count`, or fewer, with a warning, if that would take too much memory.
     int limitSteps(int count, std::size_t profilePoints, const char* what);
+    // Whether an outline has too many points to be extruded, which is reported then.
+    bool isTooLarge(const manifold::CrossSection& cs, const std::string& context);
     manifold::Manifold    evalResize(const CsgResize& r, const PrimitiveGen& gen);
     manifold::CrossSection getChildCrossSection(const CsgNode& node, const PrimitiveGen& gen);
 
@@ -62,6 +78,7 @@ private:
 
     MeshCache& m_cache;
     std::vector<chisel::lang::Diagnostic> m_diags;
+    std::size_t m_roundOffsets = 0; // how many offset(r = ...) there were so far
 };
 
 } // namespace chisel::csg

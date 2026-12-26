@@ -1,5 +1,6 @@
 #include "PrimitiveGen.h"
 
+#include "Outlines.h"
 #include "Resolution.h"
 
 #include <algorithm>
@@ -340,7 +341,7 @@ manifold::CrossSection PrimitiveGen::generateCrossSection(const CsgLeaf& leaf) c
         // contours create holes (inner area has even crossing count → outside).
         using FillRule = manifold::CrossSection::FillRule;
         return polys.empty() ? manifold::CrossSection{}
-                             : manifold::CrossSection(polys, leaf.nonZeroFill ? FillRule::NonZero
+                             : makeCrossSection(polys, leaf.nonZeroFill ? FillRule::NonZero
                                                                               : FillRule::EvenOdd);
     }
 
