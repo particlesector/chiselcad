@@ -55,7 +55,7 @@ struct AssignStmt {
 // AstNode — the top-level variant
 // ---------------------------------------------------------------------------
 using AstNode    = std::variant<PrimitiveNode, BooleanNode, TransformNode, IfNode, ForNode, ModuleCallNode, ExtrusionNode, LetNode, ColorNode, OffsetNode, ProjectionNode, AssignStmt, LocalModuleDefStmt, LocalFunctionDefStmt>;
-using AstNodePtr = std::unique_ptr<AstNode>;
+using AstNodePtr = util::DeepPtr<AstNode>;
 
 // ---------------------------------------------------------------------------
 // PrimitiveNode — cube / sphere / cylinder
@@ -128,13 +128,13 @@ struct TransformNode {
 // Helpers for constructing heap nodes
 // ---------------------------------------------------------------------------
 inline AstNodePtr makePrimitive(PrimitiveNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 inline AstNodePtr makeBoolean(BooleanNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 inline AstNodePtr makeTransform(TransformNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -150,7 +150,7 @@ struct IfNode {
 };
 
 inline AstNodePtr makeIf(IfNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -187,11 +187,11 @@ struct ForNode {
 };
 
 inline AstNodePtr makeFor(ForNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 inline AstNodePtr makeAssign(AssignStmt n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +231,7 @@ inline AstNodePtr makeLocalModuleDef(ModuleDef def) {
     LocalModuleDefStmt stmt;
     stmt.loc = def.loc;
     stmt.def = std::move(def);
-    return std::make_unique<AstNode>(std::move(stmt));
+    return util::makeDeep<AstNode>(std::move(stmt));
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +259,7 @@ struct ModuleCallNode {
 };
 
 inline AstNodePtr makeModuleCall(ModuleCallNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +278,7 @@ struct ExtrusionNode {
 };
 
 inline AstNodePtr makeExtrusion(ExtrusionNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +315,7 @@ inline AstNodePtr makeLocalFunctionDef(FunctionDef def) {
     LocalFunctionDefStmt stmt;
     stmt.loc = def.loc;
     stmt.def = std::move(def);
-    return std::make_unique<AstNode>(std::move(stmt));
+    return util::makeDeep<AstNode>(std::move(stmt));
 }
 
 // ---------------------------------------------------------------------------
@@ -330,7 +330,7 @@ struct LetNode {
 };
 
 inline AstNodePtr makeLetNode(LetNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +351,7 @@ struct ColorNode {
 };
 
 inline AstNodePtr makeColorNode(ColorNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -369,7 +369,7 @@ struct OffsetNode {
 };
 
 inline AstNodePtr makeOffset(OffsetNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // ---------------------------------------------------------------------------
@@ -387,7 +387,7 @@ struct ProjectionNode {
 };
 
 inline AstNodePtr makeProjection(ProjectionNode n) {
-    return std::make_unique<AstNode>(std::move(n));
+    return util::makeDeep<AstNode>(std::move(n));
 }
 
 // The Modifier bitmask (# % ! *) in effect on this node, regardless of

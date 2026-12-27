@@ -174,56 +174,39 @@ class CsgEvaluator {
     // definition, an `if` with no branch to take, an echo()/assert() with
     // nothing instantiated inside. Only intersection(), intersection_for() and
     // difference() care: see isEmptyOperand().
-    CsgNodePtr evalNode(const chisel::lang::AstNode& node, const glm::mat4& xform,
-                        const ColorAttr& color, bool* instantiated = nullptr);
-    CsgNodePtr evalPrimitive(const chisel::lang::PrimitiveNode& p, const glm::mat4& xform,
-                             const ColorAttr& color);
-    CsgNodePtr evalBoolean(const chisel::lang::BooleanNode& b, const glm::mat4& xform,
-                           const ColorAttr& color);
-    CsgNodePtr evalTransform(const chisel::lang::TransformNode& t, const glm::mat4& xform,
-                             const ColorAttr& color);
+    CsgNodePtr evalNode(const chisel::lang::AstNode& node, const ColorAttr& color,
+                        bool* instantiated = nullptr);
+    CsgNodePtr evalPrimitive(const chisel::lang::PrimitiveNode& p, const ColorAttr& color);
+    CsgNodePtr evalBoolean(const chisel::lang::BooleanNode& b, const ColorAttr& color);
+    CsgNodePtr evalTransform(const chisel::lang::TransformNode& t, const ColorAttr& color);
     // The `instantiated` out-parameters below are evalNode()'s.
-    CsgNodePtr evalIf(const chisel::lang::IfNode& n, const glm::mat4& xform,
-                      const ColorAttr& color, bool& instantiated);
+    CsgNodePtr evalIf(const chisel::lang::IfNode& n, const ColorAttr& color, bool& instantiated);
     // Evaluates nodes in a child scope and unions whatever geometry they
     // produce (nullptr if none) — used for if/else branches and for the
     // children of echo()/assert(). anyInstantiated is set to whether at
     // least one of the nodes was instantiated.
     CsgNodePtr evalChildGroup(const std::vector<chisel::lang::AstNodePtr>& nodes,
-                              const glm::mat4& xform, const ColorAttr& color,
-                              bool& anyInstantiated);
-    CsgNodePtr evalFor(const chisel::lang::ForNode& n, const glm::mat4& xform,
-                       const ColorAttr& color);
-    CsgNodePtr evalEchoOrAssert(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
-                                const ColorAttr& color, bool& instantiated);
-    CsgNodePtr evalGroup(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
-                         const ColorAttr& color);
-    CsgNodePtr evalModuleCall(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
-                              const ColorAttr& color, bool& instantiated);
-    CsgNodePtr evalChildren(const chisel::lang::ModuleCallNode& n, const glm::mat4& xform,
-                            const ColorAttr& color, bool& instantiated);
-    CsgNodePtr evalExtrusion(const chisel::lang::ExtrusionNode& e, const glm::mat4& xform,
-                             const ColorAttr& color);
-    CsgNodePtr evalLet(const chisel::lang::LetNode& n, const glm::mat4& xform,
-                       const ColorAttr& color);
-    CsgNodePtr evalColor(const chisel::lang::ColorNode& n, const glm::mat4& xform,
-                         const ColorAttr& color);
-    CsgNodePtr evalOffset(const chisel::lang::OffsetNode& n, const glm::mat4& xform,
-                          const ColorAttr& color);
-    CsgNodePtr evalProjection(const chisel::lang::ProjectionNode& n, const glm::mat4& xform,
-                              const ColorAttr& color);
-    CsgNodePtr evalImport(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,
-                          const ColorAttr& color);
-    CsgNodePtr evalSurface(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,
-                           const ColorAttr& color);
+                              const ColorAttr& color, bool& anyInstantiated);
+    CsgNodePtr evalFor(const chisel::lang::ForNode& n, const ColorAttr& color);
+    CsgNodePtr evalEchoOrAssert(const chisel::lang::ModuleCallNode& n, const ColorAttr& color,
+                                bool& instantiated);
+    CsgNodePtr evalGroup(const chisel::lang::ModuleCallNode& n, const ColorAttr& color);
+    CsgNodePtr evalModuleCall(const chisel::lang::ModuleCallNode& n, const ColorAttr& color,
+                              bool& instantiated);
+    CsgNodePtr evalChildren(const chisel::lang::ModuleCallNode& n, const ColorAttr& color,
+                            bool& instantiated);
+    CsgNodePtr evalExtrusion(const chisel::lang::ExtrusionNode& e, const ColorAttr& color);
+    CsgNodePtr evalLet(const chisel::lang::LetNode& n, const ColorAttr& color);
+    CsgNodePtr evalColor(const chisel::lang::ColorNode& n, const ColorAttr& color);
+    CsgNodePtr evalOffset(const chisel::lang::OffsetNode& n, const ColorAttr& color);
+    CsgNodePtr evalProjection(const chisel::lang::ProjectionNode& n, const ColorAttr& color);
+    CsgNodePtr evalImport(const chisel::lang::ModuleCallNode& call, const ColorAttr& color);
+    CsgNodePtr evalSurface(const chisel::lang::ModuleCallNode& call, const ColorAttr& color);
     std::filesystem::path findFont(const chisel::lang::ModuleCallNode& call,
                                    const std::string& font);
-    CsgNodePtr evalText(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,
-                        const ColorAttr& color);
-    CsgNodePtr evalPolyhedron(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,
-                              const ColorAttr& color);
-    CsgNodePtr evalResize(const chisel::lang::ModuleCallNode& call, const glm::mat4& xform,
-                          const ColorAttr& color);
+    CsgNodePtr evalText(const chisel::lang::ModuleCallNode& call, const ColorAttr& color);
+    CsgNodePtr evalPolyhedron(const chisel::lang::ModuleCallNode& call, const ColorAttr& color);
+    CsgNodePtr evalResize(const chisel::lang::ModuleCallNode& call, const ColorAttr& color);
 
     // Shared by evalImport()/evalSurface(): pushes an error Diagnostic (if a
     // scene is being built) at the given source location.
@@ -260,7 +243,7 @@ class CsgEvaluator {
     CsgNodePtr importOutlines(const std::filesystem::path& path, OutlineArgs args,
                               const std::unordered_map<std::string, double>& resolution,
                               const chisel::lang::SourceLoc& loc, const std::string& call,
-                              const glm::mat4& xform, const ColorAttr& color);
+                              const ColorAttr& color);
 
     // Arguments that must be numbers. undef is the same as not giving the argument
     // at all, so that a module can pass on parameters that it didn't get. For any
@@ -273,7 +256,7 @@ class CsgEvaluator {
     std::optional<std::array<double, 3>> vectorArg(const chisel::lang::Value& v,
                                                    const chisel::lang::SourceLoc& loc,
                                                    const std::string& what, double missing) const;
-    glm::mat4 matrixArg(const chisel::lang::Value& v, const chisel::lang::SourceLoc& loc) const;
+    glm::dmat4 matrixArg(const chisel::lang::Value& v, const chisel::lang::SourceLoc& loc) const;
     void warnUnusable(const chisel::lang::SourceLoc& loc, std::string msg) const;
 
     // Sets the points and paths of a polygon(). Returns false, after a warning, if they
@@ -285,7 +268,7 @@ class CsgEvaluator {
     void warnAbout2D(const std::vector<CsgNodePtr>& roots,
                      const std::vector<chisel::lang::SourceLoc>& locs);
 
-    glm::mat4 makeMatrix(const chisel::lang::TransformNode& t) const;
+    glm::dmat4 makeMatrix(const chisel::lang::TransformNode& t) const;
     bool resolveColor(const chisel::lang::Value& c, glm::vec4& out) const;
 };
 

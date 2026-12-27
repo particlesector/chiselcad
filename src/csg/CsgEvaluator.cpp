@@ -7,6 +7,7 @@
 #include "import/TextLoader.h"
 #include "import/ThreeMfLoader.h"
 #include "Resolution.h"
+#include "Transforms.h"
 #include "util/Numeric.h"
 #include "util/PathSuffix.h"
 #include "util/PathUtf8.h"
@@ -17,11 +18,13 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -29,10 +32,8 @@ namespace chisel::csg {
 
 using namespace chisel::lang;
 
-static constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;
-
-// Whether the value can be used as a coordinate. Manifold and the matrices work with
-// floats, in which a large double is infinite.
+// Whether the value can be used as a coordinate. Those shown on the screen are floats, in
+// which a large double is infinite.
 static bool isUsable(double v) {
     return std::fabs(v) <= static_cast<double>(std::numeric_limits<float>::max());
 }
@@ -47,6 +48,31 @@ static std::string describeUnusable(const Value& v) {
     if (v.isNumber() && !isUsable(v))
         return std::isnan(v.asNumber()) ? "nan" : "a number that is too large";
     return typeName(v);
+}
+
+// The coordinates of a file as the script would have them: 1.1f isn't 1.1, so that a part
+// moved by 1.1 wouldn't fit the imported one exactly. The shortest number that gives the
+// same float does.
+static double toDouble(float v) {
+    char text[32];
+    const auto end = std::to_chars(std::begin(text), std::end(text), v).ptr;
+    double out = v;
+    std::from_chars(std::begin(text), end, out);
+    return out;
+}
+static std::vector<glm::dvec2> toDoubles(const std::vector<glm::vec2>& points) {
+    std::vector<glm::dvec2> out;
+    out.reserve(points.size());
+    for (const auto& p : points)
+        out.emplace_back(toDouble(p.x), toDouble(p.y));
+    return out;
+}
+static std::vector<glm::dvec3> toDoubles(const std::vector<glm::vec3>& points) {
+    std::vector<glm::dvec3> out;
+    out.reserve(points.size());
+    for (const auto& p : points)
+        out.emplace_back(toDouble(p.x), toDouble(p.y), toDouble(p.z));
+    return out;
 }
 
 // The 2D formats of import()
@@ -112,11 +138,10 @@ CsgScene CsgEvaluator::evaluate(const ParseResult& result, Interpreter& interp) 
     interp.setVar("$fs", Value::fromNumber(scene.globalFs));
     interp.setVar("$fa", Value::fromNumber(scene.globalFa));
 
-    const glm::mat4 identity{1.0f};
     const ColorAttr noColor{};
     std::vector<SourceLoc> rootLocs;
     for (const auto& root : result.roots) {
-        if (auto node = evalNode(*root, identity, noColor)) {
+        if (auto node = evalNode(*root, noColor)) {
             scene.roots.push_back(std::move(node));
             rootLocs.push_back(std::visit([](const auto& n) { return n.loc; }, *root));
         }
@@ -366,8 +391,7 @@ static bool isEchoOrAssert(const ModuleCallNode& call) {
 // ---------------------------------------------------------------------------
 // Node dispatch
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
-                                  const ColorAttr& color, bool* instantiated) {
+CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const ColorAttr& color, bool* instantiated) {
     if (instantiated)
         *instantiated = false;
 
@@ -403,30 +427,30 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
         [&](const auto& n) -> CsgNodePtr {
             using T = std::decay_t<decltype(n)>;
             if constexpr (std::is_same_v<T, PrimitiveNode>)
-                return evalPrimitive(n, xform, color);
+                return evalPrimitive(n, color);
             else if constexpr (std::is_same_v<T, BooleanNode>)
-                return evalBoolean(n, xform, color);
+                return evalBoolean(n, color);
             else if constexpr (std::is_same_v<T, TransformNode>)
-                return evalTransform(n, xform, color);
+                return evalTransform(n, color);
             else if constexpr (std::is_same_v<T, IfNode>)
-                return evalIf(n, xform, color, didInstantiate);
+                return evalIf(n, color, didInstantiate);
             else if constexpr (std::is_same_v<T, ForNode>)
-                return evalFor(n, xform, color);
+                return evalFor(n, color);
             else if constexpr (std::is_same_v<T, ModuleCallNode>)
-                return isEchoOrAssert(n) ? evalEchoOrAssert(n, xform, color, didInstantiate)
+                return isEchoOrAssert(n) ? evalEchoOrAssert(n, color, didInstantiate)
                        : n.isBuiltin && n.name == "group"
-                           ? evalGroup(n, xform, color)
-                           : evalModuleCall(n, xform, color, didInstantiate);
+                           ? evalGroup(n, color)
+                           : evalModuleCall(n, color, didInstantiate);
             else if constexpr (std::is_same_v<T, ExtrusionNode>)
-                return evalExtrusion(n, xform, color);
+                return evalExtrusion(n, color);
             else if constexpr (std::is_same_v<T, LetNode>)
-                return evalLet(n, xform, color);
+                return evalLet(n, color);
             else if constexpr (std::is_same_v<T, ColorNode>)
-                return evalColor(n, xform, color);
+                return evalColor(n, color);
             else if constexpr (std::is_same_v<T, OffsetNode>)
-                return evalOffset(n, xform, color);
+                return evalOffset(n, color);
             else if constexpr (std::is_same_v<T, ProjectionNode>)
-                return evalProjection(n, xform, color);
+                return evalProjection(n, color);
             else if constexpr (std::is_same_v<T, AssignStmt> ||
                                std::is_same_v<T, LocalModuleDefStmt> ||
                                std::is_same_v<T, LocalFunctionDefStmt>) {
@@ -471,7 +495,8 @@ CsgNodePtr CsgEvaluator::evalNode(const AstNode& node, const glm::mat4& xform,
     // '!' (root/show-only): stash this fully-evaluated subtree; evaluate()
     // swaps it in for the whole scene once the entire tree has been walked.
     if (mods & ModRoot) {
-        m_rootOnlyNodes.push_back(result);
+        // A copy, because transforms are applied to this one and to the scene's
+        m_rootOnlyNodes.push_back(copyNode(*result));
         m_rootOnlyLocs.push_back(std::visit([](const auto& n) { return n.loc; }, node));
     }
 
@@ -510,10 +535,8 @@ static const char* shapeName(PrimitiveNode::Kind kind) {
     return "";
 }
 
-CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const glm::mat4& xform,
-                                       const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalPrimitive(const PrimitiveNode& p, const ColorAttr& color) {
     CsgLeaf leaf;
-    leaf.transform = xform;
     leaf.color = color;
 
     auto param = [&](const char* name) -> Value {
@@ -695,8 +718,7 @@ bool CsgEvaluator::resolvePolygon(const Value& points, const Value& paths, const
         if (std::max(std::fabs(pt.asVec()[0].asNumber()), std::fabs(pt.asVec()[1].asNumber())) >
             kMaxCoordinate)
             return fail("the coordinates of a point must not be larger than 1e10");
-        leaf.polyPoints.push_back({static_cast<float>(pt.asVec()[0].asNumber()),
-                                   static_cast<float>(pt.asVec()[1].asNumber())});
+        leaf.polyPoints.push_back({pt.asVec()[0].asNumber(), pt.asVec()[1].asNumber()});
     }
 
     // Without any paths, the points are the only one.
@@ -739,7 +761,7 @@ bool CsgEvaluator::resolvePolygon(const Value& points, const Value& paths, const
 }
 
 // ---------------------------------------------------------------------------
-// Boolean — preserve the tree structure, pass xform down to children
+// Boolean — preserve the tree structure
 // ---------------------------------------------------------------------------
 // Whether a child for which evalNode() returned nullptr still counts as an
 // operand, just an empty one.
@@ -753,36 +775,28 @@ static bool isEmptyOperand(const AstNode& child, bool instantiated) {
     return instantiated && !(astModifiers(child) & ModBackground);
 }
 
-CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xform,
-                                     const ColorAttr& color) {
-    CsgBoolean bnode;
-    bnode.color = color;
-    switch (b.op) {
+static CsgBoolean::Op operationOf(BooleanNode::Op op) {
+    switch (op) {
     case BooleanNode::Op::Union:
-        bnode.op = CsgBoolean::Op::Union;
-        break;
+        return CsgBoolean::Op::Union;
     case BooleanNode::Op::Difference:
-        bnode.op = CsgBoolean::Op::Difference;
-        break;
+        return CsgBoolean::Op::Difference;
     case BooleanNode::Op::Intersection:
-        bnode.op = CsgBoolean::Op::Intersection;
-        break;
+        return CsgBoolean::Op::Intersection;
     case BooleanNode::Op::Hull:
-        bnode.op = CsgBoolean::Op::Hull;
-        break;
+        return CsgBoolean::Op::Hull;
     case BooleanNode::Op::Minkowski:
-        bnode.op = CsgBoolean::Op::Minkowski;
-        break;
+        return CsgBoolean::Op::Minkowski;
     }
+    return CsgBoolean::Op::Union;
+}
 
-    const bool isLocalSpaceOp =
-        (bnode.op == CsgBoolean::Op::Hull || bnode.op == CsgBoolean::Op::Minkowski);
-    const glm::mat4 childXform = isLocalSpaceOp ? glm::mat4{1.0f} : xform;
-    if (isLocalSpaceOp)
-        bnode.transform = xform;
-
+CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const ColorAttr& color) {
+    const CsgBoolean::Op op = operationOf(b.op);
+    const bool usesSpecials = op == CsgBoolean::Op::Hull || op == CsgBoolean::Op::Minkowski;
+    std::vector<CsgNodePtr> children;
     const auto scope = m_interp->enterScope();
-    enterBlock(b.children, isLocalSpaceOp ? evalSpecials(b.args) : Specials{});
+    enterBlock(b.children, usesSpecials ? evalSpecials(b.args) : Specials{});
     // A child that produces no geometry (e.g. `render();`, `group();` or a
     // module that draws nothing) evaluates to nullptr. For union(), hull()
     // and later operands of difference(), leaving it out changes nothing. But
@@ -793,11 +807,11 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
     bool isEmpty = false;
     for (const auto& child : b.children) {
         bool instantiated = false;
-        if (auto c = evalNode(*child, childXform, color, &instantiated)) {
-            bnode.children.push_back(std::move(c));
+        if (auto c = evalNode(*child, color, &instantiated)) {
+            children.push_back(std::move(c));
         } else if (isEmptyOperand(*child, instantiated)) {
-            isEmpty = isEmpty || bnode.op == CsgBoolean::Op::Intersection ||
-                      (bnode.op == CsgBoolean::Op::Difference && isFirst);
+            isEmpty = isEmpty || op == CsgBoolean::Op::Intersection ||
+                      (op == CsgBoolean::Op::Difference && isFirst);
         } else {
             continue;
         }
@@ -805,35 +819,42 @@ CsgNodePtr CsgEvaluator::evalBoolean(const BooleanNode& b, const glm::mat4& xfor
     }
     if (isEmpty)
         return nullptr;
-    return makeBoolean(std::move(bnode));
+    return combineNodes(op, std::move(children), color);
 }
 
 // ---------------------------------------------------------------------------
-// Transform — resolve the vec expression, multiply into the accumulated matrix
+// Transform — resolve the vec expression, apply it to the children's union
+//
+// The union comes first, so that the children still fit together exactly:
+// rounding errors would leave gaps and thin walls between them.
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalTransform(const TransformNode& t, const glm::mat4& xform,
-                                       const ColorAttr& color) {
-    const glm::mat4 combined = xform * makeMatrix(t);
+CsgNodePtr CsgEvaluator::evalTransform(const TransformNode& t, const ColorAttr& color) {
+    const glm::dmat4 matrix = makeMatrix(t);
+    // The nodes with '%' and '!' in the children aren't part of the union.
+    const std::size_t firstBackground = m_scene ? m_scene->backgroundRoots.size() : 0;
+    const std::size_t firstRootOnly = m_rootOnlyNodes.size();
 
     std::vector<CsgNodePtr> children;
     children.reserve(t.children.size());
     const auto scope = m_interp->enterScope();
     enterBlock(t.children, evalSpecials(t.args));
     for (const auto& child : t.children) {
-        if (auto c = evalNode(*child, combined, color))
+        if (auto c = evalNode(*child, color))
             children.push_back(std::move(c));
     }
 
-    if (children.empty())
-        return nullptr;
-    if (children.size() == 1)
-        return children[0];
-
-    CsgBoolean u;
-    u.op = CsgBoolean::Op::Union;
-    u.color = color;
-    u.children = std::move(children);
-    return makeBoolean(std::move(u));
+    CsgNodePtr result = groupNodes(std::move(children), color);
+    const auto apply = [&](const CsgNodePtr& node) {
+        transformOf(*node) = matrix * transformOf(*node);
+    };
+    if (result)
+        apply(result);
+    if (m_scene)
+        for (std::size_t i = firstBackground; i < m_scene->backgroundRoots.size(); ++i)
+            apply(m_scene->backgroundRoots[i]);
+    for (std::size_t i = firstRootOnly; i < m_rootOnlyNodes.size(); ++i)
+        apply(m_rootOnlyNodes[i]);
+    return result;
 }
 
 static const char* transformName(TransformNode::Kind kind) {
@@ -854,8 +875,8 @@ static const char* transformName(TransformNode::Kind kind) {
     return "";
 }
 
-glm::mat4 CsgEvaluator::matrixArg(const Value& value, const SourceLoc& loc) const {
-    const glm::mat4 identity{1.0f};
+glm::dmat4 CsgEvaluator::matrixArg(const Value& value, const SourceLoc& loc) const {
+    const glm::dmat4 identity{1.0};
     if (value.isUndef())
         return identity;
     auto fail = [&](const std::string& problem) {
@@ -883,14 +904,14 @@ glm::mat4 CsgEvaluator::matrixArg(const Value& value, const SourceLoc& loc) cons
 
     // The last element divides all the others. The rest of the last row has no effect.
     const double divisor = m[3][3];
-    glm::mat4 out = identity;
+    glm::dmat4 out = identity;
     for (std::size_t row = 0; row < 3; ++row)
         for (std::size_t col = 0; col < 4; ++col) {
             const double v = m[row][col] / divisor;
             if (!isUsable(v))
                 return fail("the last number of the matrix is a divisor and can't be 0");
             // glm's matrices have the column first
-            out[static_cast<int>(col)][static_cast<int>(row)] = static_cast<float>(v);
+            out[static_cast<int>(col)][static_cast<int>(row)] = v;
         }
     return out;
 }
@@ -899,10 +920,10 @@ glm::mat4 CsgEvaluator::matrixArg(const Value& value, const SourceLoc& loc) cons
 // Build the local transform matrix — evaluates the vec3 expression.
 // Rotation order: Z first, then Y, then X (OpenSCAD convention).
 // ---------------------------------------------------------------------------
-glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
+glm::dmat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
     // render() has no argument of its own — just an identity matrix.
     if (t.kind == TransformNode::Kind::Identity)
-        return glm::mat4{1.0f};
+        return glm::dmat4{1.0};
 
     // multmatrix(m) — m is a list of up to 4 rows of up to 4 numbers each
     // (OpenSCAD convention: missing trailing row defaults to [0,0,0,1],
@@ -935,82 +956,52 @@ glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
     }();
     const double vx = vec[0], vy = vec[1], vz = vec[2];
 
-    glm::mat4 m{1.0f};
+    glm::dmat4 m{1.0};
     switch (t.kind) {
 
     case TransformNode::Kind::Translate:
-        m = glm::translate(
-            m, glm::vec3(static_cast<float>(vx), static_cast<float>(vy), static_cast<float>(vz)));
+        m = glm::translate(m, glm::dvec3(vx, vy, vz));
         break;
 
     case TransformNode::Kind::Rotate: {
         if (rotVal.isVector()) {
-            // rotate([x,y,z]) (or a 1/2-element prefix of it) — XYZ Euler
-            // angles; 'v' is ignored here, matching real OpenSCAD ("when
-            // deg_a is an array, the 'v' argument is ignored").
-            float rx = static_cast<float>(vx * kDeg2Rad);
-            float ry = static_cast<float>(vy * kDeg2Rad);
-            float rz = static_cast<float>(vz * kDeg2Rad);
-            // Real OpenSCAD's rotate([x,y,z]) rotates about X, then Y, then
-            // Z, in that order — i.e. a point is transformed as
-            // Rz*(Ry*(Rx*p)), X innermost/first. glm::rotate(m, angle, axis)
-            // post-multiplies (m*R), so to build up that composed matrix
-            // (Rz*Ry*Rx) via successive post-multiplies from identity, the
-            // *calls* must happen in the reverse order (Z, then Y, then X) —
-            // confirmed against real OpenSCAD (docs/roadmap.md, issue #88's
-            // module-recursion.scad corpus mismatch): `rotate([40,0,0])` and
-            // `rotate([0,0,180])` alone each matched real OpenSCAD exactly,
-            // but `rotate([40,0,180])` (both axes at once) didn't — only a
-            // composition-order bug explains one-axis-at-a-time working
-            // while the combination doesn't. Applying the calls in this
-            // source order (rx, ry, rz) had been building Rx*Ry*Rz instead
-            // (Z innermost) — the reverse of OpenSCAD's own order.
-            m = glm::rotate(m, rz, glm::vec3(0.0f, 0.0f, 1.0f));
-            m = glm::rotate(m, ry, glm::vec3(0.0f, 1.0f, 0.0f));
-            m = glm::rotate(m, rx, glm::vec3(1.0f, 0.0f, 0.0f));
+            // rotate([x,y,z]) (or a 1/2-element prefix of it) — around x first,
+            // then y, then z, as in OpenSCAD. 'v' is ignored here, matching real
+            // OpenSCAD ("when deg_a is an array, the 'v' argument is ignored").
+            m = rotation(vz, {0.0, 0.0, 1.0}) * rotation(vy, {0.0, 1.0, 0.0}) *
+                rotation(vx, {1.0, 0.0, 0.0});
         } else {
             // rotate(a) / rotate(a, v) / rotate(a=..., v=...) / rotate() —
             // 'a' is a scalar angle in degrees (0 if absent or not a
             // number) around axis 'v' (default the Z axis if 'v' is absent
             // or degenerate), matching real OpenSCAD's
-            // angle_axis_degrees(a, v) path. A scalar-only rotate(angle)
-            // (no 'v') is the same rotation as the Z-axis case this used to
-            // hard-code, so existing scalar callers are unaffected.
+            // angle_axis_degrees(a, v) path.
             const double angle = vz;
-            glm::vec3 axis(0.0f, 0.0f, 1.0f);
+            glm::dvec3 axis(0.0, 0.0, 1.0);
             if (t.axis) {
                 if (const auto a3 =
                         vectorArg(m_interp->evaluate(*t.axis), t.loc, name + ": v", 0.0)) {
-                    const glm::vec3 candidate((*a3)[0], (*a3)[1], (*a3)[2]);
-                    if (glm::dot(candidate, candidate) > 1e-12f)
+                    const glm::dvec3 candidate((*a3)[0], (*a3)[1], (*a3)[2]);
+                    if (glm::dot(candidate, candidate) > 1e-12)
                         axis = candidate;
                 }
             }
-            m = glm::rotate(m, static_cast<float>(angle * kDeg2Rad), glm::normalize(axis));
+            m = rotation(angle, glm::normalize(axis));
         }
         break;
     }
 
     case TransformNode::Kind::Scale:
-        m = glm::scale(
-            m, glm::vec3(static_cast<float>(vx), static_cast<float>(vy), static_cast<float>(vz)));
+        m = glm::scale(m, glm::dvec3(vx, vy, vz));
         break;
 
     case TransformNode::Kind::Mirror: {
-        glm::vec3 n(static_cast<float>(vx), static_cast<float>(vy), static_cast<float>(vz));
-        float len2 = glm::dot(n, n);
-        if (len2 > 1e-12f) {
-            n /= std::sqrt(len2);
-            m[0][0] = 1.0f - 2.0f * n.x * n.x;
-            m[1][0] = -2.0f * n.x * n.y;
-            m[2][0] = -2.0f * n.x * n.z;
-            m[0][1] = -2.0f * n.y * n.x;
-            m[1][1] = 1.0f - 2.0f * n.y * n.y;
-            m[2][1] = -2.0f * n.y * n.z;
-            m[0][2] = -2.0f * n.z * n.x;
-            m[1][2] = -2.0f * n.z * n.y;
-            m[2][2] = 1.0f - 2.0f * n.z * n.z;
-        }
+        const glm::dvec3 n(vx, vy, vz);
+        const double len2 = glm::dot(n, n);
+        if (len2 > 1e-12)
+            for (int col = 0; col < 3; ++col)
+                for (int row = 0; row < 3; ++row)
+                    m[col][row] -= 2.0 * n[col] * n[row] / len2;
         break;
     }
 
@@ -1024,21 +1015,19 @@ glm::mat4 CsgEvaluator::makeMatrix(const TransformNode& t) const {
 // ---------------------------------------------------------------------------
 // if/else — evaluate condition, walk the live branch
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalIf(const IfNode& node, const glm::mat4& xform,
-                                const ColorAttr& color, bool& instantiated) {
+CsgNodePtr CsgEvaluator::evalIf(const IfNode& node, const ColorAttr& color, bool& instantiated) {
     const bool cond = bool(m_interp->evaluate(*node.condition));
     // Taking a branch is enough, even one with nothing in it (`if (true) {}`).
     instantiated = cond || node.hasElse;
     bool ignored = false;
-    return evalChildGroup(cond ? node.thenChildren : node.elseChildren, xform, color, ignored);
+    return evalChildGroup(cond ? node.thenChildren : node.elseChildren, color, ignored);
 }
 
 // ---------------------------------------------------------------------------
 // Child group — a block's children as one implicit union, in their own scope
 // ---------------------------------------------------------------------------
 CsgNodePtr CsgEvaluator::evalChildGroup(const std::vector<AstNodePtr>& nodes,
-                                        const glm::mat4& xform, const ColorAttr& color,
-                                        bool& anyInstantiated) {
+                                        const ColorAttr& color, bool& anyInstantiated) {
     anyInstantiated = false;
     std::vector<CsgNodePtr> children;
     children.reserve(nodes.size());
@@ -1046,28 +1035,18 @@ CsgNodePtr CsgEvaluator::evalChildGroup(const std::vector<AstNodePtr>& nodes,
     enterBlock(nodes);
     for (const auto& child : nodes) {
         bool instantiated = false;
-        if (auto c = evalNode(*child, xform, color, &instantiated))
+        if (auto c = evalNode(*child, color, &instantiated))
             children.push_back(std::move(c));
         anyInstantiated = anyInstantiated || instantiated;
     }
 
-    if (children.empty())
-        return nullptr;
-    if (children.size() == 1)
-        return children[0];
-
-    CsgBoolean u;
-    u.op = CsgBoolean::Op::Union;
-    u.color = color;
-    u.children = std::move(children);
-    return makeBoolean(std::move(u));
+    return groupNodes(std::move(children), color);
 }
 
 // ---------------------------------------------------------------------------
 // for — iterate range or list, union all child geometry
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
-                                 const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const ColorAttr& color) {
     // `for()` with no arguments at all (Parser::parseFor leaves node.clauses
     // empty in this case). Matches real OpenSCAD's builtin_for(), which
     // never instantiates the body when the module call's argument list is
@@ -1091,7 +1070,7 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
             enterBlock(node.children); // once per iteration
             for (const auto& child : node.children) {
                 bool instantiated = false;
-                if (auto c = evalNode(*child, xform, color, &instantiated))
+                if (auto c = evalNode(*child, color, &instantiated))
                     all.push_back(std::move(c));
                 else if (node.isIntersection && isEmptyOperand(*child, instantiated))
                     isEmpty = true; // but run the other iterations, for their side effects
@@ -1113,18 +1092,12 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
     };
     runClause(0);
 
-    if (isEmpty || all.empty())
+    if (isEmpty)
         return nullptr;
-    if (all.size() == 1)
-        return all[0];
-
-    CsgBoolean u;
     // intersection_for(...) combines every iteration's children with
     // Intersection instead of Union — otherwise identical to for().
-    u.op = node.isIntersection ? CsgBoolean::Op::Intersection : CsgBoolean::Op::Union;
-    u.color = color;
-    u.children = std::move(all);
-    return makeBoolean(std::move(u));
+    return groupNodes(std::move(all), color,
+                      node.isIntersection ? CsgBoolean::Op::Intersection : CsgBoolean::Op::Union);
 }
 
 // ---------------------------------------------------------------------------
@@ -1137,8 +1110,8 @@ CsgNodePtr CsgEvaluator::evalFor(const ForNode& node, const glm::mat4& xform,
 // frame out of the way: a recursive module may put several guards on every
 // level, and how deep it can go depends on the stack that a level takes.
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm::mat4& xform,
-                                          const ColorAttr& color, bool& instantiated) {
+CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const ColorAttr& color,
+                                          bool& instantiated) {
     CtxScope ctxScope(m_ctxStack, call);
     if (call.name == "echo")
         m_interp->runEcho(call.args);
@@ -1147,7 +1120,7 @@ CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm:
     // Checked here, rather than left to evalNode(), so that this call is
     // still on m_ctxStack and gets its own TRACE line.
     checkEvalAbort();
-    return m_aborted ? nullptr : evalChildGroup(call.children, xform, color, instantiated);
+    return m_aborted ? nullptr : evalChildGroup(call.children, color, instantiated);
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,37 +1129,36 @@ CsgNodePtr CsgEvaluator::evalEchoOrAssert(const ModuleCallNode& call, const glm:
 // OpenSCAD never evaluates the arguments, so $-variables among them have no
 // effect. Separate from evalModuleCall() for the same reason as above.
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalGroup(const ModuleCallNode& call, const glm::mat4& xform,
-                                   const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalGroup(const ModuleCallNode& call, const ColorAttr& color) {
     CtxScope ctxScope(m_ctxStack, call);
     // It's a geometry node even if none of its children are: an empty group
     // empties an intersection.
     bool anyInstantiated = false;
-    return evalChildGroup(call.children, xform, color, anyInstantiated);
+    return evalChildGroup(call.children, color, anyInstantiated);
 }
 
 // ---------------------------------------------------------------------------
 // Module call — bind args, evaluate body
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::mat4& xform,
-                                        const ColorAttr& color, bool& instantiated) {
+CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const ColorAttr& color,
+                                        bool& instantiated) {
     // Covers every call this function handles (children(), every other
     // builtin, every user module).
     CtxScope ctxScope(m_ctxStack, call);
 
     if (call.isBuiltin) {
         if (call.name == "children" || call.name == "child")
-            return evalChildren(call, xform, color, instantiated);
+            return evalChildren(call, color, instantiated);
         if (call.name == "import")
-            return evalImport(call, xform, color);
+            return evalImport(call, color);
         if (call.name == "surface")
-            return evalSurface(call, xform, color);
+            return evalSurface(call, color);
         if (call.name == "text")
-            return evalText(call, xform, color);
+            return evalText(call, color);
         if (call.name == "polyhedron")
-            return evalPolyhedron(call, xform, color);
+            return evalPolyhedron(call, color);
         if (call.name == "resize")
-            return evalResize(call, xform, color);
+            return evalResize(call, color);
     }
 
     const auto callee = m_interp->findModule(call.name);
@@ -1283,23 +1255,14 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
     std::vector<CsgNodePtr> all;
     enterBlock(def.body); // after the local functions, which its assignments may call
     for (const auto& child : def.body) {
-        if (auto c = evalNode(*child, xform, color))
+        if (auto c = evalNode(*child, color))
             all.push_back(std::move(c));
     }
 
     m_interp->popModuleName();
     m_childrenStack.pop_back();
 
-    if (all.empty())
-        return nullptr;
-    if (all.size() == 1)
-        return all[0];
-
-    CsgBoolean u;
-    u.op = CsgBoolean::Op::Union;
-    u.color = color;
-    u.children = std::move(all);
-    return makeBoolean(std::move(u));
+    return groupNodes(std::move(all), color);
 }
 
 // ---------------------------------------------------------------------------
@@ -1310,8 +1273,8 @@ CsgNodePtr CsgEvaluator::evalModuleCall(const ModuleCallNode& call, const glm::m
 // child(i) is the deprecated form for a single child. Without an index, or with
 // one that isn't a number, it's the first.
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat4& xform,
-                                      const ColorAttr& color, bool& instantiated) {
+CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const ColorAttr& color,
+                                      bool& instantiated) {
     const bool isChild = call.name == "child";
     if (isChild)
         m_interp->warn(call.loc, "DEPRECATED: child() will be removed in future releases. Use "
@@ -1384,7 +1347,7 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
     if (call.args.empty() && !isChild) {
         // children() — evaluate all children
         for (const AstNode* child : activeChildren) {
-            if (auto c = evalNode(*child, xform, color))
+            if (auto c = evalNode(*child, color))
                 all.push_back(std::move(c));
         }
     } else {
@@ -1395,7 +1358,7 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
             instantiated = false;
         for (const std::size_t idx : indices) {
             const AstNode& child = *activeChildren[idx];
-            if (auto c = evalNode(child, xform, color, singleChild ? &instantiated : nullptr))
+            if (auto c = evalNode(child, color, singleChild ? &instantiated : nullptr))
                 all.push_back(std::move(c));
         }
     }
@@ -1403,27 +1366,16 @@ CsgNodePtr CsgEvaluator::evalChildren(const ModuleCallNode& call, const glm::mat
     // Restore the frame
     m_childrenStack.push_back(std::move(frame));
 
-    if (all.empty())
-        return nullptr;
-    if (all.size() == 1)
-        return std::move(all[0]);
-
-    CsgBoolean u;
-    u.op = CsgBoolean::Op::Union;
-    u.color = color;
-    u.children = std::move(all);
-    return makeBoolean(std::move(u));
+    return groupNodes(std::move(all), color);
 }
 
 // ---------------------------------------------------------------------------
 // Extrusion — build a CsgExtrusion from an ExtrusionNode
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& xform,
-                                       const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const ColorAttr& color) {
     CsgExtrusion ext;
     ext.kind = (e.kind == ExtrusionNode::Kind::Linear) ? CsgExtrusion::Kind::Linear
                                                        : CsgExtrusion::Kind::Rotate;
-    ext.transform = xform;
     ext.color = color;
 
     const Specials specials = evalSpecials(e.params);
@@ -1503,9 +1455,6 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
                 break;
             }
 
-    // Evaluate 2-D children in local space (identity xform)
-    // The outer xform is stored in ext.transform and applied to the final solid.
-    const glm::mat4 identity{1.0f};
     if (!file.empty()) {
         if (!e.children.empty())
             m_interp->warn(e.loc, call + ": the children are ignored because of the file");
@@ -1513,15 +1462,15 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
         if (path && !isOutlineFile(*path))
             reportEvalError(e.loc, call + ": file must be a .dxf or .svg file");
         else if (path)
-            if (auto outlines = importOutlines(*path, std::move(outlineArgs), ext.params, e.loc,
-                                               call, identity, color))
+            if (auto outlines =
+                    importOutlines(*path, std::move(outlineArgs), ext.params, e.loc, call, color))
                 ext.children.push_back(std::move(outlines));
         return makeExtrusion(std::move(ext));
     }
     const auto scope = m_interp->enterScope();
     enterBlock(e.children, specials);
     for (const auto& child : e.children) {
-        if (auto c = evalNode(*child, identity, color))
+        if (auto c = evalNode(*child, color))
             ext.children.push_back(std::move(c));
     }
 
@@ -1529,14 +1478,10 @@ CsgNodePtr CsgEvaluator::evalExtrusion(const ExtrusionNode& e, const glm::mat4& 
 }
 
 // ---------------------------------------------------------------------------
-// offset() — resolve r/delta/chamfer/$fn to doubles; children are evaluated
-// in local space (like extrusion/hull/minkowski) since offsetting isn't
-// equivariant under arbitrary per-child transforms.
+// offset() — resolve r/delta/chamfer/$fn to doubles
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
-                                    const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const ColorAttr& color) {
     CsgOffset off;
-    off.transform = xform;
     off.color = color;
 
     const Specials specials = evalSpecials(o.params);
@@ -1555,11 +1500,10 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
     if (!off.params.count("r") && !off.params.count("delta"))
         off.params["r"] = 1.0;
 
-    const glm::mat4 identity{1.0f};
     const auto scope = m_interp->enterScope();
     enterBlock(o.children, specials);
     for (const auto& child : o.children) {
-        if (auto c = evalNode(*child, identity, color))
+        if (auto c = evalNode(*child, color))
             off.children.push_back(std::move(c));
     }
 
@@ -1568,25 +1512,18 @@ CsgNodePtr CsgEvaluator::evalOffset(const OffsetNode& o, const glm::mat4& xform,
 
 // ---------------------------------------------------------------------------
 // projection() — resolve "cut" to a bool; children are 3-D geometry
-// evaluated in local space (their own translate/rotate/scale still apply,
-// but not whatever's wrapping the projection() call itself — that outer
-// transform is stored on the node and applied to the 2-D result instead,
-// same treatment as offset()/extrusion).
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalProjection(const ProjectionNode& p, const glm::mat4& xform,
-                                        const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalProjection(const ProjectionNode& p, const ColorAttr& color) {
     CsgProjection proj;
-    proj.transform = xform;
     proj.color = color;
 
     if (auto it = p.params.find("cut"); it != p.params.end())
         proj.cut = m_interp->evaluate(*it->second).isTrue();
 
-    const glm::mat4 identity{1.0f};
     const auto scope = m_interp->enterScope();
     enterBlock(p.children, evalSpecials(p.params));
     for (const auto& child : p.children) {
-        if (auto c = evalNode(*child, identity, color))
+        if (auto c = evalNode(*child, color))
             proj.children.push_back(std::move(c));
     }
 
@@ -1701,7 +1638,7 @@ bool CsgEvaluator::OutlineArgs::set(const std::string& name, const Value& v,
 CsgNodePtr CsgEvaluator::importOutlines(const std::filesystem::path& path, OutlineArgs args,
                                         const std::unordered_map<std::string, double>& resolution,
                                         const SourceLoc& loc, const std::string& call,
-                                        const glm::mat4& xform, const ColorAttr& color) {
+                                        const ColorAttr& color) {
     args.dxf.resolution = {resolution.at("$fn"), resolution.at("$fa"), resolution.at("$fs")};
     args.svg.resolution = args.dxf.resolution;
     io::RawPolygon2D poly = util::hasSuffixCI(path, ".dxf") ? io::loadDxfPaths(path, args.dxf)
@@ -1715,9 +1652,8 @@ CsgNodePtr CsgEvaluator::importOutlines(const std::filesystem::path& path, Outli
 
     CsgLeaf leaf;
     leaf.kind = CsgLeaf::Kind::Polygon2D;
-    leaf.transform = xform;
     leaf.color = color;
-    leaf.polyPoints = std::move(poly.points);
+    leaf.polyPoints = toDoubles(poly.points);
     leaf.polyPaths = std::move(poly.paths);
     return makeLeaf(std::move(leaf));
 }
@@ -1731,8 +1667,7 @@ CsgNodePtr CsgEvaluator::importOutlines(const std::filesystem::path& path, Outli
 // 2-D outline formats -> Polygon2D, matching OpenSCAD's own format-determines-dimension
 // behavior for import(). `layer=`, `origin=` and `scale=` are for DXF only, and `center=`
 // and `dpi=` for SVG; every other format ignores them, matching OpenSCAD 2021.01.
-CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4& xform,
-                                    const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const ColorAttr& color) {
     auto filePath = resolveFilePathArg(call, "import");
     if (!filePath)
         return nullptr;
@@ -1763,8 +1698,7 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
         }
         std::unordered_map<std::string, double> resolution;
         storeResolution(resolution, evalSpecials(call.args));
-        return importOutlines(*filePath, std::move(args), resolution, call.loc, "import()", xform,
-                              color);
+        return importOutlines(*filePath, std::move(args), resolution, call.loc, "import()", color);
     }
 
     std::vector<glm::vec3> positions;
@@ -1814,9 +1748,8 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
 
     CsgLeaf leaf;
     leaf.kind = CsgLeaf::Kind::Mesh;
-    leaf.transform = xform;
     leaf.color = color;
-    leaf.meshPositions = std::move(positions);
+    leaf.meshPositions = toDoubles(positions);
     leaf.meshIndices = std::move(indices);
     return makeLeaf(std::move(leaf));
 }
@@ -1834,8 +1767,7 @@ CsgNodePtr CsgEvaluator::evalImport(const ModuleCallNode& call, const glm::mat4&
 // always name them, and adding full positional-parameter-list binding for
 // one builtin isn't worth the complexity.
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalSurface(const ModuleCallNode& call, const glm::mat4& xform,
-                                     const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalSurface(const ModuleCallNode& call, const ColorAttr& color) {
     auto filePath = resolveFilePathArg(call, "surface");
     if (!filePath)
         return nullptr;
@@ -1859,9 +1791,8 @@ CsgNodePtr CsgEvaluator::evalSurface(const ModuleCallNode& call, const glm::mat4
 
     CsgLeaf leaf;
     leaf.kind = CsgLeaf::Kind::Mesh;
-    leaf.transform = xform;
     leaf.color = color;
-    leaf.meshPositions = std::move(mesh.positions);
+    leaf.meshPositions = toDoubles(mesh.positions);
     leaf.meshIndices = std::move(mesh.indices);
     return makeLeaf(std::move(leaf));
 }
@@ -1914,8 +1845,7 @@ std::filesystem::path CsgEvaluator::findFont(const ModuleCallNode& call, const s
 // `convexity` — see TextLoader.h for the full scope writeup (no ligatures/
 // bidi/complex-script shaping in this first cut).
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& xform,
-                                  const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const ColorAttr& color) {
     const lang::ExprNode* positional = nullptr;
     const lang::ExprNode* named = nullptr;
     for (const auto& arg : call.args) {
@@ -1986,9 +1916,8 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
 
     CsgLeaf leaf;
     leaf.kind = CsgLeaf::Kind::Polygon2D;
-    leaf.transform = xform;
     leaf.color = color;
-    leaf.polyPoints = std::move(outline.points);
+    leaf.polyPoints = toDoubles(outline.points);
     leaf.polyPaths = std::move(outline.paths);
     leaf.nonZeroFill = true;
     return makeLeaf(std::move(leaf));
@@ -2004,8 +1933,7 @@ CsgNodePtr CsgEvaluator::evalText(const ModuleCallNode& call, const glm::mat4& x
 // for the same argument). `convexity=` is accepted and discarded, like
 // surface()'s.
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::mat4& xform,
-                                        const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const ColorAttr& color) {
     const lang::ExprNode* pointsExpr = nullptr;
     const lang::ExprNode* facesExpr = nullptr;
     for (const auto& arg : call.args) {
@@ -2030,8 +1958,8 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
         reportEvalError(call.loc, "polyhedron(): points must be a vector of [x,y,z] points");
         return nullptr;
     }
-    std::vector<glm::vec3> positions;
-    positions.reserve(pointsVal.asVec().size());
+    std::vector<glm::dvec3> exact;
+    exact.reserve(pointsVal.asVec().size());
     for (const auto& pt : pointsVal.asVec()) {
         if (!pt.isVector() || pt.asVec().size() < 3) {
             reportEvalError(call.loc, "polyhedron(): each point must be an [x,y,z] vector");
@@ -2045,10 +1973,9 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
                                     describeUnusable(v[i]));
                 return nullptr;
             }
-        positions.push_back({static_cast<float>(v[0].asNumber()),
-                             static_cast<float>(v[1].asNumber()),
-                             static_cast<float>(v[2].asNumber())});
+        exact.push_back({v[0].asNumber(), v[1].asNumber(), v[2].asNumber()});
     }
+    const std::vector<glm::vec3> positions(exact.begin(), exact.end());
 
     Value facesVal = m_interp->evaluate(*facesExpr);
     if (!facesVal.isVector()) {
@@ -2098,9 +2025,8 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
 
     CsgLeaf leaf;
     leaf.kind = CsgLeaf::Kind::Polyhedron;
-    leaf.transform = xform;
     leaf.color = color;
-    leaf.meshPositions = std::move(positions);
+    leaf.meshPositions = std::move(exact);
     leaf.meshIndices = std::move(indices);
     return makeLeaf(std::move(leaf));
 }
@@ -2111,14 +2037,10 @@ CsgNodePtr CsgEvaluator::evalPolyhedron(const ModuleCallNode& call, const glm::m
 // the tessellated bounding box of its children, which only exists once
 // MeshEvaluator has an actual Manifold to measure — so this only resolves
 // newsize/auto here and defers the bbox-driven scale computation to
-// MeshEvaluator::evalResize(). Children are evaluated in local space and the
-// outer transform stored separately, same treatment as offset()/
-// projection()/hull()/minkowski().
+// MeshEvaluator::evalResize().
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4& xform,
-                                    const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const ColorAttr& color) {
     CsgResize r;
-    r.transform = xform;
     r.color = color;
 
     const lang::ExprNode* newsizeExpr = nullptr;
@@ -2161,11 +2083,10 @@ CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4&
         }
     }
 
-    const glm::mat4 identity{1.0f};
     const auto scope = m_interp->enterScope();
     enterBlock(call.children, evalSpecials(call.args));
     for (const auto& child : call.children) {
-        if (auto c = evalNode(*child, identity, color))
+        if (auto c = evalNode(*child, color))
             r.children.push_back(std::move(c));
     }
 
@@ -2175,8 +2096,7 @@ CsgNodePtr CsgEvaluator::evalResize(const ModuleCallNode& call, const glm::mat4&
 // ---------------------------------------------------------------------------
 // let — bind variables in scope, evaluate children, restore
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalLet(const LetNode& node, const glm::mat4& xform,
-                                 const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalLet(const LetNode& node, const ColorAttr& color) {
     const auto scope = m_interp->enterScope();
     for (const auto& [name, valExpr] : node.bindings)
         m_interp->assignVar(name, *valExpr);
@@ -2184,20 +2104,11 @@ CsgNodePtr CsgEvaluator::evalLet(const LetNode& node, const glm::mat4& xform,
 
     std::vector<CsgNodePtr> all;
     for (const auto& child : node.children) {
-        if (auto c = evalNode(*child, xform, color))
+        if (auto c = evalNode(*child, color))
             all.push_back(std::move(c));
     }
 
-    if (all.empty())
-        return nullptr;
-    if (all.size() == 1)
-        return std::move(all[0]);
-
-    CsgBoolean u;
-    u.op = CsgBoolean::Op::Union;
-    u.color = color;
-    u.children = std::move(all);
-    return makeBoolean(std::move(u));
+    return groupNodes(std::move(all), color);
 }
 
 // ---------------------------------------------------------------------------
@@ -2205,8 +2116,7 @@ CsgNodePtr CsgEvaluator::evalLet(const LetNode& node, const glm::mat4& xform,
 // that overrides the inherited ColorAttr for this subtree only. A nested
 // color() further inside always wins over this one for its own children.
 // ---------------------------------------------------------------------------
-CsgNodePtr CsgEvaluator::evalColor(const ColorNode& node, const glm::mat4& xform,
-                                   const ColorAttr& color) {
+CsgNodePtr CsgEvaluator::evalColor(const ColorNode& node, const ColorAttr& color) {
     ColorAttr cur = color;
 
     if (node.colorExpr) {
@@ -2234,20 +2144,11 @@ CsgNodePtr CsgEvaluator::evalColor(const ColorNode& node, const glm::mat4& xform
     const auto scope = m_interp->enterScope();
     enterBlock(node.children, evalSpecials(node.args));
     for (const auto& child : node.children) {
-        if (auto c = evalNode(*child, xform, cur))
+        if (auto c = evalNode(*child, cur))
             children.push_back(std::move(c));
     }
 
-    if (children.empty())
-        return nullptr;
-    if (children.size() == 1)
-        return children[0];
-
-    CsgBoolean u;
-    u.op = CsgBoolean::Op::Union;
-    u.color = cur;
-    u.children = std::move(children);
-    return makeBoolean(std::move(u));
+    return groupNodes(std::move(children), cur);
 }
 
 // ---------------------------------------------------------------------------

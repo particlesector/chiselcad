@@ -1,10 +1,13 @@
 #include "Outlines.h"
 
+#include "Alignment.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <manifold/polygon.h>
+#include <numbers>
 #include <set>
 #include <utility>
 
@@ -57,53 +60,159 @@ CrossSection turnBack(const CrossSection& shape) {
 
 } // namespace
 
+double clipperScale(double largest) {
+    constexpr double kLargest = 1e5; // 1e13 for Clipper, which has integers of 64 bits
+    if (!(largest > 1e-200) || !std::isfinite(largest))
+        return 1.0;
+    // Larger ones aren't scaled down. Those that are too large for Clipper are an error.
+    return std::max(std::exp2(std::floor(std::log2(kLargest / largest))), 1.0);
+}
+
+double largestCoordinate(const CrossSection& shape) {
+    return shape.IsEmpty() ? 0.0 : shape.Bounds().Scale();
+}
+
 CrossSection makeCrossSection(const manifold::Polygons& contours, CrossSection::FillRule fillRule) {
     EdgeCount edges;
     edges.add(contours);
-    if (!edges.shouldTurn())
-        return CrossSection(contours, fillRule);
-    manifold::Polygons turned = contours;
-    for (auto& contour : turned)
+    if (edges.points == 0)
+        return {};
+    const double scale = clipperScale(std::max({std::fabs(edges.min.x), std::fabs(edges.min.y),
+                                                std::fabs(edges.max.x), std::fabs(edges.max.y)}));
+    const bool isTurned = edges.shouldTurn();
+    manifold::Polygons scaled = contours;
+    for (auto& contour : scaled)
         for (vec2& p : contour)
-            p = {-p.y, p.x};
-    return turnBack(CrossSection(turned, fillRule));
+            p = isTurned ? vec2(-p.y, p.x) * scale : p * scale;
+    const CrossSection result = CrossSection(scaled, fillRule).Scale(vec2(1.0 / scale));
+    return isTurned ? turnBack(result) : result;
+}
+
+// Makes coordinates that only differ by a rounding error the same. See Solids.cpp.
+static void align(std::vector<CrossSection>& shapes, double largest) {
+    std::vector<manifold::Polygons> outlines;
+    std::vector<Alignment::Coordinate> x, y;
+    for (const auto& shape : shapes) {
+        outlines.push_back(shape.ToPolygons());
+        for (const auto& outline : outlines.back())
+            for (const vec2& p : outline) {
+                x.push_back({p.x, outlines.size()});
+                y.push_back({p.y, outlines.size()});
+            }
+    }
+    const Alignment alignedX(std::move(x), largest), alignedY(std::move(y), largest);
+    if (!alignedX.isNeeded() && !alignedY.isNeeded())
+        return;
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+        bool changes = false;
+        for (auto& outline : outlines[i])
+            for (vec2& p : outline) {
+                const vec2 moved(alignedX(p.x), alignedY(p.y));
+                changes = changes || moved.x != p.x || moved.y != p.y;
+                p = moved;
+            }
+        if (changes)
+            shapes[i] = makeCrossSection(outlines[i], CrossSection::FillRule::Positive);
+    }
 }
 
 CrossSection combine(const std::vector<CrossSection>& shapes, manifold::OpType operation) {
     if (shapes.empty())
         return {};
-    const auto run = [operation](const std::vector<CrossSection>& all) {
-        // Also a single one, so that it's cleaned up
-        return all.size() == 1 ? CrossSection{} + all[0]
-                               : CrossSection::BatchBoolean(all, operation);
-    };
+    double largest = 0.0;
     std::size_t points = 0;
-    for (const auto& shape : shapes)
+    for (const auto& shape : shapes) {
+        largest = std::max(largest, largestCoordinate(shape));
         points += shape.NumVert();
-    if (points < kLargeOutline)
-        return run(shapes);
-
+    }
+    std::vector<CrossSection> all = shapes;
+    if (all.size() > 1)
+        align(all, largest);
     EdgeCount edges;
-    for (const auto& shape : shapes)
-        edges.add(shape.ToPolygons());
-    if (!edges.shouldTurn())
-        return run(shapes);
-    std::vector<CrossSection> turned;
-    turned.reserve(shapes.size());
-    for (const auto& shape : shapes)
-        turned.push_back(turn(shape));
-    return turnBack(run(turned));
+    if (points >= kLargeOutline)
+        for (const auto& shape : all)
+            edges.add(shape.ToPolygons());
+    const bool isTurned = edges.shouldTurn();
+    const double scale = clipperScale(largest);
+    for (auto& shape : all)
+        shape = (isTurned ? turn(shape) : shape).Scale(vec2(scale));
+    // Also a single one, so that it's cleaned up
+    const CrossSection result =
+        (all.size() == 1 ? CrossSection{} + all[0] : CrossSection::BatchBoolean(all, operation))
+            .Scale(vec2(1.0 / scale));
+    return isTurned ? turnBack(result) : result;
 }
 
-CrossSection withFastSweep(const CrossSection& shape,
-                           const std::function<CrossSection(const CrossSection&)>& operation) {
-    if (shape.NumVert() >= kLargeOutline) {
-        EdgeCount edges;
+CrossSection
+withFastSweep(const CrossSection& shape, double reach,
+              const std::function<CrossSection(const CrossSection&, double)>& operation) {
+    EdgeCount edges;
+    if (shape.NumVert() >= kLargeOutline)
         edges.add(shape.ToPolygons());
-        if (edges.shouldTurn())
-            return turnBack(operation(turn(shape)));
+    const bool isTurned = edges.shouldTurn();
+    const double scale = clipperScale(largestCoordinate(shape) + reach);
+    const CrossSection result =
+        operation((isTurned ? turn(shape) : shape).Scale(vec2(scale)), scale)
+            .Scale(vec2(1.0 / scale));
+    return isTurned ? turnBack(result) : result;
+}
+
+// Every edge is moved, and the gaps between them are filled with arcs at the corners. Where the
+// moved edges cross instead, the outline runs through the corner itself. The loops that it makes
+// there turn the other way round, so they're outside, as is all that shrinks to nothing.
+CrossSection offsetRound(const CrossSection& shape, double r, int segments) {
+    // In OpenSCAD, no arc is so coarse that it misses the circle by more than r / 4.
+    const double perCircle = std::max<double>(segments, std::numbers::pi / std::acos(0.75));
+    std::vector<vec2> turns; // by any number of segments
+    for (int i = 0; i < perCircle; ++i) {
+        const double angle = std::copysign(360.0 * i / perCircle, r);
+        turns.emplace_back(manifold::cosd(angle), manifold::sind(angle));
     }
-    return operation(shape);
+
+    manifold::Polygons outlines;
+    for (manifold::SimplePolygon corners : shape.ToPolygons()) {
+        const auto isSame = [](const vec2& p, const vec2& q) {
+            return p.x == q.x && p.y == q.y;
+        };
+        corners.erase(std::unique(corners.begin(), corners.end(), isSame), corners.end());
+        while (corners.size() > 1 && isSame(corners.front(), corners.back()))
+            corners.pop_back();
+        const std::size_t count = corners.size();
+        if (count < 3)
+            continue;
+        std::vector<vec2> normals; // of the edge from each corner to the next
+        for (std::size_t i = 0; i < count; ++i) {
+            const vec2 edge = corners[(i + 1) % count] - corners[i];
+            normals.push_back(vec2(edge.y, -edge.x) / std::hypot(edge.x, edge.y));
+        }
+
+        manifold::SimplePolygon& outline = outlines.emplace_back();
+        for (std::size_t i = 0; i < count; ++i) {
+            const vec2 corner = corners[i];
+            const vec2 before = normals[(i + count - 1) % count], after = normals[i];
+            const double sine = manifold::la::cross(before, after);
+            const double cosine = manifold::la::dot(before, after);
+            outline.push_back(corner + before * r);
+            if (sine * r < 0.0 && cosine > -0.999) {
+                outline.push_back(corner);
+            } else {
+                const double angle = std::fabs(std::atan2(sine, cosine));
+                // A half is rounded down, and is still one after rounding errors.
+                const double steps = angle / (2.0 * std::numbers::pi) * perCircle;
+                const auto last =
+                    static_cast<std::size_t>(std::max(std::ceil(steps - 0.5 - 1e-9), 1.0));
+                for (std::size_t step = 1; step < last; ++step) {
+                    const vec2 turn = turns[step];
+                    outline.push_back(corner + vec2(before.x * turn.x - before.y * turn.y,
+                                                    before.x * turn.y + before.y * turn.x) *
+                                                   r);
+                }
+            }
+            outline.push_back(corner + after * r);
+        }
+    }
+    return outlines.empty() ? CrossSection()
+                            : makeCrossSection(outlines, CrossSection::FillRule::Positive);
 }
 
 // ---------------------------------------------------------------------------

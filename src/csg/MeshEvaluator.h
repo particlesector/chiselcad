@@ -30,6 +30,10 @@ public:
     // Evaluate the full scene; returns one Manifold per root node.
     std::vector<manifold::Manifold> evaluate(const CsgScene& scene);
 
+    // The solids whose union is the model, without the background: the root nodes', after
+    // evaluate(). Those that are turned the same way are united already.
+    const std::vector<manifold::Manifold>& model() const { return m_model; }
+
     // Diagnostics raised during mesh evaluation itself (as opposed to CSG
     // evaluation, which reports through CsgScene::evalDiags) — e.g. a
     // rotate_extrude() profile crossing the rotation axis, or a nested
@@ -45,12 +49,17 @@ private:
     manifold::Manifold    evalBoolean(const CsgBoolean& b, const PrimitiveGen& gen);
     // Adds solids to `parts` whose union is the node's. Uniting them all at once is much
     // faster than one after the other, and what's done to one part leaves the others alone.
-    void addParts(const CsgNode& node, const PrimitiveGen& gen,
+    // `transform` is applied to them after the node's own.
+    void addParts(const CsgNode& node, const glm::dmat4& transform, const PrimitiveGen& gen,
                   std::vector<manifold::Manifold>& parts);
-    void addDifference(const CsgBoolean& b, const PrimitiveGen& gen,
+    // For a union or a difference
+    void addCombination(const CsgBoolean& b, const glm::dmat4& transform, const PrimitiveGen& gen,
+                        std::vector<manifold::Manifold>& parts);
+    // Here, it replaces the node's own.
+    void addDifference(const CsgBoolean& b, const glm::dmat4& transform, const PrimitiveGen& gen,
                        std::vector<manifold::Manifold>& parts);
     // The same for 2D shapes
-    void addShapes(const CsgNode& node, const PrimitiveGen& gen,
+    void addShapes(const CsgNode& node, const glm::dmat4& transform, const PrimitiveGen& gen,
                    std::vector<manifold::CrossSection>& shapes);
     // The union of the children, which can be 2D shapes or solids
     manifold::CrossSection uniteShapes(const std::vector<CsgNodePtr>& children,
@@ -64,7 +73,8 @@ private:
     // Whether an outline has too many points to be extruded, which is reported then.
     bool isTooLarge(const manifold::CrossSection& cs, const std::string& context);
     manifold::Manifold    evalResize(const CsgResize& r, const PrimitiveGen& gen);
-    manifold::CrossSection getChildCrossSection(const CsgNode& node, const PrimitiveGen& gen);
+    manifold::CrossSection getChildCrossSection(const CsgNode& node, const glm::dmat4& transform,
+                                                const PrimitiveGen& gen);
 
     // Manifold's boolean/transform/extrude/construction operations don't
     // throw on invalid input (e.g. a non-manifold imported mesh) — they
@@ -76,8 +86,13 @@ private:
     // geometry, so this doesn't discard it — it just makes the failure visible).
     manifold::Manifold checkStatus(manifold::Manifold m, const std::string& context);
 
+    // Meshes are shown and exported in single precision. A solid that doesn't fit is replaced
+    // by an empty one, with an error.
+    manifold::Manifold checkRange(manifold::Manifold m);
+
     MeshCache& m_cache;
     std::vector<chisel::lang::Diagnostic> m_diags;
+    std::vector<manifold::Manifold> m_model;
     std::size_t m_roundOffsets = 0; // how many offset(r = ...) there were so far
 };
 

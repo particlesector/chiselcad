@@ -1,8 +1,10 @@
 #include "MeshEvaluator.h"
-#include "Outlines.h"
 
 #include "Minkowski2D.h"
+#include "Outlines.h"
 #include "Resolution.h"
+#include "Solids.h"
+#include "Transforms.h"
 
 #include <algorithm>
 #include <array>
@@ -10,6 +12,7 @@
 #include <cstdio>
 #include <functional>
 #include <glm/glm.hpp>
+#include <limits>
 #include <manifold/polygon.h>
 #include <new>
 #include <numbers>
@@ -83,8 +86,8 @@ static std::string leafKey(const CsgLeaf& leaf, const PrimitiveGen& gen) {
         k += leaf.nonZeroFill ? "polygon2d-nonzero:" : "polygon2d:";
         std::size_t h = 0;
         for (const auto& pt : leaf.polyPoints) {
-            hashCombine(h, std::hash<float>{}(pt.x));
-            hashCombine(h, std::hash<float>{}(pt.y));
+            hashCombine(h, std::hash<double>{}(pt.x));
+            hashCombine(h, std::hash<double>{}(pt.y));
         }
         for (const auto& path : leaf.polyPaths)
             for (int idx : path)
@@ -102,9 +105,9 @@ static std::string leafKey(const CsgLeaf& leaf, const PrimitiveGen& gen) {
         k += (leaf.kind == CsgLeaf::Kind::Mesh) ? "mesh:" : "polyhedron:";
         std::size_t h = 0;
         for (const auto& pos : leaf.meshPositions) {
-            hashCombine(h, std::hash<float>{}(pos.x));
-            hashCombine(h, std::hash<float>{}(pos.y));
-            hashCombine(h, std::hash<float>{}(pos.z));
+            hashCombine(h, std::hash<double>{}(pos.x));
+            hashCombine(h, std::hash<double>{}(pos.y));
+            hashCombine(h, std::hash<double>{}(pos.z));
         }
         for (uint32_t idx : leaf.meshIndices)
             hashCombine(h, std::hash<uint32_t>{}(idx));
@@ -126,19 +129,19 @@ static std::string leafKey(const CsgLeaf& leaf, const PrimitiveGen& gen) {
     // Transform — 4 columns, each 4 rows
     for (int col = 0; col < 4; ++col)
         for (int row = 0; row < 4; ++row) {
-            k += fmtFloat(static_cast<double>(leaf.transform[col][row]));
+            k += fmtFloat(leaf.transform[col][row]);
             k += ',';
         }
     return k;
 }
 
 // ---------------------------------------------------------------------------
-// toAffine: glm::mat4 → manifold::mat3x4
+// toAffine: glm::dmat4 → manifold::mat3x4
 // Manifold::Transform expects manifold's own linalg type (mat3x4 = 3 rows,
-// 4 columns, column-major), not glm::mat4x3. We copy element-by-element to
+// 4 columns, column-major), not glm::dmat4x3. We copy element-by-element to
 // avoid any type punning. The homogeneous bottom row is dropped.
 // ---------------------------------------------------------------------------
-static manifold::mat3x4 toAffine(const glm::mat4& m) {
+static manifold::mat3x4 toAffine(const glm::dmat4& m) {
     manifold::mat3x4 r;
     for (int col = 0; col < 4; ++col)
         for (int row = 0; row < 3; ++row)
@@ -150,13 +153,25 @@ static manifold::mat3x4 toAffine(const glm::mat4& m) {
 // of a 4x4 world transform to a CrossSection. A no-op when transform is
 // identity, so callers can apply this unconditionally.
 static manifold::CrossSection apply2DTransform(manifold::CrossSection cs,
-                                                const glm::mat4& transform) {
-    if (transform == glm::mat4{1.0f}) return cs;
+                                               const glm::dmat4& transform) {
+    if (isIdentity(transform))
+        return cs;
     manifold::mat2x3 m2;
     m2[0][0] = transform[0][0]; m2[0][1] = transform[0][1];
     m2[1][0] = transform[1][0]; m2[1][1] = transform[1][1];
     m2[2][0] = transform[3][0]; m2[2][1] = transform[3][1];
     return cs.Transform(m2);
+}
+
+static manifold::Manifold transformed(const manifold::Manifold& solid,
+                                      const glm::dmat4& transform) {
+    if (isIdentity(transform))
+        return solid;
+    const manifold::Manifold out = solid.Transform(toAffine(transform));
+    // Manifold would put it off. If this is united with solids that it doesn't touch, the
+    // bounding box of the result is too large then: that of the turned box.
+    out.Status();
+    return out;
 }
 
 // Human-readable name for a Manifold::Error status, used in diagnostics.
@@ -204,10 +219,6 @@ static const char* booleanOpName(CsgBoolean::Op op) {
     return "boolean op";
 }
 
-static manifold::Manifold unite(const std::vector<manifold::Manifold>& solids) {
-    return manifold::Manifold::BatchBoolean(solids, manifold::OpType::Add);
-}
-
 // Extrudes a profile that is turned by `twist` degrees and scaled by `scaleTop` on the way
 // up, in this many steps.
 static manifold::Manifold extrude(const manifold::Polygons& polys, double height, int numSlices,
@@ -240,6 +251,18 @@ manifold::Manifold MeshEvaluator::checkStatus(manifold::Manifold m, const std::s
     return m;
 }
 
+manifold::Manifold MeshEvaluator::checkRange(manifold::Manifold m) {
+    constexpr double kMax = std::numeric_limits<float>::max();
+    if (m.IsEmpty() || m.BoundingBox().Scale() <= kMax)
+        return m;
+    chisel::lang::Diagnostic d;
+    d.level = chisel::lang::DiagLevel::Error;
+    d.message = "An object has coordinates that are too large to be shown or exported; rendered "
+                "as empty";
+    m_diags.push_back(std::move(d));
+    return {};
+}
+
 std::vector<manifold::Manifold> MeshEvaluator::evaluate(const CsgScene& scene) {
     PrimitiveGen gen;
     gen.globalFn           = scene.globalFn;
@@ -268,15 +291,53 @@ std::vector<manifold::Manifold> MeshEvaluator::evaluate(const CsgScene& scene) {
             result.emplace_back();
         }
     };
-    for (const auto& root : scene.roots)
-        add(*root, false);
-    for (const auto& root : scene.backgroundRoots)
+    // The rotation that a group has in common is applied last, so that its solids can be
+    // united before.
+    const auto groups = groupByRotation(scene.roots);
+    std::vector<const std::pair<std::size_t, glm::dmat4>*> inGroup(scene.roots.size(), nullptr);
+    for (const RotationGroup& group : groups)
+        for (const auto& member : group.members)
+            inGroup[member.first] = &member;
+    for (std::size_t i = 0; i < scene.roots.size(); ++i) {
+        if (!inGroup[i]) {
+            add(*scene.roots[i], false);
+            continue;
+        }
+        CsgNode turnedBack = *scene.roots[i];
+        transformOf(turnedBack) = inGroup[i]->second;
+        add(turnedBack, false);
+    }
+    m_model.clear();
+    for (std::size_t i = 0; i < result.size(); ++i)
+        if (!inGroup[i]) {
+            result[i] = checkRange(std::move(result[i]));
+            m_model.push_back(result[i]);
+        }
+    for (const RotationGroup& group : groups) {
+        std::vector<manifold::Manifold> solids;
+        for (const auto& [i, transform] : group.members) {
+            const manifold::Manifold solid = result[i];
+            result[i] = checkRange(transformed(solid, group.frame));
+            if (!result[i].IsEmpty())
+                solids.push_back(solid);
+        }
+        const auto united = uniteTouching(solids);
+        if (std::all_of(united.begin(), united.end(), [](const auto& solid) {
+                return solid.Status() == manifold::Manifold::Error::NoError;
+            }))
+            solids = united;
+        for (const auto& solid : solids)
+            m_model.push_back(transformed(solid, group.frame));
+    }
+    for (const auto& root : scene.backgroundRoots) {
         add(*root, true);
+        result.back() = checkRange(std::move(result.back()));
+    }
     return result;
 }
 
 manifold::Manifold MeshEvaluator::makePlate(const CsgNode& node, const PrimitiveGen& gen) {
-    const manifold::CrossSection cs = getChildCrossSection(node, gen);
+    const manifold::CrossSection cs = getChildCrossSection(node, glm::dmat4{1.0}, gen);
     if (cs.IsEmpty() || isTooLarge(cs, "2D shape"))
         return {};
     const auto size = cs.Bounds().Size();
@@ -304,13 +365,8 @@ manifold::Manifold MeshEvaluator::evalNode(const CsgNode& node, const PrimitiveG
 
 manifold::Manifold MeshEvaluator::evalLeaf(const CsgLeaf& leaf, const PrimitiveGen& gen) {
     const std::string key = leafKey(leaf, gen);
-    manifold::Manifold mesh = m_cache.getOrCompute(key, [&]() {
-        manifold::Manifold mesh = gen.generate(leaf);
-        // Apply the accumulated transform (mat4 → mat4x3 affine)
-        if (leaf.transform != glm::mat4{1.0f})
-            mesh = mesh.Transform(toAffine(leaf.transform));
-        return mesh;
-    });
+    manifold::Manifold mesh = m_cache.getOrCompute(
+        key, [&]() { return transformed(gen.generate(leaf), leaf.transform); });
     // Checked on every call (not just on a cache miss) so a status problem
     // is reported for every build that includes this leaf, not just the
     // first one that happened to compute it.
@@ -327,80 +383,104 @@ manifold::Manifold MeshEvaluator::evalBoolean(const CsgBoolean& b, const Primiti
         meshes.reserve(b.children.size());
         for (const auto& child : b.children)
             meshes.push_back(evalNode(*child, gen));
-        auto result = manifold::Manifold::Hull(meshes);
-        return checkStatus(result.Transform(toAffine(b.transform)), booleanOpName(b.op));
+        const auto result = hullOf(meshes);
+        return checkStatus(transformed(result, b.transform), booleanOpName(b.op));
     }
 
-    manifold::Manifold result;
-    if (b.op == CsgBoolean::Op::Union) {
-        result = uniteSolids(b.children, gen);
-    } else if (b.op == CsgBoolean::Op::Difference) {
+    if (b.op == CsgBoolean::Op::Union || b.op == CsgBoolean::Op::Difference) {
         std::vector<manifold::Manifold> parts;
-        addDifference(b, gen, parts);
-        result = unite(parts);
-    } else {
-        result = evalNode(*b.children[0], gen);
-        for (std::size_t i = 1; i < b.children.size(); ++i) {
-            const manifold::Manifold child = evalNode(*b.children[i], gen);
-            if (b.op == CsgBoolean::Op::Intersection)
-                result = result ^ child;
-            else
-                result = result.MinkowskiSum(child);
-        }
+        addCombination(b, glm::dmat4{1.0}, gen, parts);
+        return checkStatus(unite(parts), booleanOpName(b.op));
     }
 
-    // Minkowski is also a local-space op — apply the stored outer transform once
-    if (b.op == CsgBoolean::Op::Minkowski)
-        result = result.Transform(toAffine(b.transform));
-
-    return checkStatus(std::move(result), booleanOpName(b.op));
+    manifold::Manifold result = evalNode(*b.children[0], gen);
+    for (std::size_t i = 1; i < b.children.size(); ++i) {
+        const manifold::Manifold child = evalNode(*b.children[i], gen);
+        if (b.op == CsgBoolean::Op::Intersection)
+            result = intersect(result, child);
+        else
+            result = result.MinkowskiSum(child);
+    }
+    return checkStatus(transformed(std::move(result), b.transform), booleanOpName(b.op));
 }
 
-void MeshEvaluator::addParts(const CsgNode& node, const PrimitiveGen& gen,
-                             std::vector<manifold::Manifold>& parts) {
-    if (const auto* b = std::get_if<CsgBoolean>(&node)) {
-        if (b->op == CsgBoolean::Op::Union) {
-            for (const auto& child : b->children)
-                addParts(*child, gen, parts);
-            return;
-        }
-        if (b->op == CsgBoolean::Op::Difference) {
-            addDifference(*b, gen, parts);
-            return;
-        }
+// Whether the result of a boolean operation is moved, rather than what it combines. That's
+// exact, but each level unites all that's below it once more, which would take minutes if
+// there are thousands of them. So the parts of the highest ones are moved then.
+static bool isMovedAsOne(const CsgBoolean& b) {
+    constexpr int kMaxLevels = 100;
+    return !isIdentity(b.transform) && b.levels < kMaxLevels;
+}
+
+void MeshEvaluator::addParts(const CsgNode& node, const glm::dmat4& transform,
+                             const PrimitiveGen& gen, std::vector<manifold::Manifold>& parts) {
+    const auto* b = std::get_if<CsgBoolean>(&node);
+    if (b && (b->op == CsgBoolean::Op::Union || b->op == CsgBoolean::Op::Difference)) {
+        addCombination(*b, transform, gen, parts);
+        return;
     }
     manifold::Manifold solid = evalNode(node, gen);
     if (!solid.IsEmpty())
-        parts.push_back(std::move(solid));
+        parts.push_back(transformed(std::move(solid), transform));
 }
 
-void MeshEvaluator::addDifference(const CsgBoolean& b, const PrimitiveGen& gen,
-                                  std::vector<manifold::Manifold>& parts) {
+void MeshEvaluator::addCombination(const CsgBoolean& b, const glm::dmat4& transform,
+                                   const PrimitiveGen& gen,
+                                   std::vector<manifold::Manifold>& parts) {
+    const auto add = [&](const glm::dmat4& toParent, std::vector<manifold::Manifold>& out) {
+        if (b.op == CsgBoolean::Op::Difference) {
+            addDifference(b, toParent, gen, out);
+            return;
+        }
+        for (const auto& child : b.children)
+            addParts(*child, toParent, gen, out);
+    };
+    const glm::dmat4 toParent = transform * b.transform;
+    if (!isMovedAsOne(b)) {
+        add(toParent, parts);
+        return;
+    }
+    std::vector<manifold::Manifold> own;
+    add(glm::dmat4{1.0}, own);
+    for (auto& united : uniteTouching(own)) {
+        const manifold::Manifold solid = checkStatus(std::move(united), booleanOpName(b.op));
+        if (!solid.IsEmpty())
+            parts.push_back(transformed(solid, toParent));
+    }
+}
+
+void MeshEvaluator::addDifference(const CsgBoolean& b, const glm::dmat4& transform,
+                                  const PrimitiveGen& gen, std::vector<manifold::Manifold>& parts) {
     if (b.children.empty())
         return;
     // If something is cut from another difference, it can all be cut at once.
-    std::vector<const CsgBoolean*> levels{&b};
+    std::vector<std::pair<const CsgBoolean*, glm::dmat4>> levels{{&b, transform}};
     const CsgNode* base = nullptr;
+    glm::dmat4 toParent = transform; // from the base
     while (true) {
-        base = levels.back()->children[0].get();
+        base = levels.back().first->children[0].get();
         const auto* inner = std::get_if<CsgBoolean>(base);
-        while (inner && inner->op == CsgBoolean::Op::Union && inner->children.size() == 1) {
+        while (inner && inner->op == CsgBoolean::Op::Union && inner->children.size() == 1 &&
+               !isMovedAsOne(*inner)) {
+            toParent = toParent * inner->transform;
             base = inner->children[0].get();
             inner = std::get_if<CsgBoolean>(base);
         }
-        if (!inner || inner->op != CsgBoolean::Op::Difference || inner->children.empty())
+        if (!inner || inner->op != CsgBoolean::Op::Difference || inner->children.empty() ||
+            isMovedAsOne(*inner))
             break;
-        levels.push_back(inner);
+        toParent = toParent * inner->transform;
+        levels.emplace_back(inner, toParent);
     }
 
     // The parts of this difference are the ones from here on. All is evaluated in the order
     // of the script, for the messages.
     const auto first = static_cast<std::ptrdiff_t>(parts.size());
-    addParts(*base, gen, parts);
+    addParts(*base, toParent, gen, parts);
     std::vector<manifold::Manifold> cutters;
     for (auto level = levels.rbegin(); level != levels.rend(); ++level)
-        for (std::size_t i = 1; i < (*level)->children.size(); ++i)
-            addParts(*(*level)->children[i], gen, cutters);
+        for (std::size_t i = 1; i < level->first->children.size(); ++i)
+            addParts(*level->first->children[i], level->second, gen, cutters);
 
     // Only what they can touch has to be cut. The boxes are sorted from left to right, so
     // that not all of them have to be compared.
@@ -435,7 +515,8 @@ void MeshEvaluator::addDifference(const CsgBoolean& b, const PrimitiveGen& gen,
     cutters.erase(std::remove_if(cutters.begin(), cutters.end(),
                                  [&](const auto& cutter) { return !touches(cutter, solidBoxes); }),
                   cutters.end());
-    manifold::Manifold result = checkStatus(unite(solids) - unite(cutters), booleanOpName(b.op));
+    manifold::Manifold result =
+        checkStatus(subtract(unite(solids), unite(cutters)), booleanOpName(b.op));
     if (!result.IsEmpty())
         parts.push_back(std::move(result));
 }
@@ -444,26 +525,38 @@ manifold::Manifold MeshEvaluator::uniteSolids(const std::vector<CsgNodePtr>& chi
                                               const PrimitiveGen& gen) {
     std::vector<manifold::Manifold> parts;
     for (const auto& child : children)
-        addParts(*child, gen, parts);
+        addParts(*child, glm::dmat4{1.0}, gen, parts);
     return unite(parts);
 }
 
-void MeshEvaluator::addShapes(const CsgNode& node, const PrimitiveGen& gen,
+// Whether it moves 2D shapes only within their plane. Others are applied to each shape, after
+// all that's around them: tilted by 90 degrees and back, nothing would be left in between.
+static bool isFlat(const glm::dmat4& m) {
+    return m[0][2] == 0.0 && m[1][2] == 0.0 && m[2][0] == 0.0 && m[2][1] == 0.0;
+}
+
+void MeshEvaluator::addShapes(const CsgNode& node, const glm::dmat4& transform,
+                              const PrimitiveGen& gen,
                               std::vector<manifold::CrossSection>& shapes) {
     const auto* b = std::get_if<CsgBoolean>(&node);
-    if (b && b->op == CsgBoolean::Op::Union) {
-        for (const auto& child : b->children)
-            addShapes(*child, gen, shapes);
+    if (!b || b->op != CsgBoolean::Op::Union) {
+        shapes.push_back(getChildCrossSection(node, transform, gen));
         return;
     }
-    shapes.push_back(getChildCrossSection(node, gen));
+    const glm::dmat4 toParent = transform * b->transform;
+    if (isMovedAsOne(*b) && isFlat(toParent)) {
+        shapes.push_back(apply2DTransform(uniteShapes(b->children, gen), toParent));
+        return;
+    }
+    for (const auto& child : b->children)
+        addShapes(*child, toParent, gen, shapes);
 }
 
 manifold::CrossSection MeshEvaluator::uniteShapes(const std::vector<CsgNodePtr>& children,
                                                   const PrimitiveGen& gen) {
     std::vector<manifold::CrossSection> shapes;
     for (const auto& child : children)
-        addShapes(*child, gen, shapes);
+        addShapes(*child, glm::dmat4{1.0}, gen, shapes);
     return combine(shapes, manifold::OpType::Add);
 }
 
@@ -508,117 +601,132 @@ static std::array<double, 3> resizeScale(const CsgResize& r, const std::array<do
 // 3-D leaves produce an empty CrossSection.
 // ---------------------------------------------------------------------------
 manifold::CrossSection MeshEvaluator::getChildCrossSection(const CsgNode& node,
-                                                            const PrimitiveGen& gen) {
-    return std::visit([&](const auto& n) -> manifold::CrossSection {
-        using T = std::decay_t<decltype(n)>;
+                                                           const glm::dmat4& transform,
+                                                           const PrimitiveGen& gen) {
+    return std::visit(
+        [&](const auto& n) -> manifold::CrossSection {
+            const glm::dmat4 toParent = transform * n.transform;
+            using T = std::decay_t<decltype(n)>;
 
-        if constexpr (std::is_same_v<T, CsgLeaf>) {
-            // Apply the 2-D portion of the accumulated transform so that
-            // translate/rotate applied to 2-D children is respected.
-            return apply2DTransform(gen.generateCrossSection(n), n.transform);
-        } else if constexpr (std::is_same_v<T, CsgBoolean>) {
-            if (n.children.empty()) return {};
-            if (n.op == CsgBoolean::Op::Hull) {
-                std::vector<manifold::CrossSection> children;
-                children.reserve(n.children.size());
-                for (const auto& child : n.children)
-                    children.push_back(getChildCrossSection(*child, gen));
-                return apply2DTransform(manifold::CrossSection::Hull(children), n.transform);
-            }
-            if (n.op == CsgBoolean::Op::Union)
-                return uniteShapes(n.children, gen);
-            std::vector<manifold::CrossSection> shapes{getChildCrossSection(*n.children[0], gen)};
-            if (n.op == CsgBoolean::Op::Difference) {
-                for (std::size_t i = 1; i < n.children.size(); ++i)
-                    addShapes(*n.children[i], gen, shapes);
-                return combine(shapes, manifold::OpType::Subtract);
-            }
-            for (std::size_t i = 1; i < n.children.size(); ++i)
-                shapes.push_back(getChildCrossSection(*n.children[i], gen));
-            if (n.op == CsgBoolean::Op::Intersection)
-                return combine(shapes, manifold::OpType::Intersect);
-            // As in evalBoolean(), only minkowski() and hull() have a transform of their own.
-            auto result = shapes[0];
-            for (std::size_t i = 1; i < shapes.size(); ++i)
-                result = minkowskiSum(result, shapes[i]);
-            return apply2DTransform(result, n.transform);
-        } else if constexpr (std::is_same_v<T, CsgOffset>) {
-            const std::size_t offsetsBefore = m_roundOffsets;
-            manifold::CrossSection cs = uniteShapes(n.children, gen);
+            if constexpr (std::is_same_v<T, CsgLeaf>) {
+                // Apply the 2-D portion of the accumulated transform so that
+                // translate/rotate applied to 2-D children is respected.
+                return apply2DTransform(gen.generateCrossSection(n), toParent);
+            } else if constexpr (std::is_same_v<T, CsgBoolean>) {
+                if (n.children.empty())
+                    return {};
+                if (n.op == CsgBoolean::Op::Hull) {
+                    std::vector<manifold::CrossSection> children;
+                    children.reserve(n.children.size());
+                    for (const auto& child : n.children)
+                        children.push_back(getChildCrossSection(*child, glm::dmat4{1.0}, gen));
+                    return apply2DTransform(manifold::CrossSection::Hull(children), toParent);
+                }
+                std::vector<manifold::CrossSection> shapes;
+                if (n.op == CsgBoolean::Op::Union) {
+                    addShapes(node, transform, gen, shapes);
+                    return combine(shapes, manifold::OpType::Add);
+                }
+                // The result is moved, if possible, and else the children
+                const bool isLast = n.op == CsgBoolean::Op::Minkowski || isFlat(toParent);
+                const glm::dmat4 before = isLast ? glm::dmat4{1.0} : toParent;
+                const glm::dmat4 after = isLast ? toParent : glm::dmat4{1.0};
+                shapes.push_back(getChildCrossSection(*n.children[0], before, gen));
+                for (std::size_t i = 1; i < n.children.size(); ++i) {
+                    if (n.op == CsgBoolean::Op::Difference)
+                        addShapes(*n.children[i], before, gen, shapes);
+                    else
+                        shapes.push_back(getChildCrossSection(*n.children[i], before, gen));
+                }
+                manifold::CrossSection result = shapes[0];
+                if (n.op == CsgBoolean::Op::Difference) {
+                    result = combine(shapes, manifold::OpType::Subtract);
+                } else if (n.op == CsgBoolean::Op::Intersection) {
+                    result = combine(shapes, manifold::OpType::Intersect);
+                } else {
+                    for (std::size_t i = 1; i < shapes.size(); ++i)
+                        result = minkowskiSum(result, shapes[i]);
+                }
+                return apply2DTransform(result, after);
+            } else if constexpr (std::is_same_v<T, CsgOffset>) {
+                const std::size_t offsetsBefore = m_roundOffsets;
+                manifold::CrossSection cs = uniteShapes(n.children, gen);
 
-            auto getP = [&](const std::string& k, double def) -> double {
-                auto it = n.params.find(k);
-                return (it != n.params.end()) ? it->second : def;
-            };
+                auto getP = [&](const std::string& k, double def) -> double {
+                    auto it = n.params.find(k);
+                    return (it != n.params.end()) ? it->second : def;
+                };
 
-            if (n.params.count("r")) {
-                double r     = getP("r", 0.0);
-                int segs = resolveSegments(std::abs(r), getP("$fn", gen.globalFn),
-                                                         getP("$fa", gen.globalFa),
-                                                         getP("$fs", gen.globalFs));
-                cs = withFastSweep(cs, [&](const manifold::CrossSection& shape) {
-                    return shape.Offset(r, manifold::CrossSection::JoinType::Round, 2.0, segs);
-                });
-                // A corner that has been rounded before gets twice as many points every time,
-                // which are soon closer together than anyone could see.
-                if (m_roundOffsets++ != offsetsBefore) {
-                    constexpr double kMaxError = 1e-5;
-                    const double arcError =
-                        std::abs(r) * (1.0 - std::cos(std::numbers::pi / std::max(segs, 3)));
-                    cs = withFastSweep(cs, [&](const manifold::CrossSection& shape) {
-                        return shape.Simplify(std::min(kMaxError, arcError / 10.0));
+                if (n.params.count("r")) {
+                    double r = getP("r", 0.0);
+                    int segs =
+                        resolveSegments(std::abs(r), getP("$fn", gen.globalFn),
+                                        getP("$fa", gen.globalFa), getP("$fs", gen.globalFs));
+                    cs = offsetRound(cs, r, segs);
+                    // A corner that has been rounded before gets twice as many points every time,
+                    // which are soon closer together than anyone could see.
+                    if (m_roundOffsets++ != offsetsBefore) {
+                        constexpr double kMaxError = 1e-5;
+                        const double arcError =
+                            std::abs(r) * (1.0 - std::cos(std::numbers::pi / std::max(segs, 3)));
+                        cs = withFastSweep(cs, 0.0, [&](const auto& shape, double scale) {
+                            return shape.Simplify(std::min(kMaxError, arcError / 10.0) * scale);
+                        });
+                    }
+                } else if (n.params.count("delta")) {
+                    double delta = getP("delta", 0.0);
+                    bool chamfer = getP("chamfer", 0.0) != 0.0;
+                    cs = withFastSweep(cs, std::fabs(delta), [&](const auto& shape, double scale) {
+                        // OpenSCAD's chamfer cuts a corner at distance delta from the
+                        // original one, which is Clipper's Square join (Bevel cuts
+                        // deeper). Without it, corners extend to a point however sharp
+                        // they are, so the miter limit has to be out of reach: the
+                        // default of 2 squares off anything under 60 degrees.
+                        constexpr double kMiterLimit = 1e5;
+                        return shape.Offset(delta * scale,
+                                            chamfer ? manifold::CrossSection::JoinType::Square
+                                                    : manifold::CrossSection::JoinType::Miter,
+                                            kMiterLimit);
                     });
                 }
-            } else if (n.params.count("delta")) {
-                double delta   = getP("delta", 0.0);
-                bool   chamfer = getP("chamfer", 0.0) != 0.0;
-                cs = withFastSweep(cs, [&](const manifold::CrossSection& shape) {
-                    // OpenSCAD's chamfer cuts a corner at distance delta from the
-                    // original one, which is Clipper's Square join (Bevel cuts
-                    // deeper). Without it, corners extend to a point however sharp
-                    // they are, so the miter limit has to be out of reach: the
-                    // default of 2 squares off anything under 60 degrees.
-                    constexpr double kMiterLimit = 1e6;
-                    return shape.Offset(delta,
-                                        chamfer ? manifold::CrossSection::JoinType::Square
-                                                : manifold::CrossSection::JoinType::Miter,
-                                        kMiterLimit);
-                });
+
+                return apply2DTransform(cs, toParent);
+            } else if constexpr (std::is_same_v<T, CsgProjection>) {
+                if (n.children.empty())
+                    return {};
+
+                // Union all 3-D children (each already carries its own local
+                // transform from CsgEvaluator) into one solid, then flatten it.
+                const manifold::Manifold solid = uniteSolids(n.children, gen);
+
+                manifold::Polygons polys = n.cut ? solid.Slice(0.0) : solid.Project();
+                auto cs = polys.empty()
+                              ? manifold::CrossSection{}
+                              : makeCrossSection(polys, manifold::CrossSection::FillRule::EvenOdd);
+                return apply2DTransform(cs, toParent);
+            } else if constexpr (std::is_same_v<T, CsgExtrusion>) {
+                // Nested extrusion (e.g. linear_extrude() rotate_extrude()
+                // square(); ...) — realize the inner extrusion to its actual
+                // 3-D solid (evalExtrusion() already bakes that node's own
+                // transform into it), then flatten it to a silhouette exactly
+                // like CsgProjection's cut=false case above, so the outer
+                // extrude re-extrudes a well-defined 2-D shape instead of the
+                // geometry being silently dropped.
+                manifold::Manifold inner = transformed(evalExtrusion(n, gen), transform);
+                manifold::Polygons polys = inner.Project();
+                return polys.empty()
+                           ? manifold::CrossSection{}
+                           : makeCrossSection(polys, manifold::CrossSection::FillRule::EvenOdd);
+            } else {
+                const manifold::CrossSection cs = uniteShapes(n.children, gen);
+                if (cs.IsEmpty())
+                    return {};
+                const auto size = cs.Bounds().Size();
+                const auto scale = resizeScale(n, {size.x, size.y, 0.0}, 2);
+                return apply2DTransform(cs.Scale({scale[0], scale[1]}), toParent);
             }
-
-            return apply2DTransform(cs, n.transform);
-        } else if constexpr (std::is_same_v<T, CsgProjection>) {
-            if (n.children.empty()) return {};
-
-            // Union all 3-D children (each already carries its own local
-            // transform from CsgEvaluator) into one solid, then flatten it.
-            const manifold::Manifold solid = uniteSolids(n.children, gen);
-
-            manifold::Polygons polys = n.cut ? solid.Slice(0.0) : solid.Project();
-            auto cs = polys.empty() ? manifold::CrossSection{}
-                                    : makeCrossSection(polys, manifold::CrossSection::FillRule::EvenOdd);
-            return apply2DTransform(cs, n.transform);
-        } else if constexpr (std::is_same_v<T, CsgExtrusion>) {
-            // Nested extrusion (e.g. linear_extrude() rotate_extrude()
-            // square(); ...) — realize the inner extrusion to its actual
-            // 3-D solid (evalExtrusion() already bakes that node's own
-            // transform into it), then flatten it to a silhouette exactly
-            // like CsgProjection's cut=false case above, so the outer
-            // extrude re-extrudes a well-defined 2-D shape instead of the
-            // geometry being silently dropped.
-            manifold::Manifold inner = evalExtrusion(n, gen);
-            manifold::Polygons polys = inner.Project();
-            return polys.empty() ? manifold::CrossSection{}
-                                 : makeCrossSection(polys, manifold::CrossSection::FillRule::EvenOdd);
-        } else {
-            const manifold::CrossSection cs = uniteShapes(n.children, gen);
-            if (cs.IsEmpty())
-                return {};
-            const auto size = cs.Bounds().Size();
-            const auto scale = resizeScale(n, {size.x, size.y, 0.0}, 2);
-            return apply2DTransform(cs.Scale({scale[0], scale[1]}), n.transform);
-        }
-    }, node);
+        },
+        node);
 }
 
 // Mirrors a profile across the Y axis. Negating x also reverses the winding of
@@ -737,8 +845,6 @@ static manifold::Manifold extrude(const manifold::Polygons& polys, double height
     // A straight side consists of flat quads, for which Manifold's own function will do. But
     // that one is slow for large profiles.
     const bool isStraight = twist == 0.0 && scaleTop.x == scaleTop.y;
-    if (isStraight)
-        height = static_cast<float>(height); // as cube() etc., so that they fit together
     if (isStraight && points < kLargeOutline)
         return manifold::Manifold::Extrude(polys, height, numSlices - 1, 0.0, scaleTop);
     return extrudeLayers(polys, height, numSlices, twist, scaleTop);
@@ -802,8 +908,8 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         if (static_cast<float>(height) <= 0.0f)
             return {};
         double twist  = -getP("twist",  0.0); // OpenSCAD uses left-hand rule; Manifold uses right-hand
-        float  scaleX = static_cast<float>(getP("scale_x", 1.0));
-        float  scaleY = static_cast<float>(getP("scale_y", 1.0));
+        const double scaleX = getP("scale_x", 1.0);
+        const double scaleY = getP("scale_y", 1.0);
         double slices = getP("slices", 0.0);
         // Divisions are only needed where the sides are curved: with a twist, or if x and y
         // are scaled differently. A plain scale taper works correctly with 0 divisions.
@@ -836,8 +942,7 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         result = extrude(polys, height, numSlices, twist, {scaleX, scaleY});
 
         if (center)
-            result = result.Translate({0.0f, 0.0f,
-                                       -static_cast<float>(height) * 0.5f});
+            result = result.Translate({0.0, 0.0, -height * 0.5});
     } else {
         // rotate_extrude — angle resolution matches real OpenSCAD's own
         // (RotateExtrudeNode::instantiate/rotateextrude.cc, verified against
@@ -939,10 +1044,7 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         // (x*cos(A), -x*sin(A), y), i.e. exactly the +A sweep with Y
         // negated. Manifold's Mirror() (unlike Revolve()) is a generic
         // transform and keeps winding correct on its own.
-        result = manifold::Manifold::Revolve(
-            polys,
-            segs,
-            static_cast<float>(std::fabs(angle)));
+        result = manifold::Manifold::Revolve(polys, segs, std::fabs(angle));
         if (angle < 0.0)
             result = result.Mirror({0.0, 1.0, 0.0});
 
@@ -961,11 +1063,7 @@ manifold::Manifold MeshEvaluator::evalExtrusion(const CsgExtrusion& e,
         return {};
     }
 
-    // Apply the outer 3-D world transform
-    if (e.transform != glm::mat4{1.0f})
-        result = result.Transform(toAffine(e.transform));
-
-    return checkStatus(std::move(result), call);
+    return checkStatus(transformed(result, e.transform), call);
 }
 
 // ---------------------------------------------------------------------------
@@ -983,10 +1081,7 @@ manifold::Manifold MeshEvaluator::evalResize(const CsgResize& r, const Primitive
         resizeScale(r, {box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}, 3);
     result = result.Scale({scale[0], scale[1], scale[2]});
 
-    if (r.transform != glm::mat4{1.0f})
-        result = result.Transform(toAffine(r.transform));
-
-    return checkStatus(std::move(result), "resize()");
+    return checkStatus(transformed(result, r.transform), "resize()");
 }
 
 } // namespace chisel::csg
